@@ -1,6 +1,7 @@
 // engine.h 的 Metal 實作：開關、狀態查詢與單一對話（step / prefill / generate / generate_ex）。
 // 其他函式：純 CPU 的在 src/core（engine_cpu.c、vis_img.c）、GPU 介面在 gpu_metal.m、並發（par_*）與 MTP / vision / 除錯在 src/metal 的其他檔。
 #include "eng_metal.h"
+#include "eng_vr.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -98,6 +99,7 @@ const float *sm_engine_prefill(sm_engine *e, const int32_t *ids, int n, float *d
     return sm_meng_logits(e->E, 0);
 }
 
+enum { KV_AHEAD = 4096 }; // 生成時一次多配幾個 token 的 KV（不照 max_tokens 一次配滿：GPU 會把整塊 buffer 留在記憶體）
 // decode 迴圈：t 是已取樣、還沒餵的 token（已算進 *got）。每步：編好下一步 → 等這一步 → 取樣 → 送出下一步 → 才呼叫 cb，
 // 所以 GPU 只在取樣時空著。停止 token 不餵；cb 說停或達上限時最後那個 token 可能已餵（同 CUDA 的裝置端迴圈）
 static int decode_loop(sm_engine *e, sm_mslot *S, int32_t t, const sm_gen *g, sm_tok_cb cb, void *ctx, int32_t *out, int *got, unsigned long long *rng, double *gpu_ms) {
@@ -108,13 +110,15 @@ static int decode_loop(sm_engine *e, sm_mslot *S, int32_t t, const sm_gen *g, sm
     sm_meng_dec_run(E, S, b, t);
     for (;;) {
         const bool more = S->pos + 3 < E->max_ctx && *got + 1 < g->max_tokens; // 這一步的 token 之後還要不要再餵
-        sm_batch *nx = more ? sm_meng_dec_enc(E, S, S->pos + 1) : NULL;
+        const bool grow = more && S->pos + 1 >= S->cap; // 下一步放不下：KV 要換 buffer，等這一步跑完才能做
+        sm_batch *nx = more && !grow ? sm_meng_dec_enc(E, S, S->pos + 1) : NULL;
         if (!sm_meng_dec_wait(E, S, b)) { sm_batch_cancel(nx); return SM_FIN_ERROR; }
         if (gpu_ms) *gpu_ms += E->last_ms;
-        if (more && !nx) return SM_FIN_ERROR;
+        if (more && !grow && !nx) return SM_FIN_ERROR;
         t = sm_engine_sample(sm_meng_logits(E, 0), g, rng);
         for (int i = 0; i < g->nstop; i++)
             if (g->stop[i] == t) { sm_batch_cancel(nx); return SM_FIN_STOP; }
+        if (grow && (!sm_mslot_reserve(E, S, S->pos + KV_AHEAD < E->max_ctx ? S->pos + KV_AHEAD : E->max_ctx) || !(nx = sm_meng_dec_enc(E, S, S->pos)))) return SM_FIN_ERROR;
         if (nx) sm_meng_dec_run(E, S, nx, t);
         if (out) out[*got] = t;
         ++*got;
@@ -174,8 +178,10 @@ int sm_mgen_run(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, const 
     st->cached = start;
     S->used = ++e->clk;
     S->last = sm_now();
-    const long long want = (long long)np + g->max_tokens + 24;
-    if (!sm_mslot_reserve(E, S, want < E->max_ctx ? (int)want : E->max_ctx)) { note("kv"); return SM_FIN_ERROR; }
+    if (start) eng_vr_mark(S->id);
+    eng_vr_note(S->id, "restore %d→%d%s, xs_copy %d; ", start, np, cont ? " cont" : "", e->xs_n);
+    const int want = np + (g->max_tokens < KV_AHEAD ? g->max_tokens : KV_AHEAD) + 24;
+    if (!sm_mslot_reserve(E, S, want < E->max_ctx ? want : E->max_ctx)) { note("kv"); return SM_FIN_ERROR; }
     int ck[24];
     const int nck = sm_mc_plan(e, start, np, ck);
     if (cont) { // 同一個請求的續接：剩下的 1 個 token 走 decode
@@ -199,6 +205,7 @@ int sm_mgen_run(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, const 
         }
     }
     S->kvlen = np;
+    if (e->par_on) eng_vr_capture(S->id, S->tag, prompt, np, sm_meng_logits(E, 0));
     int32_t t = sm_engine_sample(sm_meng_logits(E, 0), g, &rng);
     st->prefill_ms = (sm_now() - t0) * 1e3;
     const double t1 = sm_now();

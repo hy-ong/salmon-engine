@@ -1,6 +1,6 @@
 // from v1.8.0 (src/engine.h, tag v1.8.0 = 7ca8eec).
 // 推論 engine 的 API（目前：decode 路徑，一次一個 token；prompt 也逐個 token 餵入）
-// 後端無關：serve.c / run.c 只經由這個檔用引擎，連結時選後端（src/cuda/engine_cuda.c；Metal 還沒寫，見 src/metal/engine_metal.c）。
+// 後端無關：serve.c / run.c 只經由這個檔用引擎，連結時選後端（src/cuda/engine_cuda.c 或 src/metal/engine_metal.c）。
 #pragma once
 
 #define SM_VERSION "0.1.0" // CUDA 引擎沿用的版本號；合併後的第一版是 2.0.0，發版時才改

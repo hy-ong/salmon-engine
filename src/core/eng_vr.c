@@ -1,7 +1,7 @@
 // from v1.8.0 (src/engine.c 的 vr_on、vr_note、vr_mark、vr_capture、sm_engine_par_verify 的比對部分，
 // tag v1.8.0 = 7ca8eec).
 // 重用狀態的自我檢查；說明見 eng_vr.h。
-// 從頭重算（選 slot、prefill）在 engine_cuda.c 的 sm_engine_par_verify，這裡只有佇列、紀錄與比對。
+// 從頭重算（選 slot、prefill）在後端的 sm_engine_par_verify，這裡只有佇列、紀錄與比對。
 #include "eng_vr.h"
 #include "engine.h"
 #include <math.h>

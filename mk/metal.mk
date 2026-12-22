@@ -1,5 +1,4 @@
-# Metal 後端（Apple silicon）。Qwen4 的 Metal 引擎還沒寫（邊界：src/metal/engine_metal.c），所以 all 只建不需要引擎的部分：
-# 後端無關層與平台層的全部物件檔、Metal 後端、硬體上限量測、不用模型的 CPU 工具與單元測試。
+# Metal 後端（Apple silicon）：server、命令列工具、硬體上限量測、不用模型的 CPU 工具與單元測試
 # Homebrew 的 zstd、jpeg-turbo、libomp（與 Linux 的系統套件相同的用法）
 CC      := clang
 BREW    ?= $(shell brew --prefix)
@@ -21,7 +20,7 @@ METAL_O := $(O)/gpu_metal.o $(patsubst src/metal/%.c,$(O)/%.o,$(wildcard src/met
 HDRS    := $(wildcard src/core/*.h) $(wildcard src/metal/*.h) $(wildcard src/plat/*.h) $(wildcard src/plat/macos/*.h)
 
 .PHONY: all core clean ceiling test
-all: core $(METAL_O) $(addprefix $(BUILD)/,ceiling ceiling2 dispatch mslc q4test stinspect tokcheck chatcheck chattest diagcheck sysstatcheck spec_policy_unit spec_suffix_unit pre_test)
+all: core $(METAL_O) $(addprefix $(BUILD)/,salmon-serve run ceiling ceiling2 dispatch mslc q4test stinspect tokcheck chatcheck chattest diagcheck sysstatcheck spec_policy_unit spec_suffix_unit pre_test)
 core: $(CORE_O) $(PLAT_O)
 
 $(BUILD) $(O):
@@ -38,8 +37,9 @@ $(O)/%.o: src/metal/%.c $(HDRS) | $(O)
 $(O)/gpu_metal.o: src/metal/gpu_metal.m src/metal/gpu.h src/core/gpu_api.h | $(O)
 	$(CC) $(OBJC) -c $< -o $@
 $(O)/serve.o: src/core/dashboard.html
+$(O)/eng_core.o: $(wildcard src/metal/kernels/q4_*.metal)
 
-# server 與命令列工具：等 src/metal/engine_metal.c 補齊才連結得過（連結器會列出還缺的函式），所以不在 all 裡
+# server 與命令列工具
 ENGINE  := $(filter-out $(O)/serve.o $(O)/run.o,$(CORE_O)) $(PLAT_O) $(METAL_O)
 $(BUILD)/salmon-serve: $(O)/serve.o $(ENGINE)
 	$(CC) $^ -o $@ $(LDJPEG) $(LDZSTD) $(LDOMP) $(LDLIBS)

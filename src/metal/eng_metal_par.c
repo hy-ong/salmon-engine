@@ -1,10 +1,13 @@
 // 並發層（engine.h 的 par_*）：選 slot、分段與連續批次的 prefill、一起 decode、單獨跑、記憶體。語意同 src/cuda/engine_cuda.c；
 // 快照、SSD、還原、prefill 的切段在 eng_cache.c（sm_mc_*），MTP / vision 的 par_* 在 eng_metal_ext.c。與 CUDA 後端不同的地方：
-//   - 一起 decode 是一次多段 forward（sm_meng_fwd），連續批次的 prefill 是逐個 prompt 各一次 forward
+//   - 一起 decode、連續批次的 prefill 都是一次多段 forward（sm_meng_fwd）
 //   - logits 在統一記憶體，第一個 token 與 decode 都在 CPU 取樣（sm_engine_sample）
 //   - 沒有 drafter 與 vision：g->spec 走一般 decode，有虛擬 id（負的 token）的 prompt 失敗
 #include "eng_metal.h"
-#include "../cuda/eng_vr.c" // SALMON_VERIFY_REUSE 的佇列與比對：純 CPU，兩個後端同一份
+#include "eng_vr.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 enum { P_MARGIN = 24 }; // KV 在 prompt 之後的餘量（token）
 _Static_assert((int)SM_PAR_MAX <= (int)SM_M_DECMAX, "一起 decode 是一次 forward");
@@ -138,14 +141,14 @@ static void enter(sm_engine *e, sm_mslot *S) {
     S->used = ++e->clk;
     S->last = sm_now();
 }
-static void prompt_done(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np) { // 最後位置的 logits 在第 0 列
+static void prompt_done(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int row) { // 最後位置的 logits 在第 row 列
     S->kvlen = np;
     sm_mc_snap(e, S);
-    eng_vr_capture(S->id, S->tag, prompt, np, sm_meng_logits(e->E, 0));
+    eng_vr_capture(S->id, S->tag, prompt, np, sm_meng_logits(e->E, row));
 }
 static bool cont_feed(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np) { // 同一個請求的續接：剩下的（通常 1 個）走 decode
     while (S->pos < np) if (!decode(e, &S, prompt + S->pos, 1) || is_bad(e, S)) return false;
-    prompt_done(e, S, prompt, np);
+    prompt_done(e, S, prompt, np, 0);
     return true;
 }
 static bool prefill(sm_engine *e, sm_mslot *S, const int32_t *prompt, int end, const int *ck, int nck, bool lg, double *ms) {
@@ -185,7 +188,7 @@ static bool prefill_to(sm_engine *e, int sid, const int32_t *prompt, int np, int
     int ck[24];
     const int nck = sm_mc_plan(e, start, np, ck);
     if (!prefill(e, S, prompt, end, ck, nck, all_lg || end == np, NULL)) return false;
-    if (end == np) prompt_done(e, S, prompt, np);
+    if (end == np) prompt_done(e, S, prompt, np, 0);
     *done = end;
     return true;
 }
@@ -244,8 +247,10 @@ int sm_engine_par_pfstep(sm_engine *e, sm_pfseg *pf, int P, int budget, double *
         seen |= 1ull << pf[i].sid;
     }
     budget = imin(budget, e->E->tmax);
-    int T = 0;
-    double ms = 0;
+    int T = 0, nq = 0, who[SM_PAR_MAX];
+    static sm_buf mb[SM_PAR_MAX][SM_M_MIDS]; // 段中檢查點的狀態（引擎執行緒專用；用完就交給快照）
+    sm_mseq q[SM_PAR_MAX];
+    bool ex[SM_PAR_MAX], ok = true;
     for (int i = 0; i < P && T < budget; i++) {
         sm_pfseg *g = &pf[i];
         sm_mslot *S = e->slots[g->sid];
@@ -254,22 +259,51 @@ int sm_engine_par_pfstep(sm_engine *e, sm_pfseg *pf, int P, int budget, double *
         int end = imin(g->np, d + budget - T);
         if (end < g->np) end = s0 + (end - s0) / SM_M_CK * SM_M_CK;
         if (end <= d) continue;
+        sm_mseq *z = &q[nq];
+        *z = (sm_mseq){.s = S, .tok = g->prompt + d};
+        for (int k = 0; k < p->nck; k++) { // 段中檢查點由 GPU 順便存；份數滿了或配置不到就停在那裡
+            if (p->ck[k] <= d || p->ck[k] >= end) continue;
+            if (z->nmid == SM_M_MIDS || !sm_buf_new(e->E->g, SM_M_STBYTES, &mb[nq][z->nmid])) { end = p->ck[k]; break; }
+            z->mid[z->nmid] = p->ck[k] - d;
+            z->midst[z->nmid] = &mb[nq][z->nmid];
+            z->nmid++;
+        }
+        z->n = end - d;
+        ex[nq] = S->exact == d;
+        who[nq++] = i;
+        T += end - d;
+    }
+    if (gpu_ms) *gpu_ms = 0;
+    if (!nq) return 0;
+    ok = sm_meng_fwd(e->E, q, nq, SM_MF_PF | SM_MF_LAST);
+    if (!ok) perr("prefill 失敗");
+    for (int j = 0; j < nq; j++) {
+        sm_pfseg *g = &pf[who[j]];
+        sm_mslot *S = q[j].s;
+        const par_plan *p = &e->par->plan[g->sid];
+        if (!ok || S->bad) { // NaN 只丟那個對話；forward 失敗全部作廢
+            for (int k = 0; k < q[j].nmid; k++) sm_buf_free(&mb[j][k]);
+            if (S->bad) sm_mc_poison(e, S);
+            else drop(S);
+            g->done = -1;
+            continue;
+        }
         memcpy(e->persist_a, p->persist_a, sizeof e->persist_a);
         memcpy(e->pin, p->pin, sizeof e->pin);
         e->npersist = p->npersist;
         e->npin = p->npin;
-        double m = 0;
-        const bool ok = prefill(e, S, g->prompt, end, p->ck, p->nck, end == g->np, &m);
-        ms += m;
-        T += end - d;
-        g->done = ok ? end : -1;
-        if (!ok && !is_bad(e, S)) return -1; // NaN 只丟那個對話
-        if (ok && end == g->np) {
-            prompt_done(e, S, g->prompt, g->np);
-            g->tok = sm_engine_sample(sm_meng_logits(e->E, 0), g->g, g->rng);
+        const int d = g->done, end = d + q[j].n;
+        for (int k = 0; k < q[j].nmid; k++) sm_mc_ck(e, S, &mb[j][k], d + q[j].mid[k], ex[j]);
+        for (int k = 0; k < p->nck; k++) if (p->ck[k] == end) sm_mc_ck(e, S, NULL, end, S->exact == end);
+        S->kvlen = g->done = end;
+        S->last = sm_now();
+        if (end == g->np) {
+            prompt_done(e, S, g->prompt, g->np, j);
+            g->tok = sm_engine_sample(sm_meng_logits(e->E, j), g->g, g->rng);
         }
     }
-    if (gpu_ms) *gpu_ms = ms;
+    if (!ok) return -1;
+    if (gpu_ms) *gpu_ms = e->E->last_ms;
     return T;
 }
 int sm_engine_par_pf_max(sm_engine *e) { return e->E->tmax; }
@@ -315,64 +349,11 @@ double sm_engine_par_cost(sm_engine *e, int B) { // 沒量過的對話數：線�
     return lo ? P->cost[lo] * B / lo : hi <= SM_PAR_MAX ? P->cost[hi] * B / hi : 0;
 }
 
-// ---------------------------------------------------------------- 單獨跑（沒有 drafter：g->spec 也走一般 decode）
-static bool is_stop(const sm_gen *g, int32_t t) {
-    for (int i = 0; i < g->nstop; i++) if (g->stop[i] == t) return true;
-    return false;
-}
+// ---------------------------------------------------------------- 單獨跑（與 generate_ex 同一份；沒有 drafter：g->spec 也走一般 decode）
 int sm_engine_par_solo(sm_engine *e, int sid, const int32_t *prompt, int np, const sm_gen *g, sm_tok_cb cb, void *ctx, sm_gen_stats *st) {
-    sm_gen_stats dummy;
-    if (!st) st = &dummy;
-    *st = (sm_gen_stats){.prompt = np};
+    if (st) *st = (sm_gen_stats){.prompt = np};
     sm_mslot *S = par_slot(e, sid);
-    if (!S) return SM_FIN_ERROR;
-    const double t0 = sm_now();
-    enter(e, S);
-    if (np <= 0 || np + 2 >= e->max_ctx) return SM_FIN_CTX;
-    if (g->max_tokens <= 0) return SM_FIN_LENGTH;
-    unsigned long long rng = g->seed ? g->seed : 0x1234567ull;
-    e->npersist = 0;
-    for (int i = 0; i < g->npersist && i < 8; i++) e->persist[e->npersist++] = g->persist[i];
-    bool cont;
-    const int start = begin(e, S, prompt, np, S->tag, &cont);
-    if (start < 0) return SM_FIN_ERROR;
-    st->cached = start;
-    if (cont) {
-        if (!cont_feed(e, S, prompt, np)) return SM_FIN_ERROR;
-    } else {
-        int ck[24];
-        const int nck = sm_mc_plan(e, start, np, ck), seg = imax(e->E->tmax / SM_M_CK * SM_M_CK, SM_M_CK);
-        while (S->pos < np) { // pf_yield：每次 forward 之間問一次
-            const int end = g->pf_yield ? imin(S->pos + seg, np) : np;
-            if (!prefill(e, S, prompt, end, ck, nck, end == np, NULL)) return SM_FIN_ERROR;
-            if (end < np && g->pf_yield(ctx)) {
-                sm_mc_snap(e, S);
-                st->pf_done = end;
-                st->prefill_ms = (sm_now() - t0) * 1e3;
-                return SM_FIN_YIELD;
-            }
-        }
-        prompt_done(e, S, prompt, np);
-    }
-    st->prefill_ms = (sm_now() - t0) * 1e3;
-    const double t1 = sm_now();
-    int fin;
-    for (;;) { // 停止 token 不送出、不餵；最後一個送出的 token 也還沒餵
-        const int32_t t = sm_engine_sample(sm_meng_logits(e->E, 0), g, &rng);
-        if (is_stop(g, t)) { fin = SM_FIN_STOP; break; }
-        st->gen++;
-        if (cb && !cb(ctx, t)) { fin = SM_FIN_CALLBACK; break; }
-        if (st->gen >= g->max_tokens) { fin = SM_FIN_LENGTH; break; }
-        if (g->yield && *g->yield) { fin = SM_FIN_YIELD; break; }
-        if (S->pos + 3 >= e->max_ctx) { fin = SM_FIN_CTX; break; }
-        if (!decode(e, &S, &t, 1) || is_bad(e, S)) { fin = SM_FIN_ERROR; break; }
-    }
-    if (fin != SM_FIN_ERROR && S->pos > np) { // 生成確定餵進去的 token 也算前綴
-        S->kvlen = S->pos;
-        sm_mc_snap(e, S);
-    }
-    st->gen_ms = (sm_now() - t1) * 1e3;
-    return fin;
+    return S ? sm_mgen_run(e, S, prompt, np, g, cb, ctx, st) : SM_FIN_ERROR;
 }
 
 // ---------------------------------------------------------------- 結束、快照、NaN

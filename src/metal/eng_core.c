@@ -399,7 +399,6 @@ bool sm_mslot_alloc(sm_meng *E, sm_mslot *S) {
         return sm_mfail("配置 slot 失敗");
     }
     S->live = true;
-    S->tag = -1;
     S->kvlen = 0;
     sm_mslot_reset(S);
     return true;
@@ -415,6 +414,7 @@ void sm_mslot_release(sm_mslot *S) {
 sm_mslot *sm_mslot_new(sm_meng *E, int ctx) {
     sm_mslot *S = calloc(1, sizeof *S);
     if (!S) { sm_mfail("記憶體不夠"); return NULL; }
+    S->tag = -1;
     if (!sm_mslot_alloc(E, S) || (ctx > 0 && !sm_mslot_reserve(E, S, ctx))) { sm_mslot_free(S); return NULL; }
     return S;
 }
