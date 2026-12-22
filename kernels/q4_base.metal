@@ -147,12 +147,20 @@ inline float q4_block_sum(float v, threadgroup float *tmp, uint tid, uint ntg) {
     return simd_sum(r);
 }
 // RoPE（rotate_half、前 64 維、theta 1e7）：第 d 對（d < 32）的 (cos, sin)，位置 pos。
-// FP64 算角度再轉 float（位置大時 float 的 f·pos 誤差大；kops common.cuh 的 rope_cs）
-inline void q4_rope_cs(int d, int pos, thread float &c, thread float &s) {
-    const double inv = exp2(-(double)(2 * d) / 64.0 * 23.253496664211536); // log2(1e7)
-    const double f = inv * (double)pos;
-    double sd, cd;
-    sincos(f, &sd, &cd);
-    c = (float)cd;
-    s = (float)sd;
+// qwenark 用 FP64 算角度（位置大時 float 的 f·pos 誤差大），MSL 沒有 double：改用 64 位元定點的相位。
+// q4_rope_turn[d] = round(2^64 · theta^(−2d/64) / 2π)，乘 pos 溢位掉的正好是整圈，剩下的小數圈數誤差 ≤ pos · 2^-65 圈；
+// 取高 32 位元當有號數（−0.5…0.5 圈）再轉成 float 角度
+constant ulong q4_rope_turn[32] = {
+    0x28be60db9391054aul, 0x189f0a3c85e17ff7ul, 0x0ee0e780ee2a8099ul, 0x08fdb50634ad64e9ul,
+    0x056ee9ce86c0d77bul, 0x0348861db6ff0ba2ul, 0x01fbecf10dbdd0deul, 0x0132f00521ab21dbul,
+    0x00b97b348cbc83bdul, 0x007015edf6892b10ul, 0x0043bba356e4aa55ul, 0x0028ee47da8a4b27ul,
+    0x0018bbfcb87996fdul, 0x000ef265a1ea1cbful, 0x00090847242ea910ul, 0x0005754d1a81587ful,
+    0x00034c6251ecf9e5ul, 0x0001fe421c14f77cul, 0x00013458e2f59024ul, 0x0000ba55468e04e5ul,
+    0x00007099b56a9540ul, 0x0000440b458d556aul, 0x0000291e672b1bc5ul, 0x000018d9113ceeedul,
+    0x00000f03f853d5b6ul, 0x00000912e5afbd9cul, 0x0000057bb7e91a43ul, 0x00000350430ff7cbul,
+    0x000002009a05335dul, 0x00000135c3690ec6ul, 0x000000bb3058f1f0ul, 0x000000711e17cd67ul,
+};
+inline void q4_rope_cs(uint d, uint pos, thread float &c, thread float &s) {
+    const int t = int(uint((q4_rope_turn[d] * ulong(pos)) >> 32));
+    s = precise::sincos(float(t) * 1.4629180792671596e-9f, c); // 2π / 2^32
 }
