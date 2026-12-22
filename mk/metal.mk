@@ -21,7 +21,7 @@ METAL_O := $(O)/gpu_metal.o $(O)/engine_metal.o
 HDRS    := $(wildcard src/core/*.h) $(wildcard src/metal/*.h) $(wildcard src/plat/*.h) $(wildcard src/plat/macos/*.h)
 
 .PHONY: all core clean ceiling test
-all: core $(METAL_O) $(addprefix $(BUILD)/,ceiling ceiling2 dispatch mslc stinspect tokcheck chatcheck chattest diagcheck sysstatcheck spec_policy_unit spec_suffix_unit pre_test)
+all: core $(METAL_O) $(addprefix $(BUILD)/,ceiling ceiling2 dispatch mslc q4test stinspect tokcheck chatcheck chattest diagcheck sysstatcheck spec_policy_unit spec_suffix_unit pre_test)
 core: $(CORE_O) $(PLAT_O)
 
 $(BUILD) $(O):
@@ -52,6 +52,11 @@ $(BUILD)/ceiling $(BUILD)/ceiling2 $(BUILD)/dispatch: $(BUILD)/%: bench/metal/%.
 ceiling: $(BUILD)/ceiling
 	./$(BUILD)/ceiling
 $(BUILD)/mslc: tools/mslc.c $(O)/gpu_metal.o $(PLAT_O) $(HDRS)
+	$(CC) $(CFLAGS) $< $(O)/gpu_metal.o $(PLAT_O) -o $@ $(LDLIBS)
+
+# q4 kernel 對 FP64 參考的檢查（執行要用 GPU，不在 make test 裡）
+Q4_KERNELS := $(addprefix src/metal/kernels/q4_,$(addsuffix .metal,base dense hc gdn ple moe attn mm))
+$(BUILD)/q4test: tools/q4test.c $(O)/gpu_metal.o $(PLAT_O) $(Q4_KERNELS) $(HDRS)
 	$(CC) $(CFLAGS) $< $(O)/gpu_metal.o $(PLAT_O) -o $@ $(LDLIBS)
 
 # 不用 GPU、不用模型的工具

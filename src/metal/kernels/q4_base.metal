@@ -1,10 +1,10 @@
-// Qwen4-35B-A3B kernels 的共用工具。每個 q4 library 的原始碼前面接這個檔（q4_kernels.c 組合），
+// Qwen4-35B-A3B kernels 的共用工具。每個 q4 library 的原始碼前面接這個檔（例：tools/q4test.c 的 #embed 順序），
 // 所以這裡只有 inline 函式與巨集、沒有 kernel。數值定義照 qwenark（src/kq、src/kops）：
 //   - 整數 GEMM：activation 每 64 個值一個 scale、三片 int8（kq_qact.cuh）；每區塊（Q8_0 32 個值、S8_K 64 個值）
 //     各片的整數和是精確的，G = (S1·254 + S2)·254 + S3，acc = fmaf(G, scale, acc) 依區塊順序（kq_gemm_i8.cu）
 //   - FWHT-128：正規化 Sylvester Walsh–Hadamard ×1/√128，蝶形順序同 Strata / qwenark common.cuh 的 fwht128_warp
-//   - fast-math（MTLMathModeFast）會重排與合併乘加：決定逐位元的中間值用 q4_pin（經過一次 simd_shuffle，
-//     同 hyper_gg.metal 的 gh_pin）釘住，或寫成明確的 fma()
+//   - fast-math（MTLMathModeFast）會重排與合併乘加：決定逐位元的中間值用 q4_pin（經過一次 simd_shuffle）
+//     釘住，或寫成明確的 fma()
 #include <metal_stdlib>
 using namespace metal;
 
@@ -13,7 +13,7 @@ using namespace metal;
 // ---------------------------------------------------------------- 型別轉換
 inline float q4_h2f(ushort u) { return float(as_type<half>(u)); }
 inline ushort q4_f2h(float f) { return as_type<ushort>(half(f)); }
-// BF16 → float（精確）：一個 uint 兩個值，低位在前（同 hyper_gg.metal 的 bf_lo / bf_hi）
+// BF16 → float（精確）：一個 uint 兩個值，低位在前
 inline float q4_bf_lo(uint u) { return as_type<float>(u << 16); }
 inline float q4_bf_hi(uint u) { return as_type<float>(u & 0xffff0000u); }
 inline float q4_bf2f(ushort u) { return as_type<float>(uint(u) << 16); }
@@ -22,7 +22,7 @@ inline ushort q4_f2bf(float f) { uint u = as_type<uint>(f); return ushort((u + 0
 inline float q4_silu(float x) { return x / (1.0f + exp(-x)); }
 inline float q4_sigm(float x) { return 1.0f / (1.0f + exp(-x)); }
 
-// 釘住運算順序：fast-math 下中間值經過一次 simd_shuffle（自己的 lane）編譯器就不能再重排（同 gh_pin）
+// 釘住運算順序：fast-math 下中間值經過一次 simd_shuffle（自己的 lane）編譯器就不能再重排
 inline float q4_pin(float v, ushort lane) { return simd_shuffle(v, lane); }
 
 // ---------------------------------------------------------------- 整數 GEMM 的數值
@@ -147,12 +147,20 @@ inline float q4_block_sum(float v, threadgroup float *tmp, uint tid, uint ntg) {
     return simd_sum(r);
 }
 // RoPE（rotate_half、前 64 維、theta 1e7）：第 d 對（d < 32）的 (cos, sin)，位置 pos。
-// FP64 算角度再轉 float（位置大時 float 的 f·pos 誤差大；kops common.cuh 的 rope_cs）
-inline void q4_rope_cs(int d, int pos, thread float &c, thread float &s) {
-    const double inv = exp2(-(double)(2 * d) / 64.0 * 23.253496664211536); // log2(1e7)
-    const double f = inv * (double)pos;
-    double sd, cd;
-    sincos(f, &sd, &cd);
-    c = (float)cd;
-    s = (float)sd;
+// qwenark 用 FP64 算角度（位置大時 float 的 f·pos 誤差大），MSL 沒有 double：改用 64 位元定點的相位。
+// q4_rope_turn[d] = round(2^64 · theta^(−2d/64) / 2π)，乘 pos 溢位掉的正好是整圈，剩下的小數圈數誤差 ≤ pos · 2^-65 圈；
+// 取高 32 位元當有號數（−0.5…0.5 圈）再轉成 float 角度
+constant ulong q4_rope_turn[32] = {
+    0x28be60db9391054aul, 0x189f0a3c85e17ff7ul, 0x0ee0e780ee2a8099ul, 0x08fdb50634ad64e9ul,
+    0x056ee9ce86c0d77bul, 0x0348861db6ff0ba2ul, 0x01fbecf10dbdd0deul, 0x0132f00521ab21dbul,
+    0x00b97b348cbc83bdul, 0x007015edf6892b10ul, 0x0043bba356e4aa55ul, 0x0028ee47da8a4b27ul,
+    0x0018bbfcb87996fdul, 0x000ef265a1ea1cbful, 0x00090847242ea910ul, 0x0005754d1a81587ful,
+    0x00034c6251ecf9e5ul, 0x0001fe421c14f77cul, 0x00013458e2f59024ul, 0x0000ba55468e04e5ul,
+    0x00007099b56a9540ul, 0x0000440b458d556aul, 0x0000291e672b1bc5ul, 0x000018d9113ceeedul,
+    0x00000f03f853d5b6ul, 0x00000912e5afbd9cul, 0x0000057bb7e91a43ul, 0x00000350430ff7cbul,
+    0x000002009a05335dul, 0x00000135c3690ec6ul, 0x000000bb3058f1f0ul, 0x000000711e17cd67ul,
+};
+inline void q4_rope_cs(uint d, uint pos, thread float &c, thread float &s) {
+    const int t = int(uint((q4_rope_turn[d] * ulong(pos)) >> 32));
+    s = precise::sincos(float(t) * 1.4629180792671596e-9f, c); // 2π / 2^32
 }
