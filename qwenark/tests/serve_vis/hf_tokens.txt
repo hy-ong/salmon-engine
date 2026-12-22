@@ -1,0 +1,5 @@
+# 圖  N（HF Qwen4VLProcessor：image_grid_thw 乘積 / 4；gen_hf_tokens.py）
+arrow_left.png 96
+blue_circle.jpg 80
+number_7392.png 90
+red_square.png 80

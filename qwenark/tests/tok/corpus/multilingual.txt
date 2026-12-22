@@ -1,0 +1,12 @@
+Hello, world! The quick brown fox jumps over the lazy dog. It's 3:45 p.m.; we've got 1,234,567.89 USD.
+繁體中文：言智科技在台北。簡體中文：机器学习与自然语言处理。日本語：今日はいい天気ですね。한국어: 안녕하세요, 반갑습니다.
+Русский текст, Ελληνικά, العربية والفارسی, עברית, हिन्दी भाषा, ภาษาไทย, Tiếng Việt có dấu.
+Emoji: 🚀🔥👍🏽 👨‍👩‍👧‍👦 🇹🇼 ✅❌ — “smart quotes” ‘single’ … «guillemets» ¿Qué? ¡Sí!
+Math: ∑_{i=1}^{n} x_i² ≤ √(a·b) ± ε; ∀x∈ℝ, ∃y: y ≥ x → ∞. Fullwidth：ＡＢＣ１２３！
+    indented	tabs	and   multiple   spaces
+
+
+blank lines above; trailing spaces   
+def f(x):\n    return x**2  # escaped newline literal
+<think>not special</think> <|im_start|>user literal <|im_end|> <|endoftext|>
+mixed123abc ABC_DEF camelCaseWord snake_case_word kebab-case-word 0x1F 1e-9 3.14159

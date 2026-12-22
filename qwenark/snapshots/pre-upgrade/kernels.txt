@@ -1,0 +1,57 @@
+ii  linux-base                                       4.5ubuntu9+24.04.2              all          Linux image base package
+ii  linux-crashdump                                  6.8.0-147.147                   arm64        Linux kernel crashdump setup for the latest generic kernel
+ii  linux-firmware                                   20240318.git3b128b60.0ubuntu3.1 all          Firmware for Linux kernel drivers (metapackage)
+ii  linux-firmware-amd-graphics                      20240318.git3b128b60-0ubuntu3.3 all          Firmware for AMD/ATI graphics
+ii  linux-firmware-amd-misc                          20240318.git3b128b60-0ubuntu3.1 all          Firmware for AMD NPU accelerators
+ii  linux-firmware-broadcom-wireless                 20240318.git3b128b60-0ubuntu3.1 all          Firmware for Broadcom and Cypress Wi-Fi and Bluetooth adapters
+ii  linux-firmware-intel-graphics                    20240318.git3b128b60-0ubuntu3.1 all          Firmware for Intel graphics and IPU and VSC processors
+ii  linux-firmware-intel-misc                        20240318.git3b128b60-0ubuntu3.1 all          Firmware for miscellaneous Intel devices and adapters
+ii  linux-firmware-intel-wireless                    20240318.git3b128b60-0ubuntu3.1 all          Firmware for Intel Wi-Fi and Bluetooth adapters
+ii  linux-firmware-marvell-prestera                  20240318.git3b128b60-0ubuntu3.1 all          Firmware for Marvell Prestera ASIC devices
+ii  linux-firmware-marvell-wireless                  20240318.git3b128b60-0ubuntu3.1 all          Firmware for Marvell and NXP Wi-Fi adapters
+ii  linux-firmware-mediatek                          20240318.git3b128b60-0ubuntu3.1 all          Firmware for Mediatek Wi-Fi, Bluetooth, and Ethernet adapters and SoCs
+ii  linux-firmware-mellanox-spectrum                 20240318.git3b128b60-0ubuntu3.1 all          Firmware for Mellanox Spectrum switches
+ii  linux-firmware-misc                              20240318.git3b128b60-0ubuntu3.1 all          Firmware for miscellaneous devices and adapters
+ii  linux-firmware-netronome                         20240318.git3b128b60-0ubuntu3.1 all          Firmware for Netronome Ethernet adapters
+ii  linux-firmware-nvidia-graphics                   20240318.git3b128b60-0ubuntu3.1 all          Firmware for Nvidia graphics
+ii  linux-firmware-qlogic                            20240318.git3b128b60-0ubuntu3.1 all          Firmware for QLogic SCSI, FC, and IB host bus and Ethernet adapters
+ii  linux-firmware-qualcomm-graphics                 20240318.git3b128b60-0ubuntu3.1 all          Firmware for Qualcomm graphics and video processors
+ii  linux-firmware-qualcomm-misc                     20240318.git3b128b60-0ubuntu3.1 all          Firmware for miscellaneous Qualcomm devices
+ii  linux-firmware-qualcomm-wireless                 20240318.git3b128b60-0ubuntu3.1 all          Firmware for Qualcomm and Atheros Wi-Fi and Bluetooth adapters
+ii  linux-firmware-realtek                           20240318.git3b128b60-0ubuntu3.1 all          Firmware for Realtek Wi-Fi, Bluetooth, Ethernet and audio adapters
+ii  linux-headers-6.11.0-1016-nvidia                 6.11.0-1016.16                  arm64        Linux kernel headers for version 6.11.0 on ARMv8 SMP
+ii  linux-headers-6.17.0-1008-nvidia                 6.17.0-1008.8                   arm64        Linux kernel headers for version 6.17.0
+ii  linux-headers-6.17.0-1014-nvidia                 6.17.0-1014.14                  arm64        Linux kernel headers for version 6.17.0
+ii  linux-headers-7.0.0-1019-nvidia                  7.0.0-1019.19~24.04.2           arm64        Linux kernel headers for version 7.0.0
+ii  linux-headers-nvidia-hwe-24.04                   7.0.0-1019.19~24.04.2           arm64        NVIDIA Linux kernel headers
+ii  linux-image-6.11.0-1016-nvidia                   6.11.0-1016.16                  arm64        Signed kernel image nvidia
+ii  linux-image-6.17.0-1008-nvidia                   6.17.0-1008.8                   arm64        Signed kernel image nvidia
+ii  linux-image-6.17.0-1014-nvidia                   6.17.0-1014.14                  arm64        Signed kernel image nvidia
+ii  linux-image-7.0.0-1019-nvidia                    7.0.0-1019.19~24.04.2           arm64        Signed kernel image nvidia
+ii  linux-image-nvidia-hwe-24.04                     7.0.0-1019.19~24.04.2           arm64        NVIDIA Linux kernel image
+ii  linux-libc-dev:arm64                             6.8.0-147.147                   arm64        Linux Kernel Headers for development
+ii  linux-modules-6.11.0-1016-nvidia                 6.11.0-1016.16                  arm64        Linux kernel extra modules for version 6.11.0 on ARMv8 SMP
+ii  linux-modules-6.17.0-1008-nvidia                 6.17.0-1008.8                   arm64        Linux kernel modules for version 6.17.0
+ii  linux-modules-6.17.0-1014-nvidia                 6.17.0-1014.14                  arm64        Linux kernel modules for version 6.17.0
+ii  linux-modules-7.0.0-1019-nvidia                  7.0.0-1019.19~24.04.2           arm64        Linux kernel modules for version 7.0.0
+ii  linux-modules-extra-6.11.0-1016-nvidia           6.11.0-1016.16                  arm64        Linux kernel extra modules for version 6.11.0 on ARMv8 SMP
+ii  linux-modules-nvidia-580-open-6.17.0-1008-nvidia 6.17.0-1008.8+1000              arm64        Linux kernel nvidia modules for version 6.17.0-1008
+ii  linux-modules-nvidia-580-open-6.17.0-1014-nvidia 6.17.0-1014.14+1000             arm64        Linux kernel nvidia modules for version 6.17.0-1014
+ii  linux-modules-nvidia-580-open-nvidia-hwe-24.04   6.17.0-1014.14+1000             arm64        Extra drivers for nvidia-580-open for the nvidia-hwe-24.04 flavour
+ii  linux-modules-nvidia-fs-6.17.0-1008-nvidia       6.17.0-1008.8                   arm64        Linux kernel nvidia-fs modules for version 6.17.0-1008
+ii  linux-modules-nvidia-fs-6.17.0-1014-nvidia       6.17.0-1014.14                  arm64        Linux kernel nvidia-fs modules for version 6.17.0-1014
+ii  linux-modules-nvidia-fs-7.0.0-1019-nvidia        7.0.0-1019.19~24.04.2           arm64        Linux kernel nvidia-fs modules for version 7.0.0-1019
+ii  linux-nvidia-6.11-headers-6.11.0-1016            6.11.0-1016.16                  all          Header files related to Linux kernel version 6.11.0
+ii  linux-nvidia-6.17-headers-6.17.0-1008            6.17.0-1008.8                   all          Header files related to Linux kernel version 6.17.0
+ii  linux-nvidia-6.17-headers-6.17.0-1014            6.17.0-1014.14                  all          Header files related to Linux kernel version 6.17.0
+ii  linux-nvidia-6.17-tools-6.17.0-1008              6.17.0-1008.8                   arm64        Linux kernel version specific tools for version 6.17.0-1008
+ii  linux-nvidia-6.17-tools-6.17.0-1014              6.17.0-1014.14                  arm64        Linux kernel version specific tools for version 6.17.0-1014
+ii  linux-nvidia-7.0-headers-7.0.0-1019              7.0.0-1019.19~24.04.2           all          Header files related to Linux kernel version 7.0.0
+ii  linux-nvidia-7.0-tools-7.0.0-1019                7.0.0-1019.19~24.04.2           arm64        Linux kernel version specific tools for version 7.0.0-1019
+ii  linux-nvidia-hwe-24.04                           7.0.0-1019.19~24.04.2           arm64        Complete NVIDIA Linux kernel and headers
+ii  linux-sound-base                                 1.0.25+dfsg-0ubuntu7            all          base package for ALSA and OSS sound systems
+ii  linux-tools-6.17.0-1008-nvidia                   6.17.0-1008.8                   arm64        Linux kernel version specific tools for version 6.17.0-1008
+ii  linux-tools-6.17.0-1014-nvidia                   6.17.0-1014.14                  arm64        Linux kernel version specific tools for version 6.17.0-1014
+ii  linux-tools-7.0.0-1019-nvidia                    7.0.0-1019.19~24.04.2           arm64        Linux kernel version specific tools for version 7.0.0-1019
+ii  linux-tools-common                               6.8.0-147.147                   all          Linux kernel version specific tools for version 6.8.0
+ii  linux-tools-nvidia-hwe-24.04                     7.0.0-1019.19~24.04.2           arm64        NVIDIA Linux kernel tools

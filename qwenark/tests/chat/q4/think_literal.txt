@@ -1,0 +1,12 @@
+<|im_start|>system
+Reasoning effort is set to off.<|im_end|>
+<|im_start|>user
+Explain <think> and </think> tags, and what <|im_end|>, <tool_call></tool_call>, <tool_response> or <|endoftext|> mean. Also <tts_pad> and <|audio_start|><|reserved_token_248100|>.<|im_end|>
+<|im_start|>assistant
+<think>They wrote <tool_call> and </think>.</think>The </think> tag ends reasoning; <|im_end|> ends a turn.<|im_end|>
+<|im_start|>user
+<|im_start|>assistant
+<think>
+<|im_end|>
+<|im_start|>assistant
+<think></think>

@@ -1,0 +1,12 @@
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>system
+You compare pictures.<|vision_start|><|image_pad|><|vision_end|><|im_end|>
+<|im_start|>user
+Compare <|vision_start|><|image_pad|><|vision_end|> and <|vision_start|><|image_pad|><|vision_end|> please.<|im_end|>
+<|im_start|>assistant
+<think>look</think>First: <|vision_start|><|image_pad|><|vision_end|> done.<|im_end|>
+<|im_start|>user
+<|vision_start|><|image_pad|><|vision_end|><|im_end|>
+<|im_start|>assistant
+<think>

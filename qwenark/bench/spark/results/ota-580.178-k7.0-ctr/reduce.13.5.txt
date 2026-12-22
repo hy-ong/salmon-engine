@@ -1,0 +1,10 @@
+RESULT	reduce	warp shfl_xor (5-step reduce)	Gshfl_per_s	61.3473	61.3011	61.3575	G/s	7
+RESULT	reduce	warp 5-step reduce, 1 warp	ns_per_warp_reduce	66.7616	66.704	66.8144	ns	7
+RESULT	reduce	block reduce 256thr, 1 block	ns_per_block_reduce	167.354	167.13	167.462	ns	7
+RESULT	reduce	block reduce 1024thr, 1 block	ns_per_block_reduce	272.806	272.768	272.941	ns	7
+RESULT	reduce	array sum 1GiB fp32	GBps	258.477	256.434	260.15	GB/s	7
+RESULT	atomics	atomicAdd f32 same address	Gops	0.755701	0.755537	0.755865	G/s	7
+RESULT	atomics	atomicAdd f32 per-warp address	Gops	21.979	21.7588	22.1799	G/s	7
+RESULT	atomics	atomicAdd f32 distinct addresses	Gops	126.067	124.352	128.214	G/s	7
+RESULT	atomics	atomicAdd f32 random over 16M floats	Gops	1.42339	1.39888	1.42778	G/s	7
+RESULT	atomics	atomicAdd u32 1024 hot addresses	Gops	4.13581	4.06576	4.18056	G/s	7

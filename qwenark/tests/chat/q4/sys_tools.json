@@ -1,0 +1,39 @@
+{
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "run",
+    "description": "Run a shell command.\nReturns stdout.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "cmd": {
+       "type": "string"
+      },
+      "timeout": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "cmd"
+     ]
+    }
+   }
+  }
+ ],
+ "messages": [
+  {
+   "role": "system",
+   "content": "You are a coding agent."
+  },
+  {
+   "role": "system",
+   "content": ""
+  },
+  {
+   "role": "user",
+   "content": "Run ls."
+  }
+ ]
+}

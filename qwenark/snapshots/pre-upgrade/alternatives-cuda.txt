@@ -1,0 +1,3 @@
+lrwxrwxrwx   1 root root    20 Oct 10  2025 cuda -> /usr/local/cuda-13.0
+lrwxrwxrwx   1 root root    20 Oct 10  2025 cuda-13 -> /usr/local/cuda-13.0
+lrwxrwxrwx   1 root root    36 Aug  8  2025 cufile.json -> /usr/local/cuda-13.0/gds/cufile.json

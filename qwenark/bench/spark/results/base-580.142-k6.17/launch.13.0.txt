@@ -1,0 +1,51 @@
+RESULT	launch	sched=auto	empty_launch_sync_rt_us	4.85973	4.82513	4.98162	us	10
+RESULT	launch	sched=auto	small48x256_launch_sync_rt_us	5.05741	5.00177	5.13129	us	10
+RESULT	launch	sched=auto	idle_stream_sync_us	0.12968	0.129202	0.129919	us	10
+RESULT	launch	sched=auto	event_record_sync_idle_us	0.201443	0.20104	0.20992	us	10
+RESULT	launch	sched=auto	kernel_event_sync_rt_us	4.78881	4.75657	4.80801	us	10
+RESULT	launch	sched=auto	kernel_event_query_poll_rt_us	4.78762	4.68729	5.13905	us	10
+RESULT	launch	sched=auto stream_empty_1x1	host_enqueue_us_per_kernel	1.77974	1.75238	1.88551	us	3
+RESULT	launch	sched=auto stream_empty_1x1	gpu_us_per_kernel	2.02654	2.02006	2.02848	us	3
+RESULT	launch	sched=auto stream_small_48x256	host_enqueue_us_per_kernel	1.71219	1.69531	1.7187	us	3
+RESULT	launch	sched=auto stream_small_48x256	gpu_us_per_kernel	2.04301	1.94381	2.0492	us	3
+RESULT	launch	sched=auto stream_pdl_48x256	host_enqueue_us_per_kernel	1.65118	1.62837	1.69812	us	3
+RESULT	launch	sched=auto stream_pdl_48x256	gpu_us_per_kernel	1.65168	1.6289	1.69874	us	3
+RESULT	launch	sched=auto graph nodes=1 pdl=0	gpu_us_per_node	2.05853	2.04801	2.05951	us	3
+RESULT	launch	sched=auto graph nodes=1 pdl=0	host_us_per_graph_launch	1.95389	1.94352	1.95408	us	3
+RESULT	launch	sched=auto graph nodes=1 pdl=0	graph_launch_sync_rt_us	4.89909	4.88705	4.93577	us	10
+RESULT	launch	sched=auto graph nodes=1 pdl=0	instantiate_us	233.169	233.169	233.169	us	1
+RESULT	launch	sched=auto graph nodes=1 pdl=1	gpu_us_per_node	2.04931	2.04739	2.04946	us	3
+RESULT	launch	sched=auto graph nodes=1 pdl=1	host_us_per_graph_launch	1.94484	1.94289	1.94492	us	3
+RESULT	launch	sched=auto graph nodes=1 pdl=1	graph_launch_sync_rt_us	4.90393	4.89105	4.90873	us	10
+RESULT	launch	sched=auto graph nodes=1 pdl=1	instantiate_us	11.7756	11.7756	11.7756	us	1
+RESULT	launch	sched=auto graph nodes=10 pdl=0	gpu_us_per_node	0.819531	0.819509	0.819898	us	3
+RESULT	launch	sched=auto graph nodes=10 pdl=0	host_us_per_graph_launch	4.00918	4.00895	4.01287	us	3
+RESULT	launch	sched=auto graph nodes=10 pdl=0	graph_launch_sync_rt_us	10.8228	10.812	10.8649	us	10
+RESULT	launch	sched=auto graph nodes=10 pdl=0	instantiate_us	20.5925	20.5925	20.5925	us	1
+RESULT	launch	sched=auto graph nodes=10 pdl=1	gpu_us_per_node	0.614629	0.614602	0.614698	us	3
+RESULT	launch	sched=auto graph nodes=10 pdl=1	host_us_per_graph_launch	3.00717	3.0069	3.00789	us	3
+RESULT	launch	sched=auto graph nodes=10 pdl=1	graph_launch_sync_rt_us	8.95162	8.87765	9.11364	us	10
+RESULT	launch	sched=auto graph nodes=10 pdl=1	instantiate_us	20.5599	20.5599	20.5599	us	1
+RESULT	launch	sched=auto graph nodes=100 pdl=0	gpu_us_per_node	0.672611	0.671643	0.672926	us	3
+RESULT	launch	sched=auto graph nodes=100 pdl=0	host_us_per_graph_launch	1.43449	1.42888	1.43504	us	3
+RESULT	launch	sched=auto graph nodes=100 pdl=0	graph_launch_sync_rt_us	69.2608	69.2129	69.3155	us	10
+RESULT	launch	sched=auto graph nodes=100 pdl=0	instantiate_us	269.984	269.984	269.984	us	1
+RESULT	launch	sched=auto graph nodes=100 pdl=1	gpu_us_per_node	0.471194	0.471184	0.471282	us	3
+RESULT	launch	sched=auto graph nodes=100 pdl=1	host_us_per_graph_launch	1.43328	1.43264	1.43472	us	3
+RESULT	launch	sched=auto graph nodes=100 pdl=1	graph_launch_sync_rt_us	50.0467	49.8177	50.0867	us	10
+RESULT	launch	sched=auto graph nodes=100 pdl=1	instantiate_us	62.6557	62.6557	62.6557	us	1
+RESULT	launch	sched=auto graph nodes=930 pdl=0	gpu_us_per_node	0.64967	0.64962	0.649774	us	3
+RESULT	launch	sched=auto graph nodes=930 pdl=0	host_us_per_graph_launch	1.79807	1.78366	1.80725	us	3
+RESULT	launch	sched=auto graph nodes=930 pdl=0	graph_launch_sync_rt_us	607.243	607.092	607.355	us	10
+RESULT	launch	sched=auto graph nodes=930 pdl=0	instantiate_us	2246.61	2246.61	2246.61	us	1
+RESULT	launch	sched=auto graph nodes=930 pdl=1	gpu_us_per_node	0.457087	0.457051	0.457131	us	3
+RESULT	launch	sched=auto graph nodes=930 pdl=1	host_us_per_graph_launch	1.81333	1.77217	1.81865	us	3
+RESULT	launch	sched=auto graph nodes=930 pdl=1	graph_launch_sync_rt_us	427.915	427.706	428.225	us	10
+RESULT	launch	sched=auto graph nodes=930 pdl=1	instantiate_us	622.515	622.515	622.515	us	1
+RESULT	launch	sched=auto	cross_stream_hop_us	2.16042	2.13026	2.87941	us	3
+RESULT	persist	sched=auto grid=48x256	cg_grid_sync_us	0.79159	0.790509	0.880186	us	3
+RESULT	persist	sched=auto grid=48x256	atomic_grid_barrier_us	1.22004	1.21768	1.2256	us	3
+RESULT	persist	sched=auto grid=96x256	cg_grid_sync_us	0.837178	0.837056	0.837824	us	3
+RESULT	persist	sched=auto grid=96x256	atomic_grid_barrier_us	1.28746	1.28661	1.31583	us	3
+RESULT	persist	sched=auto grid=192x256	cg_grid_sync_us	1.00612	1.00045	1.27378	us	3
+RESULT	persist	sched=auto grid=192x256	atomic_grid_barrier_us	1.31363	1.31284	1.32485	us	3

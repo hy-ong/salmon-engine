@@ -1,0 +1,45 @@
+RESULT	membw	kind=device size=8MiB width=4B	read_GBps	5176.76	4943.38	5356.92	GB/s	7
+RESULT	membw	kind=device size=8MiB width=8B	read_GBps	6755.13	6582.53	6779.02	GB/s	7
+RESULT	membw	kind=device size=8MiB width=16B	read_GBps	8969.37	8510.95	9348.59	GB/s	7
+RESULT	membw	kind=device size=8MiB width=32B	read_GBps	2864.11	2752.11	2954.45	GB/s	7
+RESULT	membw	kind=device size=1GiB width=4B	read_GBps	254.003	249.203	254.171	GB/s	7
+RESULT	membw	kind=device size=1GiB width=8B	read_GBps	261.321	252.771	261.835	GB/s	7
+RESULT	membw	kind=device size=1GiB width=16B	read_GBps	259.955	256.101	260.055	GB/s	7
+RESULT	membw	kind=device size=1GiB width=32B	read_GBps	261.092	260.016	261.342	GB/s	7
+RESULT	membw	kind=device size=1GiB blocks_per_sm=1	read_GBps	262.166	252.827	262.545	GB/s	7
+RESULT	membw	kind=device size=1GiB blocks_per_sm=2	read_GBps	262.182	261.933	262.49	GB/s	7
+RESULT	membw	kind=device size=1GiB blocks_per_sm=3	read_GBps	260.457	259.669	260.713	GB/s	7
+RESULT	membw	kind=device size=1GiB blocks_per_sm=4	read_GBps	261.139	261.04	261.662	GB/s	7
+RESULT	membw	kind=device size=1GiB blocks_per_sm=6	read_GBps	260.941	251.654	261.159	GB/s	7
+RESULT	membw	kind=device size=1GiB blocks_per_sm=8	read_GBps	262.965	262.699	263.213	GB/s	7
+RESULT	membw	kind=device size=1GiB blocks_per_sm=16	read_GBps	262.69	261.844	262.972	GB/s	7
+RESULT	membw	kind=device size=1GiB blocks_per_sm=64	read_GBps	263.856	254.578	264.222	GB/s	7
+RESULT	onchip	smem int4 reads	smem_GBps	15486.1	15358.1	15499.1	GB/s	7
+RESULT	onchip	L1 ldg int4 16KiB/block	l1_GBps	15197.9	15132.5	15200.2	GB/s	7
+RESULT	membw_pass	kind=device size=256KiB pool=512MiB	eff_read_GBps	111.679	88.7481	112.652	GB/s	7
+RESULT	membw_pass	kind=device size=256KiB pool=512MiB	us_per_launch	2.3473	2.32703	2.9538	us	7
+RESULT	membw_pass	kind=device size=1MiB pool=512MiB	eff_read_GBps	196.312	163.535	197.393	GB/s	7
+RESULT	membw_pass	kind=device size=1MiB pool=512MiB	us_per_launch	5.34137	5.31213	6.41194	us	7
+RESULT	membw_pass	kind=device size=4MiB pool=512MiB	eff_read_GBps	237.766	213.342	245.274	GB/s	7
+RESULT	membw_pass	kind=device size=4MiB pool=512MiB	us_per_launch	17.6405	17.1005	19.66	us	7
+RESULT	membw_pass	kind=device size=16MiB pool=512MiB	eff_read_GBps	254.381	236.151	256.581	GB/s	7
+RESULT	membw_pass	kind=device size=16MiB pool=512MiB	us_per_launch	65.953	65.3875	71.0445	us	7
+RESULT	membw_pass	kind=device size=64MiB pool=512MiB	eff_read_GBps	263.143	253.69	263.425	GB/s	7
+RESULT	membw_pass	kind=device size=64MiB pool=512MiB	us_per_launch	255.028	254.755	264.531	us	7
+RESULT	membw_pass	kind=hostreg size=256KiB pool=512MiB	eff_read_GBps	90.2637	89.9211	90.3302	GB/s	7
+RESULT	membw_pass	kind=hostreg size=256KiB pool=512MiB	us_per_launch	2.9042	2.90206	2.91527	us	7
+RESULT	membw_pass	kind=hostreg size=1MiB pool=512MiB	eff_read_GBps	136.72	136.292	137.243	GB/s	7
+RESULT	membw_pass	kind=hostreg size=1MiB pool=512MiB	us_per_launch	7.6695	7.64031	7.69363	us	7
+RESULT	membw_pass	kind=hostreg size=4MiB pool=512MiB	eff_read_GBps	157.906	157.379	159.279	GB/s	7
+RESULT	membw_pass	kind=hostreg size=4MiB pool=512MiB	us_per_launch	26.562	26.333	26.651	us	7
+RESULT	membw_pass	kind=hostreg size=16MiB pool=512MiB	eff_read_GBps	160.538	156.918	164.352	GB/s	7
+RESULT	membw_pass	kind=hostreg size=16MiB pool=512MiB	us_per_launch	104.506	102.081	106.917	us	7
+RESULT	membw_pass	kind=hostreg size=64MiB pool=512MiB	eff_read_GBps	164.283	164.127	164.525	GB/s	7
+RESULT	membw_pass	kind=hostreg size=64MiB pool=512MiB	us_per_launch	408.496	407.894	408.884	us	7
+RESULT	gather	chunk=512B pool=8GiB	read_GBps	239.346	238.681	239.758	GB/s	7
+RESULT	gather	chunk=2KiB pool=8GiB	read_GBps	254.907	253.908	255.772	GB/s	7
+RESULT	gather	chunk=8KiB pool=8GiB	read_GBps	255.019	254.229	255.585	GB/s	7
+RESULT	gather	chunk=32KiB pool=8GiB	read_GBps	257.169	257.022	257.861	GB/s	7
+RESULT	gather	chunk=128KiB pool=8GiB	read_GBps	256.843	256.356	257.284	GB/s	7
+RESULT	gather	chunk=512KiB pool=8GiB	read_GBps	257.087	253.91	257.41	GB/s	7
+RESULT	gather	chunk=1152KiB pool=8GiB	read_GBps	257.523	256.902	257.909	GB/s	7

@@ -1,0 +1,12 @@
+RESULT	cpubw	threads=1 cpu0=0 array=4GiB	read	22.1405	22.0865	22.2155	GB/s	7
+RESULT	cpubw	threads=1 cpu0=0 array=4GiB	write	44.5521	39.9967	44.648	GB/s	7
+RESULT	cpubw	threads=1 cpu0=0 array=4GiB	copy(r+w)	47.782	47.5776	47.9152	GB/s	7
+RESULT	cpubw	threads=1 cpu0=0 array=4GiB	triad(2r+w)	44.2387	44.0627	44.2539	GB/s	7
+RESULT	cpubw	threads=0 cpu0=0 array=4GiB	read	22.1337	22.1003	22.1961	GB/s	7
+RESULT	cpubw	threads=0 cpu0=0 array=4GiB	write	44.5253	44.3293	44.6721	GB/s	7
+RESULT	cpubw	threads=0 cpu0=0 array=4GiB	copy(r+w)	47.8759	47.7013	47.9367	GB/s	7
+RESULT	cpubw	threads=0 cpu0=0 array=4GiB	triad(2r+w)	44.2269	44.1441	44.252	GB/s	7
+RESULT	cpubw	threads=1 cpu0=0 array=4GiB	read	22.1215	22.0254	22.1977	GB/s	7
+RESULT	cpubw	threads=1 cpu0=0 array=4GiB	write	44.509	44.2481	44.5692	GB/s	7
+RESULT	cpubw	threads=1 cpu0=0 array=4GiB	copy(r+w)	47.7604	47.6092	47.9795	GB/s	7
+RESULT	cpubw	threads=1 cpu0=0 array=4GiB	triad(2r+w)	44.2509	44.062	44.2832	GB/s	7

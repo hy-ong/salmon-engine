@@ -1,0 +1,20 @@
+SUSTAIN	mem	t=10	257.3	GB/s
+SUSTAIN	mem	t=20	258	GB/s
+SUSTAIN	mem	t=30	258.1	GB/s
+SUSTAIN	mem	t=40	258	GB/s
+SUSTAIN	mem	t=50	258	GB/s
+SUSTAIN	mem	t=60	258.1	GB/s
+SUSTAIN	mem	t=70	258	GB/s
+SUSTAIN	mem	t=80	258.1	GB/s
+SUSTAIN	mem	t=90	258	GB/s
+SUSTAIN	mem	t=100	258	GB/s
+SUSTAIN	mem	t=110	258	GB/s
+SUSTAIN	mem	t=120	257.9	GB/s
+SUSTAIN	mem	t=130	257.9	GB/s
+SUSTAIN	mem	t=140	258	GB/s
+SUSTAIN	mem	t=150	258	GB/s
+SUSTAIN	mem	t=160	258	GB/s
+SUSTAIN	mem	t=170	258	GB/s
+RESULT	sustained	mode=mem dur=180s	GBps_10s_windows	258.014	257.328	258.107	GB/s	17
+RESULT	sustained	mode=mem	first_30s	258.015	257.328	258.077	GB/s	3
+RESULT	sustained	mode=mem	last_30s	257.998	257.971	258.035	GB/s	3

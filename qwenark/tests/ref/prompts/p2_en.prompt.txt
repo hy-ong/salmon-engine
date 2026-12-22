@@ -1,0 +1,7 @@
+<|im_start|>user
+Explain in two sentences why the sky is blue during the day but red at sunset.<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+

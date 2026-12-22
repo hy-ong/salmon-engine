@@ -1,0 +1,6 @@
+RESULT	launch	sched=yield	empty_launch_sync_rt_us	4.8137	4.73962	4.98647	us	20
+RESULT	launch	sched=yield	small48x256_launch_sync_rt_us	5.03952	4.98221	5.11402	us	20
+RESULT	launch	sched=yield	idle_stream_sync_us	0.127615	0.127294	0.131072	us	20
+RESULT	launch	sched=yield	event_record_sync_idle_us	0.200462	0.199804	0.203038	us	20
+RESULT	launch	sched=yield	kernel_event_sync_rt_us	4.90117	4.79204	4.92151	us	20
+RESULT	launch	sched=yield	kernel_event_query_poll_rt_us	4.79327	4.73853	4.81389	us	20

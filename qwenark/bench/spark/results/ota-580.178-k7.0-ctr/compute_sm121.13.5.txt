@@ -1,0 +1,13 @@
+RESULT	compute	fp32_ffma	TFLOPS	30.6491	29.2171	30.6663	TFLOPS	7
+RESULT	compute	fp16_hfma2	TFLOPS	31.5816	31.54	31.5948	TFLOPS	7
+RESULT	compute	bf16_hfma2	TFLOPS	31.5067	31.2931	31.5978	TFLOPS	7
+RESULT	compute	mma_f16_f32acc_m16n8k16	TFLOPS	124.618	119.97	124.979	TFLOPS	7
+RESULT	compute	mma_f16_f16acc_m16n8k16	TFLOPS	124.741	124.628	124.761	TFLOPS	7
+RESULT	compute	mma_bf16_f32acc_m16n8k16	TFLOPS	124.771	124.722	124.954	TFLOPS	7
+RESULT	compute	mma_tf32_f32acc_m16n8k8	TFLOPS	62.3139	62.1563	62.4301	TFLOPS	7
+RESULT	compute	mma_e4m3_f32acc_m16n8k32	TFLOPS	249.493	248.35	249.582	TFLOPS	7
+RESULT	compute	mma_s8_s32acc_m16n8k32	TFLOPS	250.098	249.532	250.157	TFLOPS	7
+RESULT	compute	mma_e2m1_f8f6f4_m16n8k32	unsupported_in_build	1	1	1	bool	1
+RESULT	compute	mma_mxfp8_e4m3_blockscale_m16n8k32	unsupported_in_build	1	1	1	bool	1
+RESULT	compute	mma_mxfp4_blockscale_m16n8k64	unsupported_in_build	1	1	1	bool	1
+RESULT	compute	mma_nvfp4_blockscale_m16n8k64	unsupported_in_build	1	1	1	bool	1

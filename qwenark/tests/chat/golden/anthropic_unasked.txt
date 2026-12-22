@@ -1,0 +1,8 @@
+<|im_start|>system
+Reasoning effort is set to off.<|im_end|>
+<|im_start|>system
+Generate a short title.<|im_end|>
+<|im_start|>user
+please fix my build<|im_end|>
+<|im_start|>assistant
+<think></think>

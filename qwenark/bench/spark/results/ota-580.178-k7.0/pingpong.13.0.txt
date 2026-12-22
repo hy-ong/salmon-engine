@@ -1,0 +1,4 @@
+RESULT	pingpong	kind=pinned	round_trip_us	1.27229	1.26933	1.3081	us	19
+RESULT	pingpong	kind=hostreg	round_trip_us	1.44458	1.44327	1.45314	us	19
+RESULT	pingpong	kind=pageable	round_trip_us	1.4441	1.44245	1.45624	us	19
+RESULT	pingpong	kind=managed	round_trip_us	1.42663	1.42576	1.43682	us	19

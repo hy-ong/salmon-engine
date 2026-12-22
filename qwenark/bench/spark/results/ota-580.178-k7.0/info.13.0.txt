@@ -1,0 +1,33 @@
+name NVIDIA GB10
+cc 12.1
+driver_api 13000
+runtime 13000
+sms 48
+l2_bytes 25165824
+persisting_l2_max 18874368
+smem_per_sm 102400
+smem_per_block_optin 101376
+regs_per_sm 65536
+max_threads_per_sm 1536
+max_blocks_per_sm 24
+warp 32
+mem_bus_width 256
+total_global 130661072896
+integrated 1
+concurrent_managed 1
+pageable_access 1
+pageable_uses_host_pt 1
+host_register 1
+can_use_host_ptr_for_registered 1
+direct_managed_from_host 0
+cooperative 1
+async_engines 1
+clock_khz_attr 2418000
+mem_clock_khz_attr 8533000
+host_register_readonly 0
+gpudirect_rdma 0
+cudaMemGetInfo_free 114097430528
+cudaMemGetInfo_total 130661072896
+proc_MemAvailable 125307256832
+proc_MemFree:        111423272 kB
+proc_Cached:         10714120 kB

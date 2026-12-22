@@ -1,0 +1,3357 @@
+{
+ "source": "qwental 1.8.0 (5dcbf15) + tests/ref/qwental-trace.patch, Apple M5 Max, Metal",
+ "source_long_spec": "qwental 1.8.0 unpatched build/wt-18/build/run (5dcbf15, same tree as tag v1.8.0 7ca8eec except Formula/)",
+ "model": "SC117 Qwen3.8-Flash-Next-GSQ-RCO-abliterated IQ3_S GGUF (QW_GGUF_PARTS=all)",
+ "model_sha256": {
+  "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00001-of-00002.gguf": "40f369eca301ec6ea318dbb671b3132c26a2f0b89aa5458a7051b33215ee296c",
+  "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00002-of-00002.gguf": "316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113",
+  "qwen3.8-flash-next-dflash2.q4_0-selq4.pack": "4a42b98220ea7880664002c8edda1563aecbae754b762a2e2f31b2b91ee93ecd",
+  "draft_vocab.bin": "b1e1d3a7a9e4bf862dcd5923ce661fb59bbd07907e594df5cf86a62ac235cb91"
+ },
+ "prompts": {
+  "p1_zh": {
+   "ids": [
+    248045,
+    846,
+    198,
+    99270,
+    95826,
+    95986,
+    106644,
+    109253,
+    121495,
+    117788,
+    96655,
+    3709,
+    98050,
+    108743,
+    104121,
+    96398,
+    96481,
+    142901,
+    1710,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068,
+    271,
+    248069,
+    271
+   ],
+   "n": 28,
+   "gen_dec": [
+    100568,
+    117788,
+    95761,
+    99994,
+    103731,
+    5205,
+    105626,
+    99699
+   ],
+   "gen_pf": [
+    100568,
+    117788,
+    95761,
+    99994,
+    103731,
+    5205,
+    105626,
+    99699
+   ]
+  },
+  "p2_en": {
+   "ids": [
+    248045,
+    846,
+    198,
+    814,
+    20139,
+    303,
+    1330,
+    22157,
+    3069,
+    279,
+    12515,
+    369,
+    6105,
+    2261,
+    279,
+    1834,
+    694,
+    2438,
+    506,
+    41564,
+    13,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068,
+    271,
+    248069,
+    271
+   ],
+   "n": 30,
+   "gen_dec": [
+    15542,
+    279,
+    1834,
+    11,
+    37728,
+    33060,
+    264,
+    22602
+   ],
+   "gen_pf": [
+    15542,
+    279,
+    1834,
+    11,
+    37728,
+    33060,
+    264,
+    22602
+   ]
+  },
+  "p3_code": {
+   "ids": [
+    248045,
+    846,
+    198,
+    7734,
+    264,
+    12654,
+    709,
+    1510,
+    72758,
+    1393,
+    44646,
+    421,
+    4523,
+    279,
+    307,
+    7324,
+    76938,
+    1324,
+    5199,
+    7638,
+    13,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068,
+    271,
+    248069,
+    271
+   ],
+   "n": 30,
+   "gen_dec": [
+    71093,
+    12305,
+    198,
+    727,
+    15336,
+    1393,
+    1590,
+    198
+   ],
+   "gen_pf": [
+    71093,
+    12305,
+    198,
+    727,
+    15336,
+    1393,
+    1590,
+    198
+   ]
+  }
+ },
+ "ppl": {
+  "pf150": {
+   "tokens": 150,
+   "mean_nll": 0.21692974631294926,
+   "ppl": 1.242256825949776,
+   "scored_from": 149
+  },
+  "dec": {
+   "tokens": 267,
+   "mean_nll": 0.27819888414732796,
+   "ppl": 1.3207488470980695,
+   "scored_from": 32
+  }
+ },
+ "long": {
+  "code_8192": {
+   "n": 8192,
+   "source": "ninfer-ppl-1m-v1 ninfer-00 (C++/CUDA)",
+   "prefill": 8128,
+   "rows": "8127..8190",
+   "def": {
+    "tokens": 64,
+    "mean_nll": 0.47310830530935943,
+    "ppl": 1.6049752008990346,
+    "argmax_row0": 220
+   },
+   "int8": {
+    "tokens": 64,
+    "mean_nll": 0.4366977555824698,
+    "ppl": 1.5475882564506707,
+    "argmax_row0": 220
+   },
+   "def_vs_int8": {
+    "top1_agree": 0.96875,
+    "kl_mean": 0.00883975629437794,
+    "kl_max": 0.08232102404859756,
+    "max_abs_logit_diff": 6.3369574546813965
+   }
+  },
+  "code_32768": {
+   "n": 32768,
+   "source": "ninfer-ppl-1m-v1 ninfer-00 (C++/CUDA)",
+   "prefill": 32704,
+   "rows": "32703..32766",
+   "def": {
+    "tokens": 64,
+    "mean_nll": 0.08747973138865078,
+    "ppl": 1.0914201426480734,
+    "argmax_row0": 476
+   },
+   "int8": {
+    "tokens": 64,
+    "mean_nll": 0.07020653129786047,
+    "ppl": 1.0727297106364448,
+    "argmax_row0": 476
+   },
+   "def_vs_int8": {
+    "top1_agree": 0.984375,
+    "kl_mean": 0.004097620196876974,
+    "kl_max": 0.09596626577948844,
+    "max_abs_logit_diff": 4.5494241416454315
+   }
+  },
+  "code_48128": {
+   "n": 48128,
+   "source": "ninfer-ppl-1m-v1 ninfer-00 (C++/CUDA)",
+   "prefill": 48064,
+   "rows": "48063..48126",
+   "def": {
+    "tokens": 64,
+    "mean_nll": 0.2650672398356491,
+    "ppl": 1.3035186212095593,
+    "argmax_row0": 37799
+   },
+   "int8": {
+    "tokens": 64,
+    "mean_nll": 0.26076908597745485,
+    "ppl": 1.2979279210702055,
+    "argmax_row0": 37799
+   },
+   "def_vs_int8": {
+    "top1_agree": 0.984375,
+    "kl_mean": 0.008237092841318258,
+    "kl_max": 0.3203861772417979,
+    "max_abs_logit_diff": 6.936537265777588
+   }
+  },
+  "en_8192": {
+   "n": 8192,
+   "source": "ninfer-ppl-1m-v1 pg19-00 (English book)",
+   "prefill": 8128,
+   "rows": "8127..8190",
+   "def": {
+    "tokens": 64,
+    "mean_nll": 2.3035791594128896,
+    "ppl": 10.009945606666246,
+    "argmax_row0": 262
+   },
+   "int8": {
+    "tokens": 64,
+    "mean_nll": 2.311555285700974,
+    "ppl": 10.090105454525823,
+    "argmax_row0": 262
+   },
+   "def_vs_int8": {
+    "top1_agree": 0.953125,
+    "kl_mean": 0.007646238417044346,
+    "kl_max": 0.0858269398187543,
+    "max_abs_logit_diff": 1.713039517402649
+   }
+  },
+  "en_32768": {
+   "n": 32768,
+   "source": "ninfer-ppl-1m-v1 pg19-00 (English book)",
+   "prefill": 32704,
+   "rows": "32703..32766",
+   "def": {
+    "tokens": 64,
+    "mean_nll": 2.1180323151454568,
+    "ppl": 8.314760552239969,
+    "argmax_row0": 321
+   },
+   "int8": {
+    "tokens": 64,
+    "mean_nll": 2.1395984487454514,
+    "ppl": 8.49602535419073,
+    "argmax_row0": 321
+   },
+   "def_vs_int8": {
+    "top1_agree": 0.953125,
+    "kl_mean": 0.009851360144949032,
+    "kl_max": 0.056486038877875136,
+    "max_abs_logit_diff": 2.1385645866394043
+   }
+  },
+  "en_48128": {
+   "n": 48128,
+   "source": "ninfer-ppl-1m-v1 pg19-00 (English book)",
+   "prefill": 48064,
+   "rows": "48063..48126",
+   "def": {
+    "tokens": 64,
+    "mean_nll": 1.3162605703875898,
+    "ppl": 3.7294492566731394,
+    "argmax_row0": 310
+   },
+   "int8": {
+    "tokens": 64,
+    "mean_nll": 1.3089544167604572,
+    "ppl": 3.702300624264651,
+    "argmax_row0": 310
+   },
+   "def_vs_int8": {
+    "top1_agree": 0.9375,
+    "kl_mean": 0.009477217813676199,
+    "kl_max": 0.11619762381233818,
+    "max_abs_logit_diff": 1.88518226146698
+   }
+  },
+  "zh_8192": {
+   "n": 8192,
+   "source": "ninfer-ppl-1m-v1 zhwiki-00 (Chinese Wikipedia)",
+   "prefill": 8128,
+   "rows": "8127..8190",
+   "def": {
+    "tokens": 64,
+    "mean_nll": 2.3063296383613316,
+    "ppl": 10.037515649362533,
+    "argmax_row0": 119172
+   },
+   "int8": {
+    "tokens": 64,
+    "mean_nll": 2.3410766948504302,
+    "ppl": 10.392420006177632,
+    "argmax_row0": 110337
+   },
+   "def_vs_int8": {
+    "top1_agree": 0.9375,
+    "kl_mean": 0.008715455228530618,
+    "kl_max": 0.028690259850783825,
+    "max_abs_logit_diff": 7.646232724189758
+   }
+  },
+  "zh_32768": {
+   "n": 32768,
+   "source": "ninfer-ppl-1m-v1 zhwiki-00 (Chinese Wikipedia)",
+   "prefill": 32704,
+   "rows": "32703..32766",
+   "def": {
+    "tokens": 64,
+    "mean_nll": 2.4738839561627333,
+    "ppl": 11.868454004000604,
+    "argmax_row0": 96239
+   },
+   "int8": {
+    "tokens": 64,
+    "mean_nll": 2.5044656398305722,
+    "ppl": 12.237018243264101,
+    "argmax_row0": 96239
+   },
+   "def_vs_int8": {
+    "top1_agree": 0.921875,
+    "kl_mean": 0.013996369169857963,
+    "kl_max": 0.14518373357189504,
+    "max_abs_logit_diff": 2.987731695175171
+   }
+  },
+  "zh_48128": {
+   "n": 48128,
+   "source": "ninfer-ppl-1m-v1 zhwiki-00 (Chinese Wikipedia)",
+   "prefill": 48064,
+   "rows": "48063..48126",
+   "def": {
+    "tokens": 64,
+    "mean_nll": 0.12930326651134388,
+    "ppl": 1.1380351998029754,
+    "argmax_row0": 16
+   },
+   "int8": {
+    "tokens": 64,
+    "mean_nll": 0.11634348021288365,
+    "ppl": 1.12338166524684,
+    "argmax_row0": 16
+   },
+   "def_vs_int8": {
+    "top1_agree": 1.0,
+    "kl_mean": 0.0010109837831103836,
+    "kl_max": 0.03643329893469871,
+    "max_abs_logit_diff": 7.210099935531616
+   }
+  }
+ },
+ "spec": {
+  "p1_zh": {
+   "n": 28,
+   "auto": {
+    "lines": [
+     "[stats] 69 輪、生成 93、每輪平均 1.35 個 token",
+     "[stats] DFlash2：69 輪，平均猜 1.33、接受 0.36；接受數分布 0:46 1:21 2:2 3:0 4:0 5:0 6:0 7:0",
+     "[stats] 各 NB 每輪 GPU ms： 2:16.17(55) 3:18.60(9) 4:20.22(3) 6:30.02(2)"
+    ],
+    "rounds": 69,
+    "gen": 93,
+    "tokens_per_round": 1.35,
+    "dflash2": {
+     "rounds": 69,
+     "mean_drafted": 1.33,
+     "mean_accepted": 0.36,
+     "accepted_hist": {
+      "0": 46,
+      "1": 21,
+      "2": 2,
+      "3": 0,
+      "4": 0,
+      "5": 0,
+      "6": 0,
+      "7": 0
+     }
+    },
+    "gen_ids": 94,
+    "accepted": 25
+   },
+   "conf": {
+    "lines": [
+     "[stats] 70 輪、生成 93、每輪平均 1.33 個 token",
+     "[stats] DFlash2：70 輪，平均猜 1.27、接受 0.34；接受數分布 0:47 1:22 2:1 3:0 4:0 5:0 6:0 7:0",
+     "[stats] 各 NB 每輪 GPU ms： 2:15.66(61) 3:17.94(5) 4:20.34(2) 6:25.17(1) 8:30.75(1)"
+    ],
+    "rounds": 70,
+    "gen": 93,
+    "tokens_per_round": 1.33,
+    "dflash2": {
+     "rounds": 70,
+     "mean_drafted": 1.27,
+     "mean_accepted": 0.34,
+     "accepted_hist": {
+      "0": 47,
+      "1": 22,
+      "2": 1,
+      "3": 0,
+      "4": 0,
+      "5": 0,
+      "6": 0,
+      "7": 0
+     }
+    },
+    "gen_ids": 94,
+    "accepted": 24
+   },
+   "gen": [
+    100568,
+    117788,
+    95761,
+    99994,
+    103731,
+    5205,
+    105626,
+    99699,
+    101865,
+    95726,
+    113230,
+    96571,
+    96523,
+    3709,
+    114336,
+    95759,
+    101129,
+    96299,
+    119384,
+    104694,
+    96655,
+    99699,
+    115025,
+    96631,
+    1710,
+    104517,
+    107769,
+    96974,
+    95759,
+    98492,
+    104832,
+    96630,
+    96614,
+    96631,
+    95839,
+    114449,
+    95882,
+    96102,
+    110365,
+    95726,
+    100796,
+    101788,
+    3709,
+    97647,
+    117596,
+    95847,
+    104018,
+    99017,
+    114031,
+    109451,
+    123075,
+    96631,
+    98721,
+    128176,
+    1710,
+    97199,
+    96238,
+    99868,
+    117788,
+    3709,
+    125709,
+    108743,
+    96398,
+    96481,
+    96063,
+    103063,
+    97579,
+    99776,
+    5205,
+    122431,
+    129522,
+    95726,
+    12512,
+    95779,
+    107834,
+    96351,
+    95872,
+    107834,
+    10119,
+    3709,
+    96608,
+    95972,
+    112060,
+    110787,
+    100716,
+    134764,
+    95759,
+    100568,
+    113844,
+    108947,
+    122836,
+    103912,
+    1710,
+    248046
+   ]
+  },
+  "p2_en": {
+   "n": 30,
+   "auto": {
+    "lines": [
+     "[stats] 29 輪、生成 66、每輪平均 2.28 個 token",
+     "[stats] DFlash2：28 輪，平均猜 2.04、接受 1.32；接受數分布 0:8 1:13 2:1 3:4 4:1 5:0 6:1 7:0",
+     "[stats] 後綴：1 輪，平均猜 7.00、接受 1.00；接受數分布 0:0 1:1 2:0 3:0 4:0 5:0 6:0 7:0",
+     "[stats] 各 NB 每輪 GPU ms： 2:15.77(15) 3:17.84(3) 4:20.01(7) 5:23.27(1) 6:25.95(1) 7:28.56(1) 8:31.14(1)"
+    ],
+    "rounds": 29,
+    "gen": 66,
+    "tokens_per_round": 2.28,
+    "dflash2": {
+     "rounds": 28,
+     "mean_drafted": 2.04,
+     "mean_accepted": 1.32,
+     "accepted_hist": {
+      "0": 8,
+      "1": 13,
+      "2": 1,
+      "3": 4,
+      "4": 1,
+      "5": 0,
+      "6": 1,
+      "7": 0
+     }
+    },
+    "suffix": {
+     "rounds": 1,
+     "mean_drafted": 7.0,
+     "mean_accepted": 1.0,
+     "accepted_hist": {
+      "0": 0,
+      "1": 1,
+      "2": 0,
+      "3": 0,
+      "4": 0,
+      "5": 0,
+      "6": 0,
+      "7": 0
+     }
+    },
+    "gen_ids": 67,
+    "accepted": 38
+   },
+   "conf": {
+    "lines": [
+     "[stats] 29 輪、生成 66、每輪平均 2.28 個 token",
+     "[stats] DFlash2：28 輪，平均猜 2.11、接受 1.32；接受數分布 0:9 1:11 2:3 3:2 4:2 5:0 6:1 7:0",
+     "[stats] 後綴：1 輪，平均猜 7.00、接受 1.00；接受數分布 0:0 1:1 2:0 3:0 4:0 5:0 6:0 7:0",
+     "[stats] 各 NB 每輪 GPU ms： 2:15.68(14) 3:17.79(5) 4:19.99(5) 5:23.20(2) 7:28.86(2) 8:31.16(1)"
+    ],
+    "rounds": 29,
+    "gen": 66,
+    "tokens_per_round": 2.28,
+    "dflash2": {
+     "rounds": 28,
+     "mean_drafted": 2.11,
+     "mean_accepted": 1.32,
+     "accepted_hist": {
+      "0": 9,
+      "1": 11,
+      "2": 3,
+      "3": 2,
+      "4": 2,
+      "5": 0,
+      "6": 1,
+      "7": 0
+     }
+    },
+    "suffix": {
+     "rounds": 1,
+     "mean_drafted": 7.0,
+     "mean_accepted": 1.0,
+     "accepted_hist": {
+      "0": 0,
+      "1": 1,
+      "2": 0,
+      "3": 0,
+      "4": 0,
+      "5": 0,
+      "6": 0,
+      "7": 0
+     }
+    },
+    "gen_ids": 67,
+    "accepted": 38
+   },
+   "gen": [
+    15542,
+    279,
+    1834,
+    11,
+    37728,
+    33060,
+    264,
+    22602,
+    5821,
+    1472,
+    279,
+    16078,
+    11,
+    13969,
+    22602,
+    6105,
+    89661,
+    310,
+    43000,
+    777,
+    28750,
+    1056,
+    975,
+    7736,
+    4417,
+    12870,
+    60845,
+    69377,
+    13,
+    2332,
+    41564,
+    11,
+    37728,
+    33060,
+    264,
+    1691,
+    4860,
+    1752,
+    1472,
+    279,
+    16078,
+    11,
+    864,
+    1100,
+    9872,
+    3023,
+    1379,
+    314,
+    279,
+    6105,
+    3000,
+    321,
+    5954,
+    279,
+    4860,
+    2438,
+    321,
+    18016,
+    89661,
+    310,
+    5372,
+    279,
+    21387,
+    579,
+    6213,
+    13,
+    248046
+   ]
+  },
+  "p3_code": {
+   "n": 30,
+   "auto": {
+    "lines": [
+     "[stats] 32 輪、生成 196、每輪平均 6.12 個 token",
+     "[stats] DFlash2：30 輪，平均猜 5.70、接受 5.40；接受數分布 0:1 1:2 2:2 3:1 4:3 5:2 6:2 7:17",
+     "[stats] 後綴：2 輪，平均猜 7.00、接受 1.50；接受數分布 0:0 1:1 2:1 3:0 4:0 5:0 6:0 7:0",
+     "[stats] 各 NB 每輪 GPU ms： 2:16.16(2) 3:17.79(2) 4:20.50(1) 5:23.75(3) 6:26.36(2) 8:31.83(22)"
+    ],
+    "rounds": 32,
+    "gen": 196,
+    "tokens_per_round": 6.12,
+    "dflash2": {
+     "rounds": 30,
+     "mean_drafted": 5.7,
+     "mean_accepted": 5.4,
+     "accepted_hist": {
+      "0": 1,
+      "1": 2,
+      "2": 2,
+      "3": 1,
+      "4": 3,
+      "5": 2,
+      "6": 2,
+      "7": 17
+     }
+    },
+    "suffix": {
+     "rounds": 2,
+     "mean_drafted": 7.0,
+     "mean_accepted": 1.5,
+     "accepted_hist": {
+      "0": 0,
+      "1": 1,
+      "2": 1,
+      "3": 0,
+      "4": 0,
+      "5": 0,
+      "6": 0,
+      "7": 0
+     }
+    },
+    "gen_ids": 197,
+    "accepted": 165
+   },
+   "conf": {
+    "lines": [
+     "[stats] 32 輪、生成 196、每輪平均 6.12 個 token",
+     "[stats] DFlash2：30 輪，平均猜 5.70、接受 5.40；接受數分布 0:1 1:2 2:2 3:1 4:3 5:2 6:2 7:17",
+     "[stats] 後綴：2 輪，平均猜 7.00、接受 1.50；接受數分布 0:0 1:1 2:1 3:0 4:0 5:0 6:0 7:0",
+     "[stats] 各 NB 每輪 GPU ms： 2:17.14(2) 3:17.59(2) 4:20.76(1) 5:23.91(3) 6:29.23(2) 8:34.00(22)"
+    ],
+    "rounds": 32,
+    "gen": 196,
+    "tokens_per_round": 6.12,
+    "dflash2": {
+     "rounds": 30,
+     "mean_drafted": 5.7,
+     "mean_accepted": 5.4,
+     "accepted_hist": {
+      "0": 1,
+      "1": 2,
+      "2": 2,
+      "3": 1,
+      "4": 3,
+      "5": 2,
+      "6": 2,
+      "7": 17
+     }
+    },
+    "suffix": {
+     "rounds": 2,
+     "mean_drafted": 7.0,
+     "mean_accepted": 1.5,
+     "accepted_hist": {
+      "0": 0,
+      "1": 1,
+      "2": 1,
+      "3": 0,
+      "4": 0,
+      "5": 0,
+      "6": 0,
+      "7": 0
+     }
+    },
+    "gen_ids": 197,
+    "accepted": 165
+   },
+   "gen": [
+    71093,
+    12305,
+    198,
+    727,
+    15336,
+    1393,
+    1590,
+    198,
+    262,
+    4071,
+    198,
+    262,
+    5019,
+    279,
+    307,
+    7324,
+    76938,
+    1324,
+    5199,
+    7638,
+    13,
+    198,
+    1031,
+    262,
+    561,
+    76938,
+    8240,
+    369,
+    4364,
+    430,
+    25,
+    198,
+    262,
+    15336,
+    7,
+    15,
+    8,
+    283,
+    220,
+    15,
+    198,
+    262,
+    15336,
+    7,
+    16,
+    8,
+    283,
+    220,
+    16,
+    198,
+    262,
+    15336,
+    1393,
+    8,
+    283,
+    15336,
+    1393,
+    12,
+    16,
+    8,
+    478,
+    15336,
+    1393,
+    12,
+    17,
+    8,
+    364,
+    307,
+    835,
+    220,
+    16,
+    6987,
+    262,
+    17167,
+    25,
+    198,
+    285,
+    307,
+    25,
+    357,
+    2397,
+    58883,
+    7308,
+    13661,
+    279,
+    2234,
+    303,
+    279,
+    76938,
+    8240,
+    13,
+    198,
+    1726,
+    262,
+    5019,
+    25,
+    198,
+    285,
+    561,
+    307,
+    7324,
+    76938,
+    1324,
+    13,
+    198,
+    262,
+    4071,
+    198,
+    262,
+    413,
+    307,
+    361,
+    220,
+    15,
+    25,
+    198,
+    285,
+    4673,
+    14953,
+    437,
+    77,
+    1902,
+    381,
+    264,
+    2397,
+    58883,
+    7308,
+    871,
+    198,
+    262,
+    413,
+    307,
+    606,
+    220,
+    15,
+    25,
+    198,
+    285,
+    460,
+    220,
+    15,
+    198,
+    262,
+    413,
+    307,
+    606,
+    220,
+    16,
+    25,
+    198,
+    285,
+    460,
+    220,
+    16,
+    6987,
+    262,
+    264,
+    11,
+    292,
+    283,
+    220,
+    15,
+    11,
+    220,
+    16,
+    198,
+    262,
+    364,
+    696,
+    303,
+    2020,
+    7,
+    17,
+    11,
+    307,
+    478,
+    220,
+    16,
+    1590,
+    198,
+    285,
+    264,
+    11,
+    292,
+    283,
+    292,
+    11,
+    264,
+    478,
+    292,
+    198,
+    262,
+    460,
+    292,
+    198,
+    71093,
+    248046
+   ]
+  },
+  "long_code": {
+   "n": 32376,
+   "auto": {
+    "lines": [
+     "[stats] 193 輪、生成 512、每輪平均 2.65 個 token",
+     "[stats] DFlash2：184 輪，平均猜 2.43、接受 1.63；接受數分布 0:46 1:66 2:30 3:23 4:3 5:6 6:7 7:3",
+     "[stats] 後綴：9 輪，平均猜 7.00、接受 2.00；接受數分布 0:0 1:5 2:2 3:1 4:0 5:0 6:1 7:0",
+     "[stats] 各 NB 每輪 GPU ms： 2:18.29(66) 3:20.90(41) 4:23.89(52) 5:28.19(5) 6:30.85(4) 7:35.23(9) 8:39.53(16)"
+    ],
+    "rounds": 193,
+    "gen": 512,
+    "tokens_per_round": 2.65,
+    "dflash2": {
+     "rounds": 184,
+     "mean_drafted": 2.43,
+     "mean_accepted": 1.63,
+     "accepted_hist": {
+      "0": 46,
+      "1": 66,
+      "2": 30,
+      "3": 23,
+      "4": 3,
+      "5": 6,
+      "6": 7,
+      "7": 3
+     }
+    },
+    "suffix": {
+     "rounds": 9,
+     "mean_drafted": 7.0,
+     "mean_accepted": 2.0,
+     "accepted_hist": {
+      "0": 0,
+      "1": 5,
+      "2": 2,
+      "3": 1,
+      "4": 0,
+      "5": 0,
+      "6": 1,
+      "7": 0
+     }
+    },
+    "gen_ids": 512,
+    "accepted": 318
+   },
+   "conf": {
+    "lines": [
+     "[stats] 199 輪、生成 512、每輪平均 2.57 個 token",
+     "[stats] DFlash2：188 輪，平均猜 2.34、接受 1.57；接受數分布 0:48 1:77 2:28 3:13 4:5 5:6 6:3 7:8",
+     "[stats] 後綴：11 輪，平均猜 7.00、接受 1.45；接受數分布 0:1 1:5 2:4 3:1 4:0 5:0 6:0 7:0",
+     "[stats] 各 NB 每輪 GPU ms： 2:18.23(85) 3:20.97(46) 4:23.46(24) 5:28.83(9) 6:32.45(5) 7:35.04(3) 8:39.37(27)"
+    ],
+    "rounds": 199,
+    "gen": 512,
+    "tokens_per_round": 2.57,
+    "dflash2": {
+     "rounds": 188,
+     "mean_drafted": 2.34,
+     "mean_accepted": 1.57,
+     "accepted_hist": {
+      "0": 48,
+      "1": 77,
+      "2": 28,
+      "3": 13,
+      "4": 5,
+      "5": 6,
+      "6": 3,
+      "7": 8
+     }
+    },
+    "suffix": {
+     "rounds": 11,
+     "mean_drafted": 7.0,
+     "mean_accepted": 1.45,
+     "accepted_hist": {
+      "0": 1,
+      "1": 5,
+      "2": 4,
+      "3": 1,
+      "4": 0,
+      "5": 0,
+      "6": 0,
+      "7": 0
+     }
+    },
+    "gen_ids": 512,
+    "accepted": 312
+   },
+   "gen": [
+    1919,
+    4281,
+    314,
+    351,
+    992,
+    321,
+    52965,
+    2450,
+    3425,
+    10551,
+    279,
+    2972,
+    9997,
+    11258,
+    5497,
+    7873,
+    6000,
+    332,
+    321,
+    2972,
+    2448,
+    18336,
+    10649,
+    6000,
+    332,
+    364,
+    264,
+    1496,
+    55549,
+    42903,
+    4560,
+    6725,
+    1510,
+    75771,
+    776,
+    27653,
+    561,
+    1970,
+    369,
+    16421,
+    32237,
+    364,
+    32449,
+    68022,
+    11,
+    33731,
+    3050,
+    52965,
+    10268,
+    64835,
+    11,
+    4779,
+    16682,
+    14400,
+    11,
+    321,
+    9966,
+    1954,
+    19251,
+    318,
+    19278,
+    16,
+    21,
+    11,
+    32439,
+    23,
+    11,
+    8948,
+    19,
+    14,
+    20,
+    14,
+    21,
+    14,
+    23,
+    11,
+    23683,
+    11361,
+    19,
+    553,
+    271,
+    760,
+    3425,
+    628,
+    381,
+    68471,
+    1083,
+    2250,
+    1822,
+    5038,
+    25,
+    198,
+    16,
+    13,
+    220,
+    2972,
+    5218,
+    62244,
+    27718,
+    3595,
+    14,
+    63,
+    31230,
+    25,
+    11698,
+    11258,
+    52965,
+    61369,
+    321,
+    3357,
+    23314,
+    6830,
+    382,
+    364,
+    3050,
+    34780,
+    7289,
+    318,
+    1026,
+    3231,
+    2604,
+    11,
+    59930,
+    11,
+    5861,
+    36,
+    11,
+    469,
+    30237,
+    11,
+    4831,
+    34163,
+    198,
+    17,
+    13,
+    220,
+    2972,
+    1652,
+    28234,
+    793,
+    27718,
+    44030,
+    32773,
+    16451,
+    18,
+    62,
+    21,
+    62,
+    17,
+    22,
+    65,
+    14,
+    63,
+    31230,
+    25,
+    34906,
+    421,
+    13640,
+    264,
+    3050,
+    1558,
+    17120,
+    318,
+    48,
+    16451,
+    18,
+    12,
+    21,
+    12,
+    17,
+    22,
+    33,
+    8,
+    310,
+    279,
+    13553,
+    19024,
+    13,
+    198,
+    18,
+    13,
+    220,
+    2972,
+    94461,
+    594,
+    33836,
+    92217,
+    25204,
+    16954,
+    11,
+    4779,
+    6044,
+    11,
+    321,
+    13092,
+    66690,
+    13,
+    271,
+    36948,
+    369,
+    264,
+    999,
+    13909,
+    13797,
+    15673,
+    321,
+    449,
+    6157,
+    314,
+    1204,
+    781,
+    4786,
+    3658,
+    13,
+    271,
+    4277,
+    271,
+    13962,
+    220,
+    16,
+    13,
+    9237,
+    62244,
+    27718,
+    75771,
+    776,
+    476,
+    3595,
+    31789,
+    271,
+    9205,
+    3425,
+    4072,
+    279,
+    4880,
+    33303,
+    61369,
+    13,
+    2302,
+    1732,
+    264,
+    5215,
+    25,
+    264,
+    4108,
+    18091,
+    279,
+    569,
+    5165,
+    94425,
+    11,
+    321,
+    264,
+    71570,
+    19586,
+    63,
+    466,
+    71570,
+    10504,
+    63,
+    999,
+    318,
+    316,
+    3330,
+    466,
+    5064,
+    8,
+    5435,
+    279,
+    52965,
+    9705,
+    6830,
+    11870,
+    13,
+    271,
+    794,
+    2972,
+    1026,
+    3231,
+    2604,
+    332,
+    198,
+    9,
+    256,
+    2972,
+    63,
+    408,
+    3231,
+    2797,
+    834,
+    63,
+    92217,
+    36576,
+    279,
+    569,
+    3622,
+    321,
+    52965,
+    61369,
+    364,
+    1510,
+    87,
+    283,
+    830,
+    478,
+    374,
+    27653,
+    198,
+    262,
+    348,
+    256,
+    48279,
+    2250,
+    14400,
+    25,
+    198,
+    285,
+    220,
+    16,
+    13,
+    220,
+    1510,
+    408,
+    3231,
+    2797,
+    853,
+    69,
+    16,
+    21,
+    87,
+    23,
+    26014,
+    43143,
+    37539,
+    220,
+    16,
+    21,
+    52141,
+    4471,
+    20269,
+    27718,
+    33,
+    69,
+    16,
+    21,
+    87,
+    23,
+    29683,
+    31789,
+    364,
+    6966,
+    32288,
+    948,
+    4779,
+    369,
+    25284,
+    13,
+    198,
+    285,
+    220,
+    17,
+    13,
+    220,
+    1510,
+    408,
+    3231,
+    2797,
+    853,
+    69,
+    16,
+    21,
+    87,
+    17,
+    26014,
+    43143,
+    37539,
+    220,
+    19,
+    52141,
+    4471,
+    20269,
+    27718,
+    548,
+    35716,
+    853,
+    3524,
+    16,
+    21,
+    17,
+    31789,
+    364,
+    8882,
+    89619,
+    13,
+    198,
+    285,
+    220,
+    18,
+    13,
+    220,
+    1510,
+    408,
+    3231,
+    2797,
+    40276,
+    26014,
+    43143,
+    426,
+    3310,
+    364,
+    10016,
+    11930,
+    466,
+    632,
+    45569,
+    795,
+    13,
+    198,
+    262,
+    348,
+    256,
+    2972,
+    1536,
+    24951,
+    92217,
+    37539,
+    1510,
+    548,
+    3524,
+    82,
+    17,
+    65,
+    3524,
+    16,
+    21,
+    17,
+    1650,
+    77,
+    63,
+    364,
+    4625,
+    4534,
+    38649,
+    14981,
+    88378,
+    13996,
+    11,
+    21873,
+    33625,
+    19150,
+    13,
+    198,
+    9,
+    256,
+    2972,
+    63,
+    408,
+    3231,
+    2797,
+    76557,
+    834,
+    63,
+    92217,
+    30586,
+    5235,
+    279,
+    3357,
+    23314,
+    4202,
+    1406,
+    1510,
+    408,
+    3231,
+    2797,
+    49878,
+    63,
+    864,
+    47493,
+    279,
+    8053,
+    9705,
+    3018,
+    383,
+    15167,
+    16682,
+    321,
+    1331,
+    13,
+    271,
+    794,
+    2972,
+    66983,
+    1253,
+    23799,
+    318,
+    30851,
+    80931,
+    31230,
+    198,
+    9,
+    256,
+    2972,
+    63,
+    12849,
+    16,
+    21,
+    3625,
+    1463,
+    5715,
+    25716,
+    834,
+    63
+   ]
+  }
+ },
+ "share_idle": {
+  "def": {
+   "shared_body": 15039,
+   "shared_prefix": 14976,
+   "shared_aligned": 14976,
+   "ok": false,
+   "late_cache_read": 6784,
+   "expected_min_reuse": 14912
+  },
+  "int8": {
+   "shared_body": 15039,
+   "shared_prefix": 14976,
+   "shared_aligned": 14976,
+   "ok": false,
+   "late_cache_read": 6784,
+   "expected_min_reuse": 14912
+  }
+ },
+ "tensors": [
+  {
+   "name": "logits",
+   "file": "p1_zh/dec/logits.bin",
+   "shape": [
+    8,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 7946240,
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "step": "0..7",
+   "position": "27..34",
+   "note": "row k = logits that pick generated token k (row 0 = after the last prompt token)"
+  },
+  {
+   "name": "logits",
+   "file": "p1_zh/pf/logits.bin",
+   "shape": [
+    8,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 7946240,
+   "prompt": "p1_zh",
+   "mode": "pf",
+   "step": "0..7",
+   "position": "27..34",
+   "note": "row k = logits that pick generated token k (row 0 = after the last prompt token)"
+  },
+  {
+   "name": "prompt_logits",
+   "file": "p1_zh/dec/prompt_logits.bin",
+   "shape": [
+    28,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 27811840,
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": "0..27",
+   "note": "row i = logits after feeding prompt token i (decode path)"
+  },
+  {
+   "name": "logits",
+   "file": "p2_en/dec/logits.bin",
+   "shape": [
+    8,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 7946240,
+   "prompt": "p2_en",
+   "mode": "dec",
+   "step": "0..7",
+   "position": "29..36",
+   "note": "row k = logits that pick generated token k (row 0 = after the last prompt token)"
+  },
+  {
+   "name": "logits",
+   "file": "p2_en/pf/logits.bin",
+   "shape": [
+    8,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 7946240,
+   "prompt": "p2_en",
+   "mode": "pf",
+   "step": "0..7",
+   "position": "29..36",
+   "note": "row k = logits that pick generated token k (row 0 = after the last prompt token)"
+  },
+  {
+   "name": "prompt_logits",
+   "file": "p2_en/dec/prompt_logits.bin",
+   "shape": [
+    30,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 29798400,
+   "prompt": "p2_en",
+   "mode": "dec",
+   "position": "0..29",
+   "note": "row i = logits after feeding prompt token i (decode path)"
+  },
+  {
+   "name": "logits",
+   "file": "p3_code/dec/logits.bin",
+   "shape": [
+    8,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 7946240,
+   "prompt": "p3_code",
+   "mode": "dec",
+   "step": "0..7",
+   "position": "29..36",
+   "note": "row k = logits that pick generated token k (row 0 = after the last prompt token)"
+  },
+  {
+   "name": "logits",
+   "file": "p3_code/pf/logits.bin",
+   "shape": [
+    8,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 7946240,
+   "prompt": "p3_code",
+   "mode": "pf",
+   "step": "0..7",
+   "position": "29..36",
+   "note": "row k = logits that pick generated token k (row 0 = after the last prompt token)"
+  },
+  {
+   "name": "prompt_logits",
+   "file": "p3_code/dec/prompt_logits.bin",
+   "shape": [
+    30,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 29798400,
+   "prompt": "p3_code",
+   "mode": "dec",
+   "position": "0..29",
+   "note": "row i = logits after feeding prompt token i (decode path)"
+  },
+  {
+   "name": "resid_in",
+   "file": "p1_zh/trace/pos0/resid_in.bin",
+   "shape": [
+    48,
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 1966080,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 0,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "HC residual entering the layer's mixer (after PLE on layer 1) [layer][stream][dim]"
+  },
+  {
+   "name": "resid_mid",
+   "file": "p1_zh/trace/pos0/resid_mid.bin",
+   "shape": [
+    48,
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 1966080,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 0,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "HC residual after the attention/DeltaNet residual update, before MoE"
+  },
+  {
+   "name": "resid_out",
+   "file": "p1_zh/trace/pos0/resid_out.bin",
+   "shape": [
+    48,
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 1966080,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 0,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "HC residual after the layer (after the MoE residual update)"
+  },
+  {
+   "name": "mixer_out",
+   "file": "p1_zh/trace/pos0/mixer_out.bin",
+   "shape": [
+    48,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 491520,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 0,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "attention (l%4==3) or DeltaNet output (o_proj result), FP16 in qwental, widened to FP32"
+  },
+  {
+   "name": "moe_out",
+   "file": "p1_zh/trace/pos0/moe_out.bin",
+   "shape": [
+    48,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 491520,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 0,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "MoE output (routed + shared), FP16 in qwental, widened to FP32"
+  },
+  {
+   "name": "router_logits",
+   "file": "p1_zh/trace/pos0/router_logits.bin",
+   "shape": [
+    48,
+    513
+   ],
+   "dtype": "float32",
+   "bytes": 98496,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 0,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "[layer][512 experts + shared-expert gate logit]"
+  },
+  {
+   "name": "router_ids",
+   "file": "p1_zh/trace/pos0/router_ids.bin",
+   "shape": [
+    48,
+    10
+   ],
+   "dtype": "int32",
+   "bytes": 1920,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 0,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "top-10 expert ids in rank order (ties -> lower id)"
+  },
+  {
+   "name": "router_weights",
+   "file": "p1_zh/trace/pos0/router_weights.bin",
+   "shape": [
+    48,
+    10
+   ],
+   "dtype": "float32",
+   "bytes": 1920,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 0,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "softmax over the top-10 logits, rank order"
+  },
+  {
+   "name": "shared_gate",
+   "file": "p1_zh/trace/pos0/shared_gate.bin",
+   "shape": [
+    48
+   ],
+   "dtype": "float32",
+   "bytes": 192,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 0,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "sigmoid(shared-expert gate logit)"
+  },
+  {
+   "name": "ple_h_in",
+   "file": "p1_zh/trace/pos0/ple_h_in.bin",
+   "shape": [
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 40960,
+   "layer": 1,
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 0,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "HC residual before PLE (= resid_out[0])"
+  },
+  {
+   "name": "ple_h_out",
+   "file": "p1_zh/trace/pos0/ple_h_out.bin",
+   "shape": [
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 40960,
+   "layer": 1,
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 0,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "HC residual after PLE (= resid_in[1])"
+  },
+  {
+   "name": "ple_gated",
+   "file": "p1_zh/trace/pos0/ple_gated.bin",
+   "shape": [
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 40960,
+   "layer": 1,
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 0,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "PLE gated value before the conv tail"
+  },
+  {
+   "name": "final_h",
+   "file": "p1_zh/trace/pos0/final_h.bin",
+   "shape": [
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 40960,
+   "layer": null,
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 0,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "final HC residual (= resid_out[47])"
+  },
+  {
+   "name": "final_x",
+   "file": "p1_zh/trace/pos0/final_x.bin",
+   "shape": [
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 10240,
+   "layer": null,
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 0,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "final hidden state = lm_head input (mixer hyper-connection output), FP16 in qwental, widened to FP32"
+  },
+  {
+   "name": "resid_in",
+   "file": "p1_zh/trace/pos27/resid_in.bin",
+   "shape": [
+    48,
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 1966080,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 27,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "HC residual entering the layer's mixer (after PLE on layer 1) [layer][stream][dim]"
+  },
+  {
+   "name": "resid_mid",
+   "file": "p1_zh/trace/pos27/resid_mid.bin",
+   "shape": [
+    48,
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 1966080,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 27,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "HC residual after the attention/DeltaNet residual update, before MoE"
+  },
+  {
+   "name": "resid_out",
+   "file": "p1_zh/trace/pos27/resid_out.bin",
+   "shape": [
+    48,
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 1966080,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 27,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "HC residual after the layer (after the MoE residual update)"
+  },
+  {
+   "name": "mixer_out",
+   "file": "p1_zh/trace/pos27/mixer_out.bin",
+   "shape": [
+    48,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 491520,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 27,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "attention (l%4==3) or DeltaNet output (o_proj result), FP16 in qwental, widened to FP32"
+  },
+  {
+   "name": "moe_out",
+   "file": "p1_zh/trace/pos27/moe_out.bin",
+   "shape": [
+    48,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 491520,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 27,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "MoE output (routed + shared), FP16 in qwental, widened to FP32"
+  },
+  {
+   "name": "router_logits",
+   "file": "p1_zh/trace/pos27/router_logits.bin",
+   "shape": [
+    48,
+    513
+   ],
+   "dtype": "float32",
+   "bytes": 98496,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 27,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "[layer][512 experts + shared-expert gate logit]"
+  },
+  {
+   "name": "router_ids",
+   "file": "p1_zh/trace/pos27/router_ids.bin",
+   "shape": [
+    48,
+    10
+   ],
+   "dtype": "int32",
+   "bytes": 1920,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 27,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "top-10 expert ids in rank order (ties -> lower id)"
+  },
+  {
+   "name": "router_weights",
+   "file": "p1_zh/trace/pos27/router_weights.bin",
+   "shape": [
+    48,
+    10
+   ],
+   "dtype": "float32",
+   "bytes": 1920,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 27,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "softmax over the top-10 logits, rank order"
+  },
+  {
+   "name": "shared_gate",
+   "file": "p1_zh/trace/pos27/shared_gate.bin",
+   "shape": [
+    48
+   ],
+   "dtype": "float32",
+   "bytes": 192,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 27,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "sigmoid(shared-expert gate logit)"
+  },
+  {
+   "name": "ple_h_in",
+   "file": "p1_zh/trace/pos27/ple_h_in.bin",
+   "shape": [
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 40960,
+   "layer": 1,
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 27,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "HC residual before PLE (= resid_out[0])"
+  },
+  {
+   "name": "ple_h_out",
+   "file": "p1_zh/trace/pos27/ple_h_out.bin",
+   "shape": [
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 40960,
+   "layer": 1,
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 27,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "HC residual after PLE (= resid_in[1])"
+  },
+  {
+   "name": "ple_gated",
+   "file": "p1_zh/trace/pos27/ple_gated.bin",
+   "shape": [
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 40960,
+   "layer": 1,
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 27,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "PLE gated value before the conv tail"
+  },
+  {
+   "name": "final_h",
+   "file": "p1_zh/trace/pos27/final_h.bin",
+   "shape": [
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 40960,
+   "layer": null,
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 27,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "final HC residual (= resid_out[47])"
+  },
+  {
+   "name": "final_x",
+   "file": "p1_zh/trace/pos27/final_x.bin",
+   "shape": [
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 10240,
+   "layer": null,
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 27,
+   "step": null,
+   "kind": "prefill position (prompt token fed one at a time)",
+   "note": "final hidden state = lm_head input (mixer hyper-connection output), FP16 in qwental, widened to FP32"
+  },
+  {
+   "name": "resid_in",
+   "file": "p1_zh/trace/pos28/resid_in.bin",
+   "shape": [
+    48,
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 1966080,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 28,
+   "step": 1,
+   "kind": "decode step 1 (generated token 0 fed)",
+   "note": "HC residual entering the layer's mixer (after PLE on layer 1) [layer][stream][dim]"
+  },
+  {
+   "name": "resid_mid",
+   "file": "p1_zh/trace/pos28/resid_mid.bin",
+   "shape": [
+    48,
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 1966080,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 28,
+   "step": 1,
+   "kind": "decode step 1 (generated token 0 fed)",
+   "note": "HC residual after the attention/DeltaNet residual update, before MoE"
+  },
+  {
+   "name": "resid_out",
+   "file": "p1_zh/trace/pos28/resid_out.bin",
+   "shape": [
+    48,
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 1966080,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 28,
+   "step": 1,
+   "kind": "decode step 1 (generated token 0 fed)",
+   "note": "HC residual after the layer (after the MoE residual update)"
+  },
+  {
+   "name": "mixer_out",
+   "file": "p1_zh/trace/pos28/mixer_out.bin",
+   "shape": [
+    48,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 491520,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 28,
+   "step": 1,
+   "kind": "decode step 1 (generated token 0 fed)",
+   "note": "attention (l%4==3) or DeltaNet output (o_proj result), FP16 in qwental, widened to FP32"
+  },
+  {
+   "name": "moe_out",
+   "file": "p1_zh/trace/pos28/moe_out.bin",
+   "shape": [
+    48,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 491520,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 28,
+   "step": 1,
+   "kind": "decode step 1 (generated token 0 fed)",
+   "note": "MoE output (routed + shared), FP16 in qwental, widened to FP32"
+  },
+  {
+   "name": "router_logits",
+   "file": "p1_zh/trace/pos28/router_logits.bin",
+   "shape": [
+    48,
+    513
+   ],
+   "dtype": "float32",
+   "bytes": 98496,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 28,
+   "step": 1,
+   "kind": "decode step 1 (generated token 0 fed)",
+   "note": "[layer][512 experts + shared-expert gate logit]"
+  },
+  {
+   "name": "router_ids",
+   "file": "p1_zh/trace/pos28/router_ids.bin",
+   "shape": [
+    48,
+    10
+   ],
+   "dtype": "int32",
+   "bytes": 1920,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 28,
+   "step": 1,
+   "kind": "decode step 1 (generated token 0 fed)",
+   "note": "top-10 expert ids in rank order (ties -> lower id)"
+  },
+  {
+   "name": "router_weights",
+   "file": "p1_zh/trace/pos28/router_weights.bin",
+   "shape": [
+    48,
+    10
+   ],
+   "dtype": "float32",
+   "bytes": 1920,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 28,
+   "step": 1,
+   "kind": "decode step 1 (generated token 0 fed)",
+   "note": "softmax over the top-10 logits, rank order"
+  },
+  {
+   "name": "shared_gate",
+   "file": "p1_zh/trace/pos28/shared_gate.bin",
+   "shape": [
+    48
+   ],
+   "dtype": "float32",
+   "bytes": 192,
+   "layer": "0..47",
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 28,
+   "step": 1,
+   "kind": "decode step 1 (generated token 0 fed)",
+   "note": "sigmoid(shared-expert gate logit)"
+  },
+  {
+   "name": "ple_h_in",
+   "file": "p1_zh/trace/pos28/ple_h_in.bin",
+   "shape": [
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 40960,
+   "layer": 1,
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 28,
+   "step": 1,
+   "kind": "decode step 1 (generated token 0 fed)",
+   "note": "HC residual before PLE (= resid_out[0])"
+  },
+  {
+   "name": "ple_h_out",
+   "file": "p1_zh/trace/pos28/ple_h_out.bin",
+   "shape": [
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 40960,
+   "layer": 1,
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 28,
+   "step": 1,
+   "kind": "decode step 1 (generated token 0 fed)",
+   "note": "HC residual after PLE (= resid_in[1])"
+  },
+  {
+   "name": "ple_gated",
+   "file": "p1_zh/trace/pos28/ple_gated.bin",
+   "shape": [
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 40960,
+   "layer": 1,
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 28,
+   "step": 1,
+   "kind": "decode step 1 (generated token 0 fed)",
+   "note": "PLE gated value before the conv tail"
+  },
+  {
+   "name": "final_h",
+   "file": "p1_zh/trace/pos28/final_h.bin",
+   "shape": [
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 40960,
+   "layer": null,
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 28,
+   "step": 1,
+   "kind": "decode step 1 (generated token 0 fed)",
+   "note": "final HC residual (= resid_out[47])"
+  },
+  {
+   "name": "final_x",
+   "file": "p1_zh/trace/pos28/final_x.bin",
+   "shape": [
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 10240,
+   "layer": null,
+   "prompt": "p1_zh",
+   "mode": "dec",
+   "position": 28,
+   "step": 1,
+   "kind": "decode step 1 (generated token 0 fed)",
+   "note": "final hidden state = lm_head input (mixer hyper-connection output), FP16 in qwental, widened to FP32"
+  },
+  {
+   "name": "resid_out",
+   "file": "p1_zh/pf_dump/pfpos0.layers.bin",
+   "shape": [
+    48,
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 1966080,
+   "prompt": "p1_zh",
+   "mode": "pf",
+   "position": 0,
+   "layer": "0..47",
+   "note": "HC residual after each layer, batched prefill path (not bitwise equal to decode)"
+  },
+  {
+   "name": "resid_out",
+   "file": "p1_zh/pf_dump/pfpos27.layers.bin",
+   "shape": [
+    48,
+    4,
+    2560
+   ],
+   "dtype": "float32",
+   "bytes": 1966080,
+   "prompt": "p1_zh",
+   "mode": "pf",
+   "position": 27,
+   "layer": "0..47",
+   "note": "HC residual after each layer, batched prefill path (not bitwise equal to decode)"
+  },
+  {
+   "name": "ppl_logits",
+   "file": "ppl/q300_pf150.logits.bin",
+   "shape": [
+    150,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 148992000,
+   "prompt": "q300",
+   "mode": "pf150",
+   "position": "149..298",
+   "note": "QW_PPL_DUMP: row r = logits after token first+r"
+  },
+  {
+   "name": "ppl_nll",
+   "file": "ppl/q300_pf150.nll.bin",
+   "shape": [
+    150
+   ],
+   "dtype": "float64",
+   "bytes": 1200,
+   "prompt": "q300",
+   "mode": "pf150",
+   "position": "149..298",
+   "note": "per-token NLL (float64) of token i+1 given logits at i"
+  },
+  {
+   "name": "ppl_logits",
+   "file": "ppl/q300_dec.logits.bin",
+   "shape": [
+    299,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 296990720,
+   "prompt": "q300",
+   "mode": "dec",
+   "position": "0..298",
+   "note": "QW_PPL_DUMP: row r = logits after token first+r"
+  },
+  {
+   "name": "ppl_nll",
+   "file": "ppl/q300_dec.nll.bin",
+   "shape": [
+    267
+   ],
+   "dtype": "float64",
+   "bytes": 2136,
+   "prompt": "q300",
+   "mode": "dec",
+   "position": "32..298",
+   "note": "per-token NLL (float64) of token i+1 given logits at i"
+  },
+  {
+   "name": "long_ids",
+   "file": "long/code_8192.ids",
+   "format": "ids",
+   "dtype": "text",
+   "bytes": 35353,
+   "shape": [
+    8192
+   ],
+   "prompt": "code_8192",
+   "note": "first 8192 tokens of ninfer-ppl-1m-v1 ninfer-00 (C++/CUDA), GGUF tokenizer, no chat template, comma-separated"
+  },
+  {
+   "name": "long_logits",
+   "file": "long/code_8192.def.logits.bin",
+   "shape": [
+    64,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 63569920,
+   "prompt": "code_8192",
+   "mode": "def",
+   "position": "8127..8190",
+   "note": "QW_PPL=1 QW_PPL_PF=8128 QW_PPL_DUMP, default: row 0 = logits after the batched prefill of tokens 0..8127, row r = after decoding token 8127+r"
+  },
+  {
+   "name": "long_nll",
+   "file": "long/code_8192.def.nll.bin",
+   "shape": [
+    64
+   ],
+   "dtype": "float64",
+   "bytes": 512,
+   "prompt": "code_8192",
+   "mode": "def",
+   "position": "8128..8191",
+   "note": "per-token NLL (float64) of token first+r+1 given row r"
+  },
+  {
+   "name": "long_logits",
+   "file": "long/code_8192.int8.logits.bin",
+   "shape": [
+    64,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 63569920,
+   "prompt": "code_8192",
+   "mode": "int8",
+   "position": "8127..8190",
+   "note": "QW_PPL=1 QW_PPL_PF=8128 QW_PPL_DUMP, QW_INT8=1 (= serve --int8): row 0 = logits after the batched prefill of tokens 0..8127, row r = after decoding token 8127+r"
+  },
+  {
+   "name": "long_nll",
+   "file": "long/code_8192.int8.nll.bin",
+   "shape": [
+    64
+   ],
+   "dtype": "float64",
+   "bytes": 512,
+   "prompt": "code_8192",
+   "mode": "int8",
+   "position": "8128..8191",
+   "note": "per-token NLL (float64) of token first+r+1 given row r"
+  },
+  {
+   "name": "long_ids",
+   "file": "long/code_32768.ids",
+   "format": "ids",
+   "dtype": "text",
+   "bytes": 142556,
+   "shape": [
+    32768
+   ],
+   "prompt": "code_32768",
+   "note": "first 32768 tokens of ninfer-ppl-1m-v1 ninfer-00 (C++/CUDA), GGUF tokenizer, no chat template, comma-separated"
+  },
+  {
+   "name": "long_logits",
+   "file": "long/code_32768.def.logits.bin",
+   "shape": [
+    64,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 63569920,
+   "prompt": "code_32768",
+   "mode": "def",
+   "position": "32703..32766",
+   "note": "QW_PPL=1 QW_PPL_PF=32704 QW_PPL_DUMP, default: row 0 = logits after the batched prefill of tokens 0..32703, row r = after decoding token 32703+r"
+  },
+  {
+   "name": "long_nll",
+   "file": "long/code_32768.def.nll.bin",
+   "shape": [
+    64
+   ],
+   "dtype": "float64",
+   "bytes": 512,
+   "prompt": "code_32768",
+   "mode": "def",
+   "position": "32704..32767",
+   "note": "per-token NLL (float64) of token first+r+1 given row r"
+  },
+  {
+   "name": "long_logits",
+   "file": "long/code_32768.int8.logits.bin",
+   "shape": [
+    64,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 63569920,
+   "prompt": "code_32768",
+   "mode": "int8",
+   "position": "32703..32766",
+   "note": "QW_PPL=1 QW_PPL_PF=32704 QW_PPL_DUMP, QW_INT8=1 (= serve --int8): row 0 = logits after the batched prefill of tokens 0..32703, row r = after decoding token 32703+r"
+  },
+  {
+   "name": "long_nll",
+   "file": "long/code_32768.int8.nll.bin",
+   "shape": [
+    64
+   ],
+   "dtype": "float64",
+   "bytes": 512,
+   "prompt": "code_32768",
+   "mode": "int8",
+   "position": "32704..32767",
+   "note": "per-token NLL (float64) of token first+r+1 given row r"
+  },
+  {
+   "name": "long_ids",
+   "file": "long/code_48128.ids",
+   "format": "ids",
+   "dtype": "text",
+   "bytes": 208386,
+   "shape": [
+    48128
+   ],
+   "prompt": "code_48128",
+   "note": "first 48128 tokens of ninfer-ppl-1m-v1 ninfer-00 (C++/CUDA), GGUF tokenizer, no chat template, comma-separated"
+  },
+  {
+   "name": "long_logits",
+   "file": "long/code_48128.def.logits.bin",
+   "shape": [
+    64,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 63569920,
+   "prompt": "code_48128",
+   "mode": "def",
+   "position": "48063..48126",
+   "note": "QW_PPL=1 QW_PPL_PF=48064 QW_PPL_DUMP, default: row 0 = logits after the batched prefill of tokens 0..48063, row r = after decoding token 48063+r"
+  },
+  {
+   "name": "long_nll",
+   "file": "long/code_48128.def.nll.bin",
+   "shape": [
+    64
+   ],
+   "dtype": "float64",
+   "bytes": 512,
+   "prompt": "code_48128",
+   "mode": "def",
+   "position": "48064..48127",
+   "note": "per-token NLL (float64) of token first+r+1 given row r"
+  },
+  {
+   "name": "long_logits",
+   "file": "long/code_48128.int8.logits.bin",
+   "shape": [
+    64,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 63569920,
+   "prompt": "code_48128",
+   "mode": "int8",
+   "position": "48063..48126",
+   "note": "QW_PPL=1 QW_PPL_PF=48064 QW_PPL_DUMP, QW_INT8=1 (= serve --int8): row 0 = logits after the batched prefill of tokens 0..48063, row r = after decoding token 48063+r"
+  },
+  {
+   "name": "long_nll",
+   "file": "long/code_48128.int8.nll.bin",
+   "shape": [
+    64
+   ],
+   "dtype": "float64",
+   "bytes": 512,
+   "prompt": "code_48128",
+   "mode": "int8",
+   "position": "48064..48127",
+   "note": "per-token NLL (float64) of token first+r+1 given row r"
+  },
+  {
+   "name": "long_ids",
+   "file": "long/en_8192.ids",
+   "format": "ids",
+   "dtype": "text",
+   "bytes": 37264,
+   "shape": [
+    8192
+   ],
+   "prompt": "en_8192",
+   "note": "first 8192 tokens of ninfer-ppl-1m-v1 pg19-00 (English book), GGUF tokenizer, no chat template, comma-separated"
+  },
+  {
+   "name": "long_logits",
+   "file": "long/en_8192.def.logits.bin",
+   "shape": [
+    64,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 63569920,
+   "prompt": "en_8192",
+   "mode": "def",
+   "position": "8127..8190",
+   "note": "QW_PPL=1 QW_PPL_PF=8128 QW_PPL_DUMP, default: row 0 = logits after the batched prefill of tokens 0..8127, row r = after decoding token 8127+r"
+  },
+  {
+   "name": "long_nll",
+   "file": "long/en_8192.def.nll.bin",
+   "shape": [
+    64
+   ],
+   "dtype": "float64",
+   "bytes": 512,
+   "prompt": "en_8192",
+   "mode": "def",
+   "position": "8128..8191",
+   "note": "per-token NLL (float64) of token first+r+1 given row r"
+  },
+  {
+   "name": "long_logits",
+   "file": "long/en_8192.int8.logits.bin",
+   "shape": [
+    64,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 63569920,
+   "prompt": "en_8192",
+   "mode": "int8",
+   "position": "8127..8190",
+   "note": "QW_PPL=1 QW_PPL_PF=8128 QW_PPL_DUMP, QW_INT8=1 (= serve --int8): row 0 = logits after the batched prefill of tokens 0..8127, row r = after decoding token 8127+r"
+  },
+  {
+   "name": "long_nll",
+   "file": "long/en_8192.int8.nll.bin",
+   "shape": [
+    64
+   ],
+   "dtype": "float64",
+   "bytes": 512,
+   "prompt": "en_8192",
+   "mode": "int8",
+   "position": "8128..8191",
+   "note": "per-token NLL (float64) of token first+r+1 given row r"
+  },
+  {
+   "name": "long_ids",
+   "file": "long/en_32768.ids",
+   "format": "ids",
+   "dtype": "text",
+   "bytes": 148707,
+   "shape": [
+    32768
+   ],
+   "prompt": "en_32768",
+   "note": "first 32768 tokens of ninfer-ppl-1m-v1 pg19-00 (English book), GGUF tokenizer, no chat template, comma-separated"
+  },
+  {
+   "name": "long_logits",
+   "file": "long/en_32768.def.logits.bin",
+   "shape": [
+    64,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 63569920,
+   "prompt": "en_32768",
+   "mode": "def",
+   "position": "32703..32766",
+   "note": "QW_PPL=1 QW_PPL_PF=32704 QW_PPL_DUMP, default: row 0 = logits after the batched prefill of tokens 0..32703, row r = after decoding token 32703+r"
+  },
+  {
+   "name": "long_nll",
+   "file": "long/en_32768.def.nll.bin",
+   "shape": [
+    64
+   ],
+   "dtype": "float64",
+   "bytes": 512,
+   "prompt": "en_32768",
+   "mode": "def",
+   "position": "32704..32767",
+   "note": "per-token NLL (float64) of token first+r+1 given row r"
+  },
+  {
+   "name": "long_logits",
+   "file": "long/en_32768.int8.logits.bin",
+   "shape": [
+    64,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 63569920,
+   "prompt": "en_32768",
+   "mode": "int8",
+   "position": "32703..32766",
+   "note": "QW_PPL=1 QW_PPL_PF=32704 QW_PPL_DUMP, QW_INT8=1 (= serve --int8): row 0 = logits after the batched prefill of tokens 0..32703, row r = after decoding token 32703+r"
+  },
+  {
+   "name": "long_nll",
+   "file": "long/en_32768.int8.nll.bin",
+   "shape": [
+    64
+   ],
+   "dtype": "float64",
+   "bytes": 512,
+   "prompt": "en_32768",
+   "mode": "int8",
+   "position": "32704..32767",
+   "note": "per-token NLL (float64) of token first+r+1 given row r"
+  },
+  {
+   "name": "long_ids",
+   "file": "long/en_48128.ids",
+   "format": "ids",
+   "dtype": "text",
+   "bytes": 218701,
+   "shape": [
+    48128
+   ],
+   "prompt": "en_48128",
+   "note": "first 48128 tokens of ninfer-ppl-1m-v1 pg19-00 (English book), GGUF tokenizer, no chat template, comma-separated"
+  },
+  {
+   "name": "long_logits",
+   "file": "long/en_48128.def.logits.bin",
+   "shape": [
+    64,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 63569920,
+   "prompt": "en_48128",
+   "mode": "def",
+   "position": "48063..48126",
+   "note": "QW_PPL=1 QW_PPL_PF=48064 QW_PPL_DUMP, default: row 0 = logits after the batched prefill of tokens 0..48063, row r = after decoding token 48063+r"
+  },
+  {
+   "name": "long_nll",
+   "file": "long/en_48128.def.nll.bin",
+   "shape": [
+    64
+   ],
+   "dtype": "float64",
+   "bytes": 512,
+   "prompt": "en_48128",
+   "mode": "def",
+   "position": "48064..48127",
+   "note": "per-token NLL (float64) of token first+r+1 given row r"
+  },
+  {
+   "name": "long_logits",
+   "file": "long/en_48128.int8.logits.bin",
+   "shape": [
+    64,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 63569920,
+   "prompt": "en_48128",
+   "mode": "int8",
+   "position": "48063..48126",
+   "note": "QW_PPL=1 QW_PPL_PF=48064 QW_PPL_DUMP, QW_INT8=1 (= serve --int8): row 0 = logits after the batched prefill of tokens 0..48063, row r = after decoding token 48063+r"
+  },
+  {
+   "name": "long_nll",
+   "file": "long/en_48128.int8.nll.bin",
+   "shape": [
+    64
+   ],
+   "dtype": "float64",
+   "bytes": 512,
+   "prompt": "en_48128",
+   "mode": "int8",
+   "position": "48064..48127",
+   "note": "per-token NLL (float64) of token first+r+1 given row r"
+  },
+  {
+   "name": "long_ids",
+   "file": "long/zh_8192.ids",
+   "format": "ids",
+   "dtype": "text",
+   "bytes": 45170,
+   "shape": [
+    8192
+   ],
+   "prompt": "zh_8192",
+   "note": "first 8192 tokens of ninfer-ppl-1m-v1 zhwiki-00 (Chinese Wikipedia), GGUF tokenizer, no chat template, comma-separated"
+  },
+  {
+   "name": "long_logits",
+   "file": "long/zh_8192.def.logits.bin",
+   "shape": [
+    64,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 63569920,
+   "prompt": "zh_8192",
+   "mode": "def",
+   "position": "8127..8190",
+   "note": "QW_PPL=1 QW_PPL_PF=8128 QW_PPL_DUMP, default: row 0 = logits after the batched prefill of tokens 0..8127, row r = after decoding token 8127+r"
+  },
+  {
+   "name": "long_nll",
+   "file": "long/zh_8192.def.nll.bin",
+   "shape": [
+    64
+   ],
+   "dtype": "float64",
+   "bytes": 512,
+   "prompt": "zh_8192",
+   "mode": "def",
+   "position": "8128..8191",
+   "note": "per-token NLL (float64) of token first+r+1 given row r"
+  },
+  {
+   "name": "long_logits",
+   "file": "long/zh_8192.int8.logits.bin",
+   "shape": [
+    64,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 63569920,
+   "prompt": "zh_8192",
+   "mode": "int8",
+   "position": "8127..8190",
+   "note": "QW_PPL=1 QW_PPL_PF=8128 QW_PPL_DUMP, QW_INT8=1 (= serve --int8): row 0 = logits after the batched prefill of tokens 0..8127, row r = after decoding token 8127+r"
+  },
+  {
+   "name": "long_nll",
+   "file": "long/zh_8192.int8.nll.bin",
+   "shape": [
+    64
+   ],
+   "dtype": "float64",
+   "bytes": 512,
+   "prompt": "zh_8192",
+   "mode": "int8",
+   "position": "8128..8191",
+   "note": "per-token NLL (float64) of token first+r+1 given row r"
+  },
+  {
+   "name": "long_ids",
+   "file": "long/zh_32768.ids",
+   "format": "ids",
+   "dtype": "text",
+   "bytes": 179348,
+   "shape": [
+    32768
+   ],
+   "prompt": "zh_32768",
+   "note": "first 32768 tokens of ninfer-ppl-1m-v1 zhwiki-00 (Chinese Wikipedia), GGUF tokenizer, no chat template, comma-separated"
+  },
+  {
+   "name": "long_logits",
+   "file": "long/zh_32768.def.logits.bin",
+   "shape": [
+    64,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 63569920,
+   "prompt": "zh_32768",
+   "mode": "def",
+   "position": "32703..32766",
+   "note": "QW_PPL=1 QW_PPL_PF=32704 QW_PPL_DUMP, default: row 0 = logits after the batched prefill of tokens 0..32703, row r = after decoding token 32703+r"
+  },
+  {
+   "name": "long_nll",
+   "file": "long/zh_32768.def.nll.bin",
+   "shape": [
+    64
+   ],
+   "dtype": "float64",
+   "bytes": 512,
+   "prompt": "zh_32768",
+   "mode": "def",
+   "position": "32704..32767",
+   "note": "per-token NLL (float64) of token first+r+1 given row r"
+  },
+  {
+   "name": "long_logits",
+   "file": "long/zh_32768.int8.logits.bin",
+   "shape": [
+    64,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 63569920,
+   "prompt": "zh_32768",
+   "mode": "int8",
+   "position": "32703..32766",
+   "note": "QW_PPL=1 QW_PPL_PF=32704 QW_PPL_DUMP, QW_INT8=1 (= serve --int8): row 0 = logits after the batched prefill of tokens 0..32703, row r = after decoding token 32703+r"
+  },
+  {
+   "name": "long_nll",
+   "file": "long/zh_32768.int8.nll.bin",
+   "shape": [
+    64
+   ],
+   "dtype": "float64",
+   "bytes": 512,
+   "prompt": "zh_32768",
+   "mode": "int8",
+   "position": "32704..32767",
+   "note": "per-token NLL (float64) of token first+r+1 given row r"
+  },
+  {
+   "name": "long_ids",
+   "file": "long/zh_48128.ids",
+   "format": "ids",
+   "dtype": "text",
+   "bytes": 259543,
+   "shape": [
+    48128
+   ],
+   "prompt": "zh_48128",
+   "note": "first 48128 tokens of ninfer-ppl-1m-v1 zhwiki-00 (Chinese Wikipedia), GGUF tokenizer, no chat template, comma-separated"
+  },
+  {
+   "name": "long_logits",
+   "file": "long/zh_48128.def.logits.bin",
+   "shape": [
+    64,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 63569920,
+   "prompt": "zh_48128",
+   "mode": "def",
+   "position": "48063..48126",
+   "note": "QW_PPL=1 QW_PPL_PF=48064 QW_PPL_DUMP, default: row 0 = logits after the batched prefill of tokens 0..48063, row r = after decoding token 48063+r"
+  },
+  {
+   "name": "long_nll",
+   "file": "long/zh_48128.def.nll.bin",
+   "shape": [
+    64
+   ],
+   "dtype": "float64",
+   "bytes": 512,
+   "prompt": "zh_48128",
+   "mode": "def",
+   "position": "48064..48127",
+   "note": "per-token NLL (float64) of token first+r+1 given row r"
+  },
+  {
+   "name": "long_logits",
+   "file": "long/zh_48128.int8.logits.bin",
+   "shape": [
+    64,
+    248320
+   ],
+   "dtype": "float32",
+   "bytes": 63569920,
+   "prompt": "zh_48128",
+   "mode": "int8",
+   "position": "48063..48126",
+   "note": "QW_PPL=1 QW_PPL_PF=48064 QW_PPL_DUMP, QW_INT8=1 (= serve --int8): row 0 = logits after the batched prefill of tokens 0..48063, row r = after decoding token 48063+r"
+  },
+  {
+   "name": "long_nll",
+   "file": "long/zh_48128.int8.nll.bin",
+   "shape": [
+    64
+   ],
+   "dtype": "float64",
+   "bytes": 512,
+   "prompt": "zh_48128",
+   "mode": "int8",
+   "position": "48064..48127",
+   "note": "per-token NLL (float64) of token first+r+1 given row r"
+  },
+  {
+   "name": "spec_dump",
+   "file": "spec/p1_zh.auto.dump",
+   "format": "spec_dump",
+   "dtype": "text",
+   "bytes": 8884,
+   "shape": [
+    69
+   ],
+   "prompt": "p1_zh",
+   "mode": "auto",
+   "note": "QW_SPEC_DUMP: per round 'R ns src nd j df_have path×7 prob×7 gpu_ms skip wall_ms', then 'S np generated ids…'"
+  },
+  {
+   "name": "spec_stats",
+   "file": "spec/p1_zh.auto.stats",
+   "format": "spec_stats",
+   "dtype": "text",
+   "bytes": 400,
+   "prompt": "p1_zh",
+   "mode": "auto",
+   "note": "stderr of the run, QW_SPEC_STATS [stats] lines"
+  },
+  {
+   "name": "spec_dump",
+   "file": "spec/p1_zh.conf.dump",
+   "format": "spec_dump",
+   "dtype": "text",
+   "bytes": 9009,
+   "shape": [
+    70
+   ],
+   "prompt": "p1_zh",
+   "mode": "conf",
+   "note": "QW_SPEC_DUMP: per round 'R ns src nd j df_have path×7 prob×7 gpu_ms skip wall_ms', then 'S np generated ids…'"
+  },
+  {
+   "name": "spec_stats",
+   "file": "spec/p1_zh.conf.stats",
+   "format": "spec_stats",
+   "dtype": "text",
+   "bytes": 411,
+   "prompt": "p1_zh",
+   "mode": "conf",
+   "note": "stderr of the run, QW_SPEC_STATS [stats] lines"
+  },
+  {
+   "name": "spec_dump",
+   "file": "spec/p2_en.auto.dump",
+   "format": "spec_dump",
+   "dtype": "text",
+   "bytes": 3553,
+   "shape": [
+    29
+   ],
+   "prompt": "p2_en",
+   "mode": "auto",
+   "note": "QW_SPEC_DUMP: per round 'R ns src nd j df_have path×7 prob×7 gpu_ms skip wall_ms', then 'S np generated ids…'"
+  },
+  {
+   "name": "spec_stats",
+   "file": "spec/p2_en.auto.stats",
+   "format": "spec_stats",
+   "dtype": "text",
+   "bytes": 536,
+   "prompt": "p2_en",
+   "mode": "auto",
+   "note": "stderr of the run, QW_SPEC_STATS [stats] lines"
+  },
+  {
+   "name": "spec_dump",
+   "file": "spec/p2_en.conf.dump",
+   "format": "spec_dump",
+   "dtype": "text",
+   "bytes": 3540,
+   "shape": [
+    29
+   ],
+   "prompt": "p2_en",
+   "mode": "conf",
+   "note": "QW_SPEC_DUMP: per round 'R ns src nd j df_have path×7 prob×7 gpu_ms skip wall_ms', then 'S np generated ids…'"
+  },
+  {
+   "name": "spec_stats",
+   "file": "spec/p2_en.conf.stats",
+   "format": "spec_stats",
+   "dtype": "text",
+   "bytes": 525,
+   "prompt": "p2_en",
+   "mode": "conf",
+   "note": "stderr of the run, QW_SPEC_STATS [stats] lines"
+  },
+  {
+   "name": "spec_dump",
+   "file": "spec/p3_code.auto.dump",
+   "format": "spec_dump",
+   "dtype": "text",
+   "bytes": 4249,
+   "shape": [
+    32
+   ],
+   "prompt": "p3_code",
+   "mode": "auto",
+   "note": "QW_SPEC_DUMP: per round 'R ns src nd j df_have path×7 prob×7 gpu_ms skip wall_ms', then 'S np generated ids…'"
+  },
+  {
+   "name": "spec_stats",
+   "file": "spec/p3_code.auto.stats",
+   "format": "spec_stats",
+   "dtype": "text",
+   "bytes": 526,
+   "prompt": "p3_code",
+   "mode": "auto",
+   "note": "stderr of the run, QW_SPEC_STATS [stats] lines"
+  },
+  {
+   "name": "spec_dump",
+   "file": "spec/p3_code.conf.dump",
+   "format": "spec_dump",
+   "dtype": "text",
+   "bytes": 4249,
+   "shape": [
+    32
+   ],
+   "prompt": "p3_code",
+   "mode": "conf",
+   "note": "QW_SPEC_DUMP: per round 'R ns src nd j df_have path×7 prob×7 gpu_ms skip wall_ms', then 'S np generated ids…'"
+  },
+  {
+   "name": "spec_stats",
+   "file": "spec/p3_code.conf.stats",
+   "format": "spec_stats",
+   "dtype": "text",
+   "bytes": 526,
+   "prompt": "p3_code",
+   "mode": "conf",
+   "note": "stderr of the run, QW_SPEC_STATS [stats] lines"
+  },
+  {
+   "name": "spec_ids",
+   "file": "spec/long_code.ids",
+   "format": "ids",
+   "dtype": "text",
+   "bytes": 140851,
+   "shape": [
+    32376
+   ],
+   "prompt": "long_code",
+   "note": "32K-token chat prompt (long_code.request.json rendered like chat_render, thinking off)"
+  },
+  {
+   "name": "spec_dump",
+   "file": "spec/long_code.auto.dump",
+   "format": "spec_dump",
+   "dtype": "text",
+   "bytes": 23886,
+   "shape": [
+    193
+   ],
+   "prompt": "long_code",
+   "mode": "auto",
+   "note": "QW_SPEC_DUMP: per round 'R ns src nd j df_have path×7 prob×7 gpu_ms skip wall_ms', then 'S np generated ids…'"
+  },
+  {
+   "name": "spec_stats",
+   "file": "spec/long_code.auto.stats",
+   "format": "spec_stats",
+   "dtype": "text",
+   "bytes": 545,
+   "prompt": "long_code",
+   "mode": "auto",
+   "note": "stderr of the run, QW_SPEC_STATS [stats] lines"
+  },
+  {
+   "name": "spec_dump",
+   "file": "spec/long_code.conf.dump",
+   "format": "spec_dump",
+   "dtype": "text",
+   "bytes": 24574,
+   "shape": [
+    199
+   ],
+   "prompt": "long_code",
+   "mode": "conf",
+   "note": "QW_SPEC_DUMP: per round 'R ns src nd j df_have path×7 prob×7 gpu_ms skip wall_ms', then 'S np generated ids…'"
+  },
+  {
+   "name": "spec_stats",
+   "file": "spec/long_code.conf.stats",
+   "format": "spec_stats",
+   "dtype": "text",
+   "bytes": 546,
+   "prompt": "long_code",
+   "mode": "conf",
+   "note": "stderr of the run, QW_SPEC_STATS [stats] lines"
+  }
+ ]
+}

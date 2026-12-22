@@ -1,0 +1,10 @@
+{
+ "model": "qwental",
+ "max_tokens": 8,
+ "messages": [
+  {
+   "role": "user",
+   "content": "Write a Python function `fib(n)` that returns the n-th Fibonacci number iteratively."
+  }
+ ]
+}

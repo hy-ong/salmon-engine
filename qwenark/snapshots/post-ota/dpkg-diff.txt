@@ -1,0 +1,715 @@
+10c10
+< apache2-bin 2.4.58-1ubuntu8.17
+---
+> apache2-bin 2.4.58-1ubuntu8.19
+18c18
+< apt 2.8.3
+---
+> apt 2.8.4ubuntu0.1
+25c25
+< apt-utils 2.8.3
+---
+> apt-utils 2.8.4ubuntu0.1
+43,45c43,45
+< bind9-dnsutils 1:9.18.39-0ubuntu0.24.04.8
+< bind9-host 1:9.18.39-0ubuntu0.24.04.8
+< bind9-libs:arm64 1:9.18.39-0ubuntu0.24.04.8
+---
+> bind9-dnsutils 1:9.18.39-0ubuntu0.24.04.9
+> bind9-host 1:9.18.39-0ubuntu0.24.04.9
+> bind9-libs:arm64 1:9.18.39-0ubuntu0.24.04.9
+67,68c67,68
+< ca-certificates 20260601~24.04.1
+< ca-certificates-java 20240118
+---
+> ca-certificates 20260816ubuntu0.24.04.2
+> ca-certificates-java 20240118ubuntu0.24.04.2
+72c72
+< cifs-utils 2:7.0-2ubuntu0.5
+---
+> cifs-utils 2:7.0-2ubuntu0.6
+74c74
+< cloud-init 26.1-0ubuntu1~24.04.1
+---
+> cloud-init 26.2-0ubuntu1~24.04.2
+127,128c127,128
+< cuda-toolkit-13-config-common 13.4.92-1
+< cuda-toolkit-config-common 13.4.92-1
+---
+> cuda-toolkit-13-config-common 13.5.37-1
+> cuda-toolkit-config-common 13.5.37-1
+161,163c161,163
+< dgx-dashboard 0.23.3
+< dgx-oobe 0.19.4
+< dgx-oobe-desktop 0.4.6-108
+---
+> dgx-dashboard 0.39.3-5
+> dgx-oobe 0.26.3
+> dgx-oobe-desktop 0.5.6-144
+168c168
+< dgx-spark-ota-update-meta 26.09.2
+---
+> dgx-spark-ota-update-meta 26.09.3
+175,176c175,176
+< distro-info 1.7build1
+< distro-info-data 0.72-0ubuntu0.24.04.1
+---
+> distro-info 1.7ubuntu0.1
+> distro-info-data 2026.10.12-0ubuntu0.24.04.1
+371c371
+< ghostscript 10.02.1~dfsg1-0ubuntu7.9
+---
+> ghostscript 10.02.1~dfsg1-0ubuntu7.10
+388c388
+< gir1.2-glib-2.0:arm64 2.80.0-6ubuntu3.9
+---
+> gir1.2-glib-2.0:arm64 2.80.0-6ubuntu3.10
+396,397c396,397
+< gir1.2-gst-plugins-base-1.0:arm64 1.24.2-1ubuntu0.5
+< gir1.2-gstreamer-1.0:arm64 1.24.2-1ubuntu0.1
+---
+> gir1.2-gst-plugins-base-1.0:arm64 1.24.2-1ubuntu0.7
+> gir1.2-gstreamer-1.0:arm64 1.24.2-1ubuntu0.2
+408,409c408,409
+< gir1.2-javascriptcoregtk-4.1:arm64 2.52.6-0ubuntu0.24.04.1
+< gir1.2-javascriptcoregtk-6.0:arm64 2.52.6-0ubuntu0.24.04.1
+---
+> gir1.2-javascriptcoregtk-4.1:arm64 2.52.6-0ubuntu0.24.04.2
+> gir1.2-javascriptcoregtk-6.0:arm64 2.52.6-0ubuntu0.24.04.2
+411,412c411,412
+< gir1.2-nm-1.0:arm64 1.46.0-1ubuntu2.8
+< gir1.2-nma4-1.0:arm64 1.10.6-3build2
+---
+> gir1.2-nm-1.0:arm64 1.46.0-1ubuntu2.9
+> gir1.2-nma4-1.0:arm64 1.10.6-3ubuntu0.1
+422c422
+< gir1.2-soup-3.0:arm64 3.4.4-5ubuntu0.9
+---
+> gir1.2-soup-3.0:arm64 3.4.4-5ubuntu0.11
+430,431c430,431
+< gir1.2-webkit2-4.1:arm64 2.52.6-0ubuntu0.24.04.1
+< gir1.2-webkit-6.0:arm64 2.52.6-0ubuntu0.24.04.1
+---
+> gir1.2-webkit2-4.1:arm64 2.52.6-0ubuntu0.24.04.2
+> gir1.2-webkit-6.0:arm64 2.52.6-0ubuntu0.24.04.2
+433,434c433,434
+< git 1:2.43.0-1ubuntu7.3
+< git-man 1:2.43.0-1ubuntu7.3
+---
+> git 1:2.43.0-1ubuntu7.4
+> git-man 1:2.43.0-1ubuntu7.4
+471,472c471,472
+< gnome-shell 46.0-0ubuntu6~24.04.16
+< gnome-shell-common 46.0-0ubuntu6~24.04.16
+---
+> gnome-shell 46.0-0ubuntu6~24.04.17
+> gnome-shell-common 46.0-0ubuntu6~24.04.17
+475c475
+< gnome-shell-extension-prefs 46.0-0ubuntu6~24.04.16
+---
+> gnome-shell-extension-prefs 46.0-0ubuntu6~24.04.17
+520c520
+< gstreamer1.0-alsa:arm64 1.24.2-1ubuntu0.5
+---
+> gstreamer1.0-alsa:arm64 1.24.2-1ubuntu0.7
+522c522
+< gstreamer1.0-gl:arm64 1.24.2-1ubuntu0.5
+---
+> gstreamer1.0-gl:arm64 1.24.2-1ubuntu0.7
+526,527c526,527
+< gstreamer1.0-plugins-base-apps 1.24.2-1ubuntu0.5
+< gstreamer1.0-plugins-base:arm64 1.24.2-1ubuntu0.5
+---
+> gstreamer1.0-plugins-base-apps 1.24.2-1ubuntu0.7
+> gstreamer1.0-plugins-base:arm64 1.24.2-1ubuntu0.7
+529,530c529,530
+< gstreamer1.0-tools 1.24.2-1ubuntu0.1
+< gstreamer1.0-x:arm64 1.24.2-1ubuntu0.5
+---
+> gstreamer1.0-tools 1.24.2-1ubuntu0.2
+> gstreamer1.0-x:arm64 1.24.2-1ubuntu0.7
+536,541c536,541
+< gvfs:arm64 1.54.4-0ubuntu1~24.04.4
+< gvfs-backends 1.54.4-0ubuntu1~24.04.4
+< gvfs-common 1.54.4-0ubuntu1~24.04.4
+< gvfs-daemons 1.54.4-0ubuntu1~24.04.4
+< gvfs-fuse 1.54.4-0ubuntu1~24.04.4
+< gvfs-libs:arm64 1.54.4-0ubuntu1~24.04.4
+---
+> gvfs:arm64 1.54.4-0ubuntu1~24.04.5
+> gvfs-backends 1.54.4-0ubuntu1~24.04.5
+> gvfs-common 1.54.4-0ubuntu1~24.04.5
+> gvfs-daemons 1.54.4-0ubuntu1~24.04.5
+> gvfs-fuse 1.54.4-0ubuntu1~24.04.5
+> gvfs-libs:arm64 1.54.4-0ubuntu1~24.04.5
+544,545c544,545
+< heif-gdk-pixbuf:arm64 1.17.6-1ubuntu4.9
+< heif-thumbnailer 1.17.6-1ubuntu4.9
+---
+> heif-gdk-pixbuf:arm64 1.17.6-1ubuntu4.10
+> heif-thumbnailer 1.17.6-1ubuntu4.10
+549,550c549,550
+< hplip 3.23.12+dfsg0-0ubuntu5.1
+< hplip-data 3.23.12+dfsg0-0ubuntu5.1
+---
+> hplip 3.23.12+dfsg0-0ubuntu5.4
+> hplip-data 3.23.12+dfsg0-0ubuntu5.4
+632c632
+< krb5-locales 1.20.1-6ubuntu2.10
+---
+> krb5-locales 1.20.1-6ubuntu2.12
+703c703
+< libapt-pkg6.0t64:arm64 2.8.3
+---
+> libapt-pkg6.0t64:arm64 2.8.4ubuntu0.1
+765c765
+< libbrotli1:arm64 1.1.0-2build2
+---
+> libbrotli1:arm64 1.1.0-2ubuntu0.1
+772,774c772,774
+< libc6:arm64 2.39-0ubuntu8.9
+< libc6-dbg:arm64 2.39-0ubuntu8.9
+< libc6-dev:arm64 2.39-0ubuntu8.9
+---
+> libc6:arm64 2.39-0ubuntu8.12
+> libc6-dbg:arm64 2.39-0ubuntu8.12
+> libc6-dev:arm64 2.39-0ubuntu8.12
+791c791
+< libc-bin 2.39-0ubuntu8.9
+---
+> libc-bin 2.39-0ubuntu8.12
+794,795c794,795
+< libc-dev-bin 2.39-0ubuntu8.9
+< libc-devtools 2.39-0ubuntu8.9
+---
+> libc-dev-bin 2.39-0ubuntu8.12
+> libc-devtools 2.39-0ubuntu8.12
+865,866c865,866
+< libdebuginfod1t64:arm64 0.190-1.1ubuntu0.1
+< libdebuginfod-common 0.190-1.1ubuntu0.1
+---
+> libdebuginfod1t64:arm64 0.190-1.1ubuntu0.2
+> libdebuginfod-common 0.190-1.1ubuntu0.2
+883c883
+< libdw1t64:arm64 0.190-1.1ubuntu0.1
+---
+> libdw1t64:arm64 0.190-1.1ubuntu0.2
+901c901
+< libegl-mesa0:arm64 25.2.8-0ubuntu0.24.04.4
+---
+> libegl-mesa0:arm64 25.2.8-0ubuntu0.24.04.5
+904,905c904,905
+< libelf1t64:arm64 0.190-1.1ubuntu0.1
+< libelf-dev:arm64 0.190-1.1ubuntu0.1
+---
+> libelf1t64:arm64 0.190-1.1ubuntu0.2
+> libelf-dev:arm64 0.190-1.1ubuntu0.2
+923,924c923,924
+< libexpat1:arm64 2.6.1-2ubuntu0.6
+< libexpat1-dev:arm64 2.6.1-2ubuntu0.6
+---
+> libexpat1:arm64 2.6.1-2ubuntu0.7
+> libexpat1-dev:arm64 2.6.1-2ubuntu0.7
+946,947c946,947
+< libfprint-2-2 1:1.94.7+tod1-0ubuntu5~24.04.8
+< libfprint-2-tod1:arm64 1:1.94.7+tod1-0ubuntu5~24.04.8
+---
+> libfprint-2-2 1:1.94.7+tod1-0ubuntu5~24.04.9
+> libfprint-2-tod1:arm64 1:1.94.7+tod1-0ubuntu5~24.04.9
+952c952
+< libfreerdp3-3:arm64 3.32.1+dfsg-0ubuntu0.24.04.1
+---
+> libfreerdp3-3:arm64 3.32.2+dfsg-0ubuntu0.24.04.1
+954,955c954,955
+< libfreerdp-client3-3:arm64 3.32.1+dfsg-0ubuntu0.24.04.1
+< libfreerdp-server3-3:arm64 3.32.1+dfsg-0ubuntu0.24.04.1
+---
+> libfreerdp-client3-3:arm64 3.32.2+dfsg-0ubuntu0.24.04.1
+> libfreerdp-server3-3:arm64 3.32.2+dfsg-0ubuntu0.24.04.1
+966c966
+< libgbm1:arm64 25.2.8-0ubuntu0.24.04.4
+---
+> libgbm1:arm64 25.2.8-0ubuntu0.24.04.5
+998c998
+< libgl1-mesa-dri:arm64 25.2.8-0ubuntu0.24.04.4
+---
+> libgl1-mesa-dri:arm64 25.2.8-0ubuntu0.24.04.5
+1000,1002c1000,1002
+< libglib2.0-0t64:arm64 2.80.0-6ubuntu3.9
+< libglib2.0-bin 2.80.0-6ubuntu3.9
+< libglib2.0-data 2.80.0-6ubuntu3.9
+---
+> libglib2.0-0t64:arm64 2.80.0-6ubuntu3.10
+> libglib2.0-bin 2.80.0-6ubuntu3.10
+> libglib2.0-data 2.80.0-6ubuntu3.10
+1010c1010
+< libglx-mesa0:arm64 25.2.8-0ubuntu0.24.04.4
+---
+> libglx-mesa0:arm64 25.2.8-0ubuntu0.24.04.5
+1036,1038c1036,1038
+< libgphoto2-6t64:arm64 2.5.31-2.1ubuntu1.1
+< libgphoto2-l10n 2.5.31-2.1ubuntu1.1
+< libgphoto2-port12t64:arm64 2.5.31-2.1ubuntu1.1
+---
+> libgphoto2-6t64:arm64 2.5.31-2.1ubuntu1.2
+> libgphoto2-l10n 2.5.31-2.1ubuntu1.2
+> libgphoto2-port12t64:arm64 2.5.31-2.1ubuntu1.2
+1046,1048c1046,1048
+< libgs10:arm64 10.02.1~dfsg1-0ubuntu7.9
+< libgs10-common 10.02.1~dfsg1-0ubuntu7.9
+< libgs-common 10.02.1~dfsg1-0ubuntu7.9
+---
+> libgs10:arm64 10.02.1~dfsg1-0ubuntu7.10
+> libgs10-common 10.02.1~dfsg1-0ubuntu7.10
+> libgs-common 10.02.1~dfsg1-0ubuntu7.10
+1055c1055
+< libgssapi-krb5-2:arm64 1.20.1-6ubuntu2.10
+---
+> libgssapi-krb5-2:arm64 1.20.1-6ubuntu2.12
+1057,1059c1057,1059
+< libgstreamer1.0-0:arm64 1.24.2-1ubuntu0.1
+< libgstreamer-gl1.0-0:arm64 1.24.2-1ubuntu0.5
+< libgstreamer-plugins-base1.0-0:arm64 1.24.2-1ubuntu0.5
+---
+> libgstreamer1.0-0:arm64 1.24.2-1ubuntu0.2
+> libgstreamer-gl1.0-0:arm64 1.24.2-1ubuntu0.7
+> libgstreamer-plugins-base1.0-0:arm64 1.24.2-1ubuntu0.7
+1093,1096c1093,1096
+< libheif1:arm64 1.17.6-1ubuntu4.9
+< libheif-plugin-aomdec:arm64 1.17.6-1ubuntu4.9
+< libheif-plugin-aomenc:arm64 1.17.6-1ubuntu4.9
+< libheif-plugin-libde265:arm64 1.17.6-1ubuntu4.9
+---
+> libheif1:arm64 1.17.6-1ubuntu4.10
+> libheif-plugin-aomdec:arm64 1.17.6-1ubuntu4.10
+> libheif-plugin-aomenc:arm64 1.17.6-1ubuntu4.10
+> libheif-plugin-libde265:arm64 1.17.6-1ubuntu4.10
+1098c1098
+< libhpmud0:arm64 3.23.12+dfsg0-0ubuntu5.1
+---
+> libhpmud0:arm64 3.23.12+dfsg0-0ubuntu5.4
+1147,1148c1147,1148
+< libjavascriptcoregtk-4.1-0:arm64 2.52.6-0ubuntu0.24.04.1
+< libjavascriptcoregtk-6.0-1:arm64 2.52.6-0ubuntu0.24.04.1
+---
+> libjavascriptcoregtk-4.1-0:arm64 2.52.6-0ubuntu0.24.04.2
+> libjavascriptcoregtk-6.0-1:arm64 2.52.6-0ubuntu0.24.04.2
+1164c1164
+< libk5crypto3:arm64 1.20.1-6ubuntu2.10
+---
+> libk5crypto3:arm64 1.20.1-6ubuntu2.12
+1169,1170c1169,1170
+< libkrb5-3:arm64 1.20.1-6ubuntu2.10
+< libkrb5support0:arm64 1.20.1-6ubuntu2.10
+---
+> libkrb5-3:arm64 1.20.1-6ubuntu2.12
+> libkrb5support0:arm64 1.20.1-6ubuntu2.12
+1204c1204
+< liblzma5:arm64 5.6.1+really5.4.5-1ubuntu0.3
+---
+> liblzma5:arm64 5.6.1+really5.4.5-1ubuntu0.4
+1233c1233
+< libmspack0t64:arm64 0.11-1.1build1
+---
+> libmspack0t64:arm64 0.11-1.1ubuntu0.24.04.1
+1258c1258
+< libnfs14:arm64 5.0.2-1ubuntu0.24.04.1
+---
+> libnfs14:arm64 5.0.2-1ubuntu0.24.04.2
+1268,1271c1268,1271
+< libnm0:arm64 1.46.0-1ubuntu2.8
+< libnma0:arm64 1.10.6-3build2
+< libnma-common 1.10.6-3build2
+< libnma-gtk4-0:arm64 1.10.6-3build2
+---
+> libnm0:arm64 1.46.0-1ubuntu2.9
+> libnma0:arm64 1.10.6-3ubuntu0.1
+> libnma-common 1.10.6-3ubuntu0.1
+> libnma-gtk4-0:arm64 1.10.6-3ubuntu0.1
+1279c1279
+< libnss3:arm64 2:3.98-1ubuntu0.2
+---
+> libnss3:arm64 2:3.98-1ubuntu0.3
+1281c1281
+< libnss-systemd:arm64 255.4-1ubuntu8.18
+---
+> libnss-systemd:arm64 255.4-1ubuntu8.19
+1287,1297c1287,1297
+< libnvidia-cfg1-580:arm64 580.142-0ubuntu0.24.04.1
+< libnvidia-common-580 580.142-0ubuntu0.24.04.1
+< libnvidia-compute-580:arm64 580.142-0ubuntu0.24.04.1
+< libnvidia-container1:arm64 1.20.1-1
+< libnvidia-container-tools 1.20.1-1
+< libnvidia-decode-580:arm64 580.142-0ubuntu0.24.04.1
+< libnvidia-egl-wayland1:arm64 1:1.1.21-1ubuntu1
+< libnvidia-encode-580:arm64 580.142-0ubuntu0.24.04.1
+< libnvidia-extra-580:arm64 580.142-0ubuntu0.24.04.1
+< libnvidia-fbc1-580:arm64 580.142-0ubuntu0.24.04.1
+< libnvidia-gl-580:arm64 580.142-0ubuntu0.24.04.1
+---
+> libnvidia-cfg1-580:arm64 580.178.04-0ubuntu0.24.04.1
+> libnvidia-common-580 580.178.04-0ubuntu0.24.04.1
+> libnvidia-compute-580:arm64 580.178.04-0ubuntu0.24.04.1
+> libnvidia-container1:arm64 1.20.2-1
+> libnvidia-container-tools 1.20.2-1
+> libnvidia-decode-580:arm64 580.178.04-0ubuntu0.24.04.1
+> libnvidia-egl-wayland1:arm64 1:1.1.24-1ubuntu1
+> libnvidia-encode-580:arm64 580.178.04-0ubuntu0.24.04.1
+> libnvidia-extra-580:arm64 580.178.04-0ubuntu0.24.04.1
+> libnvidia-fbc1-580:arm64 580.178.04-0ubuntu0.24.04.1
+> libnvidia-gl-580:arm64 580.178.04-0ubuntu0.24.04.1
+1332c1332
+< libpam-systemd:arm64 255.4-1ubuntu8.18
+---
+> libpam-systemd:arm64 255.4-1ubuntu8.19
+1343c1343
+< libpcap0.8t64:arm64 1.10.4-4.1ubuntu3.1
+---
+> libpcap0.8t64:arm64 1.10.4-4.1ubuntu3.2
+1347,1348c1347,1348
+< libpcre2-32-0:arm64 10.42-4ubuntu2.1
+< libpcre2-8-0:arm64 10.42-4ubuntu2.1
+---
+> libpcre2-32-0:arm64 10.42-4ubuntu2.2
+> libpcre2-8-0:arm64 10.42-4ubuntu2.2
+1352c1352
+< libperl5.38t64:arm64 5.38.2-3.2ubuntu0.6
+---
+> libperl5.38t64:arm64 5.38.2-3.2ubuntu0.7
+1370,1372c1370,1372
+< libpoppler134:arm64 24.02.0-1ubuntu9.10
+< libpoppler-cpp0t64:arm64 24.02.0-1ubuntu9.10
+< libpoppler-glib8t64:arm64 24.02.0-1ubuntu9.10
+---
+> libpoppler134:arm64 24.02.0-1ubuntu9.11
+> libpoppler-cpp0t64:arm64 24.02.0-1ubuntu9.11
+> libpoppler-glib8t64:arm64 24.02.0-1ubuntu9.11
+1383c1383
+< libprotobuf32t64:arm64 3.21.12-8.2ubuntu0.3
+---
+> libprotobuf32t64:arm64 3.21.12-8.2ubuntu0.4
+1483c1483
+< libsane-hpaio:arm64 3.23.12+dfsg0-0ubuntu5.1
+---
+> libsane-hpaio:arm64 3.23.12+dfsg0-0ubuntu5.4
+1515,1516c1515,1516
+< libsnmp40t64:arm64 5.9.4+dfsg-1.1ubuntu3.2
+< libsnmp-base 5.9.4+dfsg-1.1ubuntu3.2
+---
+> libsnmp40t64:arm64 5.9.4+dfsg-1.1ubuntu3.3
+> libsnmp-base 5.9.4+dfsg-1.1ubuntu3.3
+1521,1524c1521,1524
+< libsoup-2.4-1:arm64 2.74.3-6ubuntu1.9
+< libsoup2.4-common 2.74.3-6ubuntu1.9
+< libsoup-3.0-0:arm64 3.4.4-5ubuntu0.9
+< libsoup-3.0-common 3.4.4-5ubuntu0.9
+---
+> libsoup-2.4-1:arm64 2.74.3-6ubuntu1.10
+> libsoup2.4-common 2.74.3-6ubuntu1.10
+> libsoup-3.0-0:arm64 3.4.4-5ubuntu0.11
+> libsoup-3.0-common 3.4.4-5ubuntu0.11
+1532c1532
+< libspeex1:arm64 1.2.1-2ubuntu2.24.04.1
+---
+> libspeex1:arm64 1.2.1-2ubuntu2.24.04.2
+1535c1535
+< libsqlite3-0:arm64 3.45.1-1ubuntu2.8
+---
+> libsqlite3-0:arm64 3.45.1-1ubuntu2.11
+1539,1540c1539,1540
+< libssh-4:arm64 0.10.6-2ubuntu0.5
+< libssh-gcrypt-4:arm64 0.10.6-2ubuntu0.5
+---
+> libssh-4:arm64 0.10.6-2ubuntu0.6
+> libssh-gcrypt-4:arm64 0.10.6-2ubuntu0.6
+1552,1553c1552,1553
+< libsystemd0:arm64 255.4-1ubuntu8.18
+< libsystemd-shared:arm64 255.4-1ubuntu8.18
+---
+> libsystemd0:arm64 255.4-1ubuntu8.19
+> libsystemd-shared:arm64 255.4-1ubuntu8.19
+1603c1603
+< libudev1:arm64 255.4-1ubuntu8.18
+---
+> libudev1:arm64 255.4-1ubuntu8.19
+1653,1654c1653,1654
+< libwebkit2gtk-4.1-0:arm64 2.52.6-0ubuntu0.24.04.1
+< libwebkitgtk-6.0-4:arm64 2.52.6-0ubuntu0.24.04.1
+---
+> libwebkit2gtk-4.1-0:arm64 2.52.6-0ubuntu0.24.04.2
+> libwebkitgtk-6.0-4:arm64 2.52.6-0ubuntu0.24.04.2
+1662c1662
+< libwinpr3-3:arm64 3.32.1+dfsg-0ubuntu0.24.04.1
+---
+> libwinpr3-3:arm64 3.32.2+dfsg-0ubuntu0.24.04.1
+1734c1734
+< libxnvctrl0:arm64 615.71.09-2ubuntu1
+---
+> libxnvctrl0:arm64 620.70.10-1ubuntu1
+1737c1737
+< libxrender1:arm64 1:0.9.10-1.1build1
+---
+> libxrender1:arm64 1:0.9.10-1.1ubuntu0.1
+1744c1744
+< libxtst6:arm64 2:1.2.3-1.1build1
+---
+> libxtst6:arm64 2:1.2.3-1.1ubuntu0.1
+1762c1762
+< linux-crashdump 6.8.0-147.147
+---
+> linux-crashdump 6.8.0-151.151
+1764c1764
+< linux-firmware-amd-graphics 20240318.git3b128b60-0ubuntu3.3
+---
+> linux-firmware-amd-graphics 20240318.git3b128b60-0ubuntu3.5
+1786c1786,1787
+< linux-headers-nvidia-hwe-24.04 7.0.0-1019.19~24.04.2
+---
+> linux-headers-7.0.0-1025-nvidia 7.0.0-1025.26~24.04.1
+> linux-headers-nvidia-hwe-24.04 7.0.0-1025.26~24.04.1
+1791,1792c1792,1794
+< linux-image-nvidia-hwe-24.04 7.0.0-1019.19~24.04.2
+< linux-libc-dev:arm64 6.8.0-147.147
+---
+> linux-image-7.0.0-1025-nvidia 7.0.0-1025.26~24.04.1
+> linux-image-nvidia-hwe-24.04 7.0.0-1025.26~24.04.1
+> linux-libc-dev:arm64 6.8.0-151.151
+1796a1799
+> linux-modules-7.0.0-1025-nvidia 7.0.0-1025.26~24.04.1
+1798,1800c1801,1802
+< linux-modules-nvidia-580-open-6.17.0-1008-nvidia 6.17.0-1008.8+1000
+< linux-modules-nvidia-580-open-6.17.0-1014-nvidia 6.17.0-1014.14+1000
+< linux-modules-nvidia-580-open-nvidia-hwe-24.04 6.17.0-1014.14+1000
+---
+> linux-modules-nvidia-580-open-7.0.0-1025-nvidia 7.0.0-1025.26~24.04.1
+> linux-modules-nvidia-580-open-nvidia-hwe-24.04 7.0.0-1025.26~24.04.1
+1803a1806
+> linux-modules-nvidia-fs-7.0.0-1025-nvidia 7.0.0-1025.26~24.04.1
+1809a1813
+> linux-nvidia-7.0-headers-7.0.0-1025 7.0.0-1025.26~24.04.1
+1811c1815,1816
+< linux-nvidia-hwe-24.04 7.0.0-1019.19~24.04.2
+---
+> linux-nvidia-7.0-tools-7.0.0-1025 7.0.0-1025.26~24.04.1
+> linux-nvidia-hwe-24.04 7.0.0-1025.26~24.04.1
+1816,1818c1821,1824
+< linux-tools-common 6.8.0-147.147
+< linux-tools-nvidia-hwe-24.04 7.0.0-1019.19~24.04.2
+< lldpd 1.0.18-1build3
+---
+> linux-tools-7.0.0-1025-nvidia 7.0.0-1025.26~24.04.1
+> linux-tools-common 6.8.0-151.151
+> linux-tools-nvidia-hwe-24.04 7.0.0-1025.26~24.04.1
+> lldpd 1.0.18-1ubuntu0.1
+1820c1826
+< locales 2.39-0ubuntu8.9
+---
+> locales 2.39-0ubuntu8.12
+1845,1847c1851,1853
+< mesa-libgallium:arm64 25.2.8-0ubuntu0.24.04.4
+< mesa-va-drivers:arm64 25.2.8-0ubuntu0.24.04.4
+< mesa-vulkan-drivers:arm64 25.2.8-0ubuntu0.24.04.4
+---
+> mesa-libgallium:arm64 25.2.8-0ubuntu0.24.04.5
+> mesa-va-drivers:arm64 25.2.8-0ubuntu0.24.04.5
+> mesa-vulkan-drivers:arm64 25.2.8-0ubuntu0.24.04.5
+1881c1887
+< needrestart 3.6-7ubuntu4.5
+---
+> needrestart 3.6-7ubuntu4.6
+1888,1889c1894,1895
+< network-manager 1.46.0-1ubuntu2.8
+< network-manager-config-connectivity-ubuntu 1.46.0-1ubuntu2.8
+---
+> network-manager 1.46.0-1ubuntu2.9
+> network-manager-config-connectivity-ubuntu 1.46.0-1ubuntu2.9
+1909c1915
+< nvidia-compute-utils-580 580.142-0ubuntu0.24.04.1
+---
+> nvidia-compute-utils-580 580.178.04-0ubuntu0.24.04.1
+1912,1913c1918,1919
+< nvidia-container-toolkit 1.20.1-1
+< nvidia-container-toolkit-base 1.20.1-1
+---
+> nvidia-container-toolkit 1.20.2-1
+> nvidia-container-toolkit-base 1.20.2-1
+1918,1919c1924,1925
+< nvidia-dgx-telemetry 4.11
+< nvidia-disable-aqc-nic 25.06-1
+---
+> nvidia-dgx-telemetry 8.13
+> nvidia-disable-aqc-nic 25.10-1
+1922c1928
+< nvidia-driver-580-open 580.142-0ubuntu0.24.04.1
+---
+> nvidia-driver-580-open 580.178.04-0ubuntu0.24.04.1
+1928a1935
+> nvidia-firmware-580-580.178.04 580.178.04-0ubuntu0.24.04.1
+1931c1938
+< nvidia-kernel-common-580 580.142-0ubuntu0.24.04.1
+---
+> nvidia-kernel-common-580 580.178.04-0ubuntu0.24.04.1
+1933c1940
+< nvidia-kernel-source-580-open 580.142-0ubuntu0.24.04.1
+---
+> nvidia-kernel-source-580-open 580.178.04-0ubuntu0.24.04.1
+1937c1944
+< nvidia-modprobe 615.71.09-2ubuntu1
+---
+> nvidia-modprobe 620.70.10-1ubuntu1
+1950c1957
+< nvidia-redfish-config 26.01-1
+---
+> nvidia-redfish-config 26.10-1
+1955c1962
+< nvidia-settings 615.71.09-2ubuntu1
+---
+> nvidia-settings 620.70.10-1ubuntu1
+1957a1965
+> nvidia-spark-cloud-init 1.0.2-1
+1963c1971
+< nvidia-spark-initcall-bl 1.0-1
+---
+> nvidia-spark-initcall-bl 1.0-2
+1965,1966c1973,1974
+< nvidia-spark-mlnx-firmware-manager 5.0.8-1
+< nvidia-spark-ota-check 1.0.16-1
+---
+> nvidia-spark-mlnx-firmware-manager 6.0.1-1
+> nvidia-spark-ota-check 1.0.23-1
+1970c1978
+< nvidia-spark-wifi-fw-ppa 1.1-1
+---
+> nvidia-spark-wifi-fw-ppa 1.2-1
+1982c1990
+< nvidia-utils-580 580.142-0ubuntu0.24.04.1
+---
+> nvidia-utils-580 580.178.04-0ubuntu0.24.04.1
+1995,1996c2003,2004
+< openjdk-8-jre:arm64 8u504-ga-1ubuntu1~24.04.3
+< openjdk-8-jre-headless:arm64 8u504-ga-1ubuntu1~24.04.3
+---
+> openjdk-8-jre:arm64 8u514-b01~us1-0ubuntu1~24.04.1
+> openjdk-8-jre-headless:arm64 8u514-b01~us1-0ubuntu1~24.04.1
+2003c2011
+< openvpn 2.6.19-0ubuntu0.24.04.4
+---
+> openvpn 2.6.19-0ubuntu0.24.04.5
+2019,2021c2027,2029
+< perl 5.38.2-3.2ubuntu0.6
+< perl-base 5.38.2-3.2ubuntu0.6
+< perl-modules-5.38 5.38.2-3.2ubuntu0.6
+---
+> perl 5.38.2-3.2ubuntu0.7
+> perl-base 5.38.2-3.2ubuntu0.7
+> perl-modules-5.38 5.38.2-3.2ubuntu0.7
+2046c2054
+< poppler-utils 24.02.0-1ubuntu9.10
+---
+> poppler-utils 24.02.0-1ubuntu9.11
+2055c2063
+< printer-driver-hpcups 3.23.12+dfsg0-0ubuntu5.1
+---
+> printer-driver-hpcups 3.23.12+dfsg0-0ubuntu5.4
+2059c2067
+< printer-driver-postscript-hp 3.23.12+dfsg0-0ubuntu5.1
+---
+> printer-driver-postscript-hp 3.23.12+dfsg0-0ubuntu5.4
+2104c2112
+< python3-distro-info 1.7build1
+---
+> python3-distro-info 1.7ubuntu0.1
+2123c2131
+< python3-jwt 2.7.0-1ubuntu0.3
+---
+> python3-jwt 2.7.0-1ubuntu0.5
+2143c2151
+< python3-oauthlib 3.2.2-1
+---
+> python3-oauthlib 3.2.2-1ubuntu0.1
+2149c2157
+< python3-pil:arm64 10.2.0-1ubuntu1.3
+---
+> python3-pil:arm64 10.2.0-1ubuntu1.5
+2156c2164
+< python3-pyasn1 0.4.8-4ubuntu0.3
+---
+> python3-pyasn1 0.4.8-4ubuntu0.4
+2178c2186
+< python3-twisted 24.3.0-1ubuntu0.2
+---
+> python3-twisted 24.3.0-1ubuntu0.3
+2238c2246
+< snapd 2.77.1+ubuntu24.04
+---
+> snapd 2.78+ubuntu24.04
+2241c2249
+< sosreport 4.11.2-0ubuntu0~24.04.1
+---
+> sosreport 4.11.2-0ubuntu0~24.04.2
+2248c2256
+< sqlite3 3.45.1-1ubuntu2.8
+---
+> sqlite3 3.45.1-1ubuntu2.11
+2261,2262c2269,2270
+< systemd 255.4-1ubuntu8.18
+< systemd-dev 255.4-1ubuntu8.18
+---
+> systemd 255.4-1ubuntu8.19
+> systemd-dev 255.4-1ubuntu8.19
+2264,2266c2272,2274
+< systemd-resolved 255.4-1ubuntu8.18
+< systemd-sysv 255.4-1ubuntu8.18
+< systemd-timesyncd 255.4-1ubuntu8.18
+---
+> systemd-resolved 255.4-1ubuntu8.19
+> systemd-sysv 255.4-1ubuntu8.19
+> systemd-timesyncd 255.4-1ubuntu8.19
+2268c2276
+< tailscale 1.104.1
+---
+> tailscale 1.104.7
+2297c2305
+< tmux 3.4-1ubuntu0.1
+---
+> tmux 3.4-1ubuntu0.2
+2310c2318
+< tzdata 2026e-0ubuntu0.24.04.1
+---
+> tzdata 2026f-0ubuntu0.24.04.1
+2312c2320
+< ubuntu-advantage-tools 37.2ubuntu~24.04.1
+---
+> ubuntu-advantage-tools 38ubuntu0~24.04
+2321,2322c2329,2330
+< ubuntu-pro-client 37.2ubuntu~24.04.1
+< ubuntu-pro-client-l10n 37.2ubuntu~24.04.1
+---
+> ubuntu-pro-client 38ubuntu0~24.04
+> ubuntu-pro-client-l10n 38ubuntu0~24.04
+2335c2343
+< udev 255.4-1ubuntu8.18
+---
+> udev 255.4-1ubuntu8.19
+2412c2420
+< xserver-common 2:21.1.12-1ubuntu1.8
+---
+> xserver-common 2:21.1.12-1ubuntu1.9
+2414c2422
+< xserver-xorg-core 2:21.1.12-1ubuntu1.8
+---
+> xserver-xorg-core 2:21.1.12-1ubuntu1.9
+2417c2425
+< xserver-xorg-video-nvidia-580 580.142-0ubuntu0.24.04.1
+---
+> xserver-xorg-video-nvidia-580 580.178.04-0ubuntu0.24.04.1
+2421c2429
+< xz-utils 5.6.1+really5.4.5-1ubuntu0.3
+---
+> xz-utils 5.6.1+really5.4.5-1ubuntu0.4
+2433,2434c2441,2442
+< zlib1g:arm64 1:1.3.dfsg-3.1ubuntu2.2
+< zlib1g-dev:arm64 1:1.3.dfsg-3.1ubuntu2.2
+---
+> zlib1g:arm64 1:1.3.dfsg-3.1ubuntu2.3
+> zlib1g-dev:arm64 1:1.3.dfsg-3.1ubuntu2.3

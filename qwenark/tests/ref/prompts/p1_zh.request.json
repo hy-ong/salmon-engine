@@ -1,0 +1,10 @@
+{
+ "model": "qwental",
+ "max_tokens": 8,
+ "messages": [
+  {
+   "role": "user",
+   "content": "請用三句話介紹台灣的夜市文化，並推薦一道必吃的小吃。"
+  }
+ ]
+}

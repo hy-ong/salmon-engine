@@ -1,0 +1,6 @@
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+What is the main color of this picture?<|vision_start|><|image_pad|><|vision_end|> Answer in one word.<|im_end|>
+<|im_start|>assistant
+<think>

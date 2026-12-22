@@ -1,0 +1,5 @@
+cuda - auto mode
+  link best version is /usr/local/cuda-13.0
+  link currently points to /usr/local/cuda-13.0
+  link cuda is /usr/local/cuda
+/usr/local/cuda-13.0 - priority 130

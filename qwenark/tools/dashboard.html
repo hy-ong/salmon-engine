@@ -1,0 +1,908 @@
+<!doctype html>
+<!--
+qwenark dashboard (GET / and /dashboard): the Monitor view of Strata's web app (strata serve, terminal 0.1.77:
+serve/web/index.html, app.js, app.css, tokens.css, components.css, sprite.svg) rebuilt on qwenark-serve's GET /status,
+plus a "Parallel slots" section for qwenark's concurrent decoding. One self-contained file: no network beyond this server.
+
+The layout, styles, icons and much of the rendering logic are adapted from Strata, under this license:
+
+MIT License
+
+Copyright (c) 2026 Niko1221 and the Strata contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-->
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>qwenark</title>
+<link rel="icon" href="data:,">
+<script>
+  // the theme before the first paint: the saved choice, else the system's
+  try {
+    document.documentElement.dataset.theme = localStorage.getItem("qwenark.theme") ||
+      (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  } catch (e) {}
+</script>
+<style>
+/* ---- tokens (Strata tokens.css; the Outfit web font is not bundled: system fonts) */
+:root{
+  --st-font:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --st-font-mono:ui-monospace,"SF Mono","Cascadia Code",Consolas,"Liberation Mono",monospace;
+  --st-fs-xs:12px;--st-fs-sm:13px;--st-fs-md:14px;--st-fs-base:16px;--st-fs-lg:18px;--st-fs-xl:24px;--st-fs-stat:32px;
+  --st-fw-regular:400;--st-fw-medium:500;--st-fw-bold:700;--st-fw-black:900;--st-lh-body:1.55;
+  --st-s-1:4px;--st-s-2:8px;--st-s-3:12px;--st-s-4:16px;--st-s-5:20px;--st-s-6:24px;
+  --st-r-sm:8px;--st-r-md:14px;--st-r-lg:20px;--st-r-pill:9999px;
+  --st-ease:cubic-bezier(.2,.7,.2,1);--st-dur:160ms;
+  --st-bg:#f9fafb;--st-surface:#ffffff;--st-surface-2:#f7f7f7;--st-line:#dee5ee;--st-line-soft:#eeeeee;
+  --st-ink:#221e1f;--st-ink-soft:#303030;--st-ink-muted:#6f6f6f;
+  --st-accent:#10b981;--st-accent-ink:#ffffff;--st-accent-tint:#ecfdf5;--st-accent-text:#0c8a60;--st-focus:#405de6;
+  --st-info:#0f97ff;--st-info-tint:#e8f4ff;--st-info-text:#0668c2;
+  --st-warn:#e39b0b;--st-warn-tint:#fff6e0;--st-warn-text:#8a5a00;
+  --st-danger:#e0283f;--st-danger-tint:#fdecee;--st-danger-text:#b01a2e;
+  --st-sh-card:0 18px 7px rgba(0,0,0,.01),0 10px 6px rgba(0,0,0,.02),0 4px 4px rgba(0,0,0,.03),0 1px 2px rgba(0,0,0,.04);
+  color-scheme:light;
+}
+[data-theme="dark"]{
+  --st-bg:#0e1113;--st-surface:#161a1d;--st-surface-2:#1d2226;--st-line:#2a3036;--st-line-soft:#22272c;
+  --st-ink:#eef1f3;--st-ink-soft:#c7cdd3;--st-ink-muted:#8e979f;
+  --st-accent:#34d399;--st-accent-ink:#052e20;--st-accent-tint:rgba(52,211,153,.12);--st-accent-text:#4ade80;--st-focus:#7b93ff;
+  --st-info:#3aa9ff;--st-info-tint:rgba(58,169,255,.12);--st-info-text:#7cc4ff;
+  --st-warn:#f5b53d;--st-warn-tint:rgba(245,181,61,.12);--st-warn-text:#f8c96a;
+  --st-danger:#ff5a6e;--st-danger-tint:rgba(255,90,110,.12);--st-danger-text:#ff8a98;
+  --st-sh-card:0 1px 2px rgba(0,0,0,.4);
+  color-scheme:dark;
+}
+/* ---- components (Strata components.css, the parts the Monitor uses) */
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;background:var(--st-bg);color:var(--st-ink);font-family:var(--st-font);font-size:var(--st-fs-base);line-height:var(--st-lh-body);-webkit-font-smoothing:antialiased}
+:focus-visible{outline:2px solid var(--st-focus);outline-offset:2px}
+[hidden]{display:none!important}
+.st-icon{width:20px;height:20px;flex:none;color:inherit}.st-icon--sm{width:16px;height:16px}
+.st-header{display:flex;align-items:center;gap:var(--st-s-4);height:60px;padding:0 var(--st-s-6);background:var(--st-surface);border-bottom:1px solid var(--st-line);position:sticky;top:0;z-index:2}
+.st-header__brand{font-weight:900;font-size:var(--st-fs-lg);letter-spacing:-.01em}
+.st-header__spacer{flex:1}
+.st-pill{display:inline-flex;align-items:center;gap:8px;height:30px;padding:0 12px;border-radius:var(--st-r-pill);border:1px solid var(--st-line);background:var(--st-surface-2);font-size:var(--st-fs-sm);font-weight:500;color:var(--st-ink-soft);font-variant-numeric:tabular-nums}
+.st-pill__dot{width:8px;height:8px;border-radius:50%;background:var(--st-ink-muted)}
+.st-pill[data-state="generating"] .st-pill__dot{background:var(--st-accent);box-shadow:0 0 0 4px var(--st-accent-tint)}
+.st-pill[data-state="reading"] .st-pill__dot{background:var(--st-info);box-shadow:0 0 0 4px var(--st-info-tint)}
+.st-pill[data-state="queued"] .st-pill__dot{background:var(--st-warn)}
+.st-card{background:var(--st-surface);border:1px solid var(--st-line);border-radius:var(--st-r-lg);box-shadow:var(--st-sh-card);padding:var(--st-s-5)}
+.st-metric{display:flex;flex-direction:column;gap:10px}
+.st-metric__label{display:flex;align-items:center;gap:8px;font-size:var(--st-fs-sm);font-weight:500;color:var(--st-ink-muted)}
+.st-metric__value{font-weight:900;font-size:var(--st-fs-stat);line-height:1;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+.st-metric__spark{width:100%;height:32px;color:var(--st-accent)}
+.st-progress{height:8px;border-radius:var(--st-r-pill);background:var(--st-surface-2);border:1px solid var(--st-line-soft);overflow:hidden}
+.st-progress__bar{height:100%;border-radius:inherit;background:var(--st-accent);transition:width var(--st-dur) var(--st-ease)}
+.st-progress[data-tone="info"] .st-progress__bar{background:var(--st-info)}
+.st-progress[data-tone="warn"] .st-progress__bar{background:var(--st-warn)}
+.st-progress[data-tone="danger"] .st-progress__bar{background:var(--st-danger)}
+.st-progress[data-tone="muted"] .st-progress__bar{background:var(--st-ink-muted);opacity:.45}
+.st-gauge{position:relative;width:120px;height:120px}
+.st-gauge__track{stroke:var(--st-surface-2)}.st-gauge__fill{stroke:var(--st-accent)}
+.st-table{width:100%;border-collapse:collapse;font-size:var(--st-fs-md);font-variant-numeric:tabular-nums}
+.st-table th{text-align:left;font-weight:500;font-size:var(--st-fs-xs);letter-spacing:.04em;text-transform:uppercase;color:var(--st-ink-muted);padding:10px 12px;border-bottom:1px solid var(--st-line)}
+.st-table td{padding:12px;border-bottom:1px solid var(--st-line-soft);color:var(--st-ink-soft)}
+.st-table tr:hover td{background:var(--st-surface-2)}
+.st-table .num{text-align:right}
+.st-badge{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:var(--st-r-pill);font-size:var(--st-fs-xs);font-weight:700;background:var(--st-surface-2);color:var(--st-ink-muted);border:1px solid var(--st-line)}
+.st-badge::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.st-badge--reading{background:var(--st-info-tint);color:var(--st-info-text);border-color:transparent}
+.st-badge--generating{background:var(--st-accent-tint);color:var(--st-accent-text);border-color:transparent}
+.st-badge--queued{background:var(--st-warn-tint);color:var(--st-warn-text);border-color:transparent}
+.st-badge--error{background:var(--st-danger-tint);color:var(--st-danger-text);border-color:transparent}
+.st-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:42px;padding:0 18px;border-radius:var(--st-r-md);border:0;font:700 var(--st-fs-md)/1 var(--st-font);cursor:pointer;transition:background var(--st-dur)}
+.st-btn--secondary{background:transparent;color:var(--st-ink);border:1.5px solid var(--st-line)}
+.st-btn--secondary:hover{background:var(--st-surface-2)}
+.st-btn--icon{width:36px;height:36px;padding:0;border-radius:10px;background:transparent;color:var(--st-ink-muted)}
+.st-btn--icon:hover{background:var(--st-surface-2);color:var(--st-ink)}
+/* ---- Monitor layout (Strata app.css) */
+.muted{color:var(--st-ink-muted)}.small{font-size:var(--st-fs-xs)}
+.card-title{font-weight:var(--st-fw-bold);font-size:var(--st-fs-base);color:var(--st-ink)}
+.monitor{max-width:min(100%,1920px);width:100%;margin:0 auto;padding:var(--st-s-6);display:flex;flex-direction:column;gap:var(--st-s-5)}
+.state-card{display:flex;flex-direction:column;gap:var(--st-s-3)}
+.state-card__head{display:flex;align-items:center;gap:var(--st-s-4);flex-wrap:wrap}
+.state-card,.metric-card,.req-card,.ctx-card,.cc-card,.par-card{min-width:0}
+.badges{display:flex;gap:var(--st-s-2);flex-wrap:wrap}
+.badges .st-badge{opacity:.38;transition:opacity var(--st-dur)}
+.badges .st-badge.on{opacity:1}
+.state-card__row{display:flex;justify-content:space-between;gap:var(--st-s-4);font-size:var(--st-fs-sm);font-weight:var(--st-fw-medium);font-variant-numeric:tabular-nums}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:var(--st-s-4)}
+.metric-card{padding:var(--st-s-4) var(--st-s-5);display:flex;flex-direction:column}
+/* the card fills its grid row and its content fills the card, so the line (or the model facts) sits at the bottom whatever the text above it */
+.metric-card>.st-metric{flex:1 1 auto}
+.metric-card .st-metric__value,.metric-card .st-metric__sub{white-space:nowrap}
+.metric-card .model-card__name{white-space:normal}
+.model-card__name{font-size:var(--st-fs-md);font-weight:var(--st-fw-bold);line-height:1.3;overflow-wrap:anywhere}
+.model-card__facts{display:grid;gap:3px;font-size:var(--st-fs-xs);margin-top:auto}
+/* one flex row per fact (not one key column for all rows): a long value only needs room next to its own key */
+.model-card__facts .mf-row{display:flex;justify-content:space-between;align-items:baseline;gap:var(--st-s-3)}
+.model-card__facts .mf-k{color:var(--st-ink-muted);white-space:nowrap}
+.model-card__facts .mf-v{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.model-card__facts .mf-k--wide{white-space:normal}
+.model-card__facts a{color:var(--st-info-text)}
+.st-metric__value small{font-size:var(--st-fs-md);font-weight:var(--st-fw-medium);color:var(--st-ink-muted);margin-left:4px}
+.st-metric__sub{font-size:var(--st-fs-xs);color:var(--st-ink-muted);font-variant-numeric:tabular-nums;min-height:1lh} /* an empty line as tall as a full one */
+.st-metric__spark{display:block;overflow:visible;margin-top:auto}
+/* Decode above Prefill: side by side, "Decode now · N requests together" and "min … · max …" do not fit in one line in a 280-320 px card */
+.speed-values{display:flex;flex-direction:column;gap:var(--st-s-3)}
+.speed-values>div{display:flex;flex-direction:column;gap:10px;min-width:0}
+.speed-values .st-metric__value{font-size:clamp(20px,2.2vw,var(--st-fs-stat))}
+.speed-range{margin-top:-6px}
+.st-metric__spark .speed-prefill{color:color-mix(in srgb,var(--st-accent) 65%,black)}
+.st-metric__spark[data-tone="warn"]{color:var(--st-warn)}
+.st-metric__spark[data-tone="info"]{color:var(--st-info)}
+.monitor-row{display:grid;grid-template-columns:minmax(min(260px,100%),1fr) minmax(0,2.4fr);gap:var(--st-s-4)}
+.ctx-card{display:flex;flex-direction:column;gap:var(--st-s-2)}
+.ctx-gauge{position:relative;width:150px;max-width:100%;aspect-ratio:1;height:auto;margin:var(--st-s-2) auto var(--st-s-3)}
+.ctx-gauge .st-gauge{width:100%;height:100%}
+.ctx-gauge .st-gauge__fill{transition:stroke-dasharray 400ms var(--st-ease),stroke-dashoffset 400ms var(--st-ease)}
+.ctx-seg--read,.ctx-key--read{stroke:color-mix(in srgb,var(--st-accent) 65%,black);background:color-mix(in srgb,var(--st-accent) 65%,black)}
+.ctx-seg--answer,.ctx-key--answer{stroke:var(--st-info);background:var(--st-info)}
+.ctx-key--cached{background:var(--st-accent)}
+.ctx-key--free{background:var(--st-surface-2);box-shadow:inset 0 0 0 1px var(--st-line)}
+.ctx-legend{list-style:none;margin:0 0 var(--st-s-2);padding:0;display:grid;gap:2px;font-size:var(--st-fs-sm)}
+.ctx-legend li{display:grid;grid-template-columns:10px 1fr auto;align-items:center;gap:var(--st-s-2);font-variant-numeric:tabular-nums}
+.ctx-legend li.is-now{font-weight:var(--st-fw-bold)}
+.ctx-key{width:10px;height:10px;border-radius:2px}
+.ctx-gauge__pct[data-tone="warn"]{color:var(--st-warn-text)}
+.ctx-gauge__pct[data-tone="danger"]{color:var(--st-danger-text)}
+.ctx-note{margin:0;text-align:center}
+.ctx-gauge__label{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:var(--st-fs-xs)}
+.ctx-gauge__pct{font-weight:var(--st-fw-black);font-size:var(--st-fs-xl);line-height:1.1;font-variant-numeric:tabular-nums}
+.ctx-which{margin:0;text-align:center}
+.bar-row{display:flex;justify-content:space-between;font-size:var(--st-fs-sm);font-weight:var(--st-fw-medium);margin-top:var(--st-s-2);font-variant-numeric:tabular-nums}
+.req-card{display:flex;flex-direction:column;gap:var(--st-s-3);min-width:0}
+.table-wrap{overflow-x:auto}
+#req-wrap .st-table th,#req-wrap .st-table td{white-space:nowrap;padding-inline:8px}
+.req-head{display:flex;align-items:center;justify-content:space-between;gap:var(--st-s-2)}
+.table-wrap.all{max-height:420px;overflow-y:auto}
+.req-totals{margin:0;font-size:var(--st-fs-sm)}
+.req-totals:empty{display:none}
+.cc-card{display:flex;flex-direction:column;gap:var(--st-s-3)}
+.cc-note{margin:0}.cc-note:empty{display:none}
+.facts{display:grid;grid-template-columns:minmax(140px,max-content) 1fr;gap:10px var(--st-s-6);margin:0;font-size:var(--st-fs-md)}
+.facts dt{color:var(--st-ink-muted)}
+.facts dd{margin:0;color:var(--st-ink-soft);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.notice{padding:10px 14px;background:var(--st-danger-tint);color:var(--st-danger-text);border-radius:9px;font-size:var(--st-fs-sm)}
+/* ---- qwenark: Parallel slots (not in Strata) */
+.par-card{display:flex;flex-direction:column;gap:var(--st-s-3)}
+.par-sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:var(--st-s-2) var(--st-s-4)}
+.par-sum>div{display:flex;flex-direction:column;gap:2px;min-width:0}
+.par-sum .k{font-size:var(--st-fs-xs);color:var(--st-ink-muted)}
+.par-sum .v{font-weight:var(--st-fw-bold);font-size:var(--st-fs-lg);font-variant-numeric:tabular-nums;line-height:1.2;overflow-wrap:anywhere}
+.par-sum .v small{font-size:var(--st-fs-xs);font-weight:var(--st-fw-medium);color:var(--st-ink-muted);margin-left:3px}
+.par-queue{display:flex;flex-wrap:wrap;gap:6px;font-size:var(--st-fs-xs)}
+.par-queue:empty{display:none}
+.par-queue span{padding:2px 8px;border-radius:var(--st-r-pill);background:var(--st-warn-tint);color:var(--st-warn-text);font-variant-numeric:tabular-nums}
+.slots{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:6px}
+@media (min-width:1280px){.slots{grid-template-columns:repeat(8,minmax(0,1fr))}} /* 64 slots = 8 x 8 */
+.slot{display:flex;flex-direction:column;gap:3px;padding:6px 8px;border:1px solid var(--st-line-soft);border-radius:10px;background:var(--st-bg);
+      font-size:11px;line-height:1.35;font-variant-numeric:tabular-nums;cursor:pointer;min-width:0;text-align:left;color:inherit;font-family:inherit}
+.slot:hover{border-color:var(--st-line)}
+.slot.sel{border-color:var(--st-focus);box-shadow:inset 0 0 0 1px var(--st-focus)}
+.slot .sh{display:flex;justify-content:space-between;align-items:center;gap:4px;font-weight:var(--st-fw-bold);font-size:12px}
+.slot .sh>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.slot .tag{flex:none;white-space:nowrap;font-size:10px;font-weight:var(--st-fw-bold);padding:0 6px;border-radius:var(--st-r-pill);background:var(--st-surface-2);color:var(--st-ink-muted)}
+.slot[data-s="prefill"] .tag,.slot[data-s="wait"] .tag{background:var(--st-info-tint);color:var(--st-info-text)}
+.slot[data-s="decode"] .tag,.slot[data-s="solo"] .tag{background:var(--st-accent-tint);color:var(--st-accent-text)}
+.slot[data-s="error"] .tag{background:var(--st-danger-tint);color:var(--st-danger-text)}
+.slot[data-s="closed"] .tag,.slot[data-s="length"] .tag{background:var(--st-warn-tint);color:var(--st-warn-text)}
+.slot[data-s="idle"]{opacity:.55}
+.slot .st-progress{height:5px}
+.slot .ln{display:flex;justify-content:space-between;gap:4px;color:var(--st-ink-soft);white-space:nowrap;overflow:hidden}
+.slot .ln span:last-child{color:var(--st-ink-muted)}
+.par-note{margin:0}
+@media (max-width:1000px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:900px){.monitor-row{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:640px){.metrics{grid-template-columns:minmax(0,1fr)}.monitor{padding:var(--st-s-3)}.st-header{padding:0 var(--st-s-3)}}
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+<symbol id="i-info" viewBox="0 0 24 24" fill="none"><path opacity="0.12" d="M22 12C22 17.5228 17.5228 22 12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C17.5228 2 22 6.47715 22 12Z" fill="currentColor"/><path d="M22 12C22 17.5228 17.5228 22 12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C17.5228 2 22 6.47715 22 12Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 11V16.5M12 7.5H12.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-gauge" viewBox="0 0 24 24" fill="none"><path opacity="0.12" d="M2 15C2 9.477 6.477 5 12 5C17.523 5 22 9.477 22 15C22 16.5 21.7 17.8 21.1 19H2.9C2.3 17.8 2 16.5 2 15Z" fill="currentColor"/><path d="M2 15C2 9.477 6.477 5 12 5C17.523 5 22 9.477 22 15C22 16.5 21.7 17.8 21.1 19H2.9C2.3 17.8 2 16.5 2 15Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 15L16 10.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M13 15C13 15.552 12.552 16 12 16C11.448 16 11 15.552 11 15C11 14.448 11.448 14 12 14C12.552 14 13 14.448 13 15Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-gpu" viewBox="0 0 24 24" fill="none"><path opacity="0.12" d="M2 7.5C2 6.12 3.12 5 4.5 5H19.5C20.88 5 22 6.12 22 7.5V15.5C22 16.88 20.88 18 19.5 18H4.5C3.12 18 2 16.88 2 15.5V7.5Z" fill="currentColor"/><path d="M2 7.5C2 6.12 3.12 5 4.5 5H19.5C20.88 5 22 6.12 22 7.5V15.5C22 16.88 20.88 18 19.5 18H4.5C3.12 18 2 16.88 2 15.5V7.5Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.5 11.5C12.5 13.433 10.933 15 9 15C7.067 15 5.5 13.433 5.5 11.5C5.5 9.567 7.067 8 9 8C10.933 8 12.5 9.567 12.5 11.5Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 9V14M19 9V14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 18V20.5M10 18V20.5M14 18V20.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-layers" viewBox="0 0 24 24" fill="none"><path opacity="0.12" d="M12 3L22 8L12 13L2 8L12 3Z" fill="currentColor"/><path d="M12 3L22 8L12 13L2 8L12 3Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 12L12 17L22 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 16L12 21L22 16" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-thermometer" viewBox="0 0 24 24" fill="none"><path opacity="0.12" d="M14 14.76V5C14 3.895 13.105 3 12 3C10.895 3 10 3.895 10 5V14.76C8.8 15.45 8 16.73 8 18.2C8 20.4 9.8 22 12 22C14.2 22 16 20.4 16 18.2C16 16.73 15.2 15.45 14 14.76Z" fill="currentColor"/><path d="M14 14.76V5C14 3.895 13.105 3 12 3C10.895 3 10 3.895 10 5V14.76C8.8 15.45 8 16.73 8 18.2C8 20.4 9.8 22 12 22C14.2 22 16 20.4 16 18.2C16 16.73 15.2 15.45 14 14.76Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 17.5V9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-bolt" viewBox="0 0 24 24" fill="none"><path opacity="0.12" d="M13 2L4 14H11L10 22L20 9.5H13L13 2Z" fill="currentColor"/><path d="M13 2L4 14H11L10 22L20 9.5H13L13 2Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-link" viewBox="0 0 24 24" fill="none"><path opacity="0.12" d="M8.46 20.06L14.26 14.26A3.2 3.2 0 0 0 9.74 9.74L3.94 15.54A3.2 3.2 0 0 0 8.46 20.06Z" fill="currentColor"/><path d="M10 13C10.43 13.57 10.98 14.05 11.61 14.39C12.24 14.74 12.93 14.94 13.65 14.99C14.36 15.04 15.08 14.94 15.75 14.69C16.42 14.44 17.03 14.05 17.54 13.54L20.54 10.54C21.45 9.6 21.95 8.33 21.94 7.02C21.93 5.71 21.41 4.46 20.48 3.53C19.55 2.6 18.3 2.08 16.99 2.07C15.68 2.06 14.41 2.56 13.47 3.47L11.75 5.18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 11C13.57 10.43 13.02 9.95 12.39 9.61C11.76 9.26 11.07 9.06 10.35 9.01C9.64 8.96 8.92 9.06 8.25 9.31C7.58 9.56 6.97 9.95 6.46 10.46L3.46 13.46C2.55 14.4 2.05 15.67 2.06 16.98C2.07 18.29 2.59 19.54 3.52 20.47C4.45 21.4 5.7 21.92 7.01 21.93C8.32 21.94 9.59 21.44 10.53 20.53L12.24 18.82" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-cpu" viewBox="0 0 24 24" fill="none"><path opacity="0.12" d="M6 9C6 7.343 7.343 6 9 6H15C16.657 6 18 7.343 18 9V15C18 16.657 16.657 18 15 18H9C7.343 18 6 16.657 6 15V9Z" fill="currentColor"/><path d="M6 9C6 7.343 7.343 6 9 6H15C16.657 6 18 7.343 18 9V15C18 16.657 16.657 18 15 18H9C7.343 18 6 16.657 6 15V9Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 11C10 10.448 10.448 10 11 10H13C13.552 10 14 10.448 14 11V13C14 13.552 13.552 14 13 14H11C10.448 14 10 13.552 10 13V11Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.5 2.5V6M14.5 2.5V6M9.5 18V21.5M14.5 18V21.5M2.5 9.5H6M2.5 14.5H6M18 9.5H21.5M18 14.5H21.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-disk" viewBox="0 0 24 24" fill="none"><path opacity="0.12" d="M2 9C2 7.343 3.343 6 5 6H19C20.657 6 22 7.343 22 9V15C22 16.657 20.657 18 19 18H5C3.343 18 2 16.657 2 15V9Z" fill="currentColor"/><path d="M2 9C2 7.343 3.343 6 5 6H19C20.657 6 22 7.343 22 9V15C22 16.657 20.657 18 19 18H5C3.343 18 2 16.657 2 15V9Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 12H12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M17.5 12H17.51" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-coin" viewBox="0 0 24 24" fill="none"><path opacity="0.12" d="M22 12C22 17.5228 17.5228 22 12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C17.5228 2 22 6.47715 22 12Z" fill="currentColor"/><path d="M22 12C22 17.5228 17.5228 22 12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C17.5228 2 22 6.47715 22 12Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M15 8.5H10.75C9.784 8.5 9 9.284 9 10.25C9 11.216 9.784 12 10.75 12H13.25C14.216 12 15 12.784 15 13.75C15 14.716 14.216 15.5 13.25 15.5H9M12 6.5V8.5M12 15.5V17.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-sun" viewBox="0 0 24 24" fill="none"><path opacity="0.12" d="M16 12C16 14.209 14.209 16 12 16C9.791 16 8 14.209 8 12C8 9.791 9.791 8 12 8C14.209 8 16 9.791 16 12Z" fill="currentColor"/><path d="M16 12C16 14.209 14.209 16 12 16C9.791 16 8 14.209 8 12C8 9.791 9.791 8 12 8C14.209 8 16 9.791 16 12Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 2V4M12 20V22M4.93 4.93L6.34 6.34M17.66 17.66L19.07 19.07M2 12H4M20 12H22M4.93 19.07L6.34 17.66M17.66 6.34L19.07 4.93" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-moon" viewBox="0 0 24 24" fill="none"><path opacity="0.12" d="M21 12.79A9 9 0 1 1 11.21 3A7 7 0 0 0 21 12.79Z" fill="currentColor"/><path d="M21 12.79A9 9 0 1 1 11.21 3A7 7 0 0 0 21 12.79Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
+<header class="st-header">
+  <span class="st-header__brand">qwenark</span>
+  <span class="st-header__spacer"></span>
+  <span class="st-pill" id="pill" data-state="idle" role="status" aria-live="polite"><span class="st-pill__dot"></span><span id="pill-text">Connecting&hellip;</span></span>
+  <button class="st-btn st-btn--icon" id="theme-btn" title="Light / dark" aria-label="Switch between light and dark"><svg class="st-icon"><use id="theme-icon" href="#i-moon"/></svg></button>
+</header>
+<main>
+  <div class="monitor">
+    <div class="notice" id="notice" role="status" hidden></div>
+    <div class="st-card state-card">
+      <div class="state-card__head">
+        <span class="card-title">Model state</span>
+        <span class="badges" id="state-badges">
+          <span class="st-badge" data-s="idle">Idle</span>
+          <span class="st-badge st-badge--reading" data-s="reading">Reading</span>
+          <span class="st-badge st-badge--generating" data-s="generating">Generating</span>
+          <span class="st-badge st-badge--queued" data-s="queued">Queued</span>
+        </span>
+      </div>
+      <div class="state-card__row" title="Generating: requests writing their answer; the bar is their answer tokens ÷ the sum of their max_tokens. Reading: requests reading their prompt; the bar is the tokens read ÷ their prompt tokens (a request running alone reads its prompt in one call and shows no progress). Speed: as in the Speed card."><span id="state-label">Waiting for a request</span><span class="muted" id="state-detail"></span></div>
+      <div class="st-progress" id="state-progress"><div class="st-progress__bar" id="state-bar" style="width:0%"></div></div>
+    </div>
+
+    <div class="metrics" id="metrics"></div>
+
+    <div class="st-card par-card" id="par-card" hidden>
+      <div class="req-head"><span class="card-title">Parallel slots</span><span class="muted small" id="par-sub"></span></div>
+      <div class="par-sum" id="par-sum"></div>
+      <div class="par-queue" id="par-queue"></div>
+      <div class="slots" id="slots"></div>
+      <p class="muted small par-note">One cell per KV slot. A running request shows its live progress; a free slot shows the last request it served.
+        Click a cell to show it in Context fill.</p>
+    </div>
+
+    <div class="monitor-row">
+      <div class="st-card ctx-card">
+        <span class="card-title">Context fill</span>
+        <p class="small muted ctx-which" id="ctx-which"></p>
+        <div class="ctx-gauge">
+          <svg class="st-gauge" viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="st-gauge__track" cx="60" cy="60" r="50" fill="none" stroke-width="10" stroke-linecap="round" stroke-dasharray="235.6 314.2" transform="rotate(135 60 60)"/>
+            <circle class="st-gauge__fill ctx-seg ctx-seg--cached" id="ctx-seg-cached" cx="60" cy="60" r="50" fill="none" stroke-width="10" stroke-dasharray="0 314.2" transform="rotate(135 60 60)"/>
+            <circle class="st-gauge__fill ctx-seg ctx-seg--read" id="ctx-seg-read" cx="60" cy="60" r="50" fill="none" stroke-width="10" stroke-dasharray="0 314.2" transform="rotate(135 60 60)"/>
+            <circle class="st-gauge__fill ctx-seg ctx-seg--answer" id="ctx-seg-answer" cx="60" cy="60" r="50" fill="none" stroke-width="10" stroke-dasharray="0 314.2" transform="rotate(135 60 60)"/>
+          </svg>
+          <div class="ctx-gauge__label"><span class="ctx-gauge__pct" id="ctx-pct" title="(Cached + Reading + Answer) ÷ the context window of one request">0%</span><span class="muted" id="ctx-sub">&ndash;</span></div>
+        </div>
+        <ul class="ctx-legend">
+          <li id="ctx-row-cached" title="Prompt tokens the engine already had in its cache, so they were not read again."><span class="ctx-key ctx-key--cached"></span><span>Cached</span><span class="muted" id="ctx-leg-cached">&ndash;</span></li>
+          <li id="ctx-row-read" title="Prompt tokens read (or being read) by the engine."><span class="ctx-key ctx-key--read"></span><span>Reading</span><span class="muted" id="ctx-leg-read">&ndash;</span></li>
+          <li id="ctx-row-answer" title="Tokens of the answer written so far."><span class="ctx-key ctx-key--answer"></span><span>Answer</span><span class="muted" id="ctx-leg-answer">&ndash;</span></li>
+          <li id="ctx-row-free" title="Room left in this model&rsquo;s context window."><span class="ctx-key ctx-key--free"></span><span>Free</span><span class="muted" id="ctx-leg-free">&ndash;</span></li>
+        </ul>
+        <div class="bar-row" title="MemTotal − MemAvailable (/proc/meminfo); on a GB10 the GPU uses this memory too"><span>System RAM</span><span class="muted" id="ram-text">&ndash;</span></div>
+        <div class="st-progress" id="ram-progress"><div class="st-progress__bar" id="ram-bar" style="width:0%"></div></div>
+        <div class="bar-row"><span>GPU temperature</span><span class="muted" id="temp-text">&ndash;</span></div>
+        <div class="st-progress" data-tone="warn"><div class="st-progress__bar" id="temp-bar" style="width:0%"></div></div>
+      </div>
+      <div class="st-card req-card">
+        <div class="req-head"><span class="card-title">Recent requests</span>
+          <button class="st-btn st-btn--secondary" id="req-all" hidden>Show all</button></div>
+        <div class="table-wrap" id="req-wrap">
+          <table class="st-table">
+            <thead><tr><th title="When the request finished">Time</th><th title="How it ended">Status</th><th class="num" title="Prompt tokens">Prompt</th>
+              <th class="num" title="Prompt tokens the engine already had in its cache (not read again)">Reused</th><th class="num" title="Answer tokens, thinking included">Output</th>
+              <th class="num" title="(Prompt − Reused) ÷ the engine's prefill compute time for this request (waiting between prompt segments not counted); only when the prompt was read to the end">Prefill t/s</th>
+              <th class="num" title="Answer tokens ÷ the time from its first answer token to the last; none under 2 tokens">Decode t/s</th>
+              <th class="num" title="From receiving the request to its end (queue, prompt and answer)">Duration</th></tr></thead>
+            <tbody id="req-body"><tr><td colspan="8" class="muted">No requests yet</td></tr></tbody>
+          </table>
+        </div>
+        <p class="muted req-totals" id="req-totals"></p>
+      </div>
+    </div>
+
+    <div class="st-card cc-card" id="cc-card">
+      <div class="req-head"><span class="card-title">Prompt cache</span><span class="muted small" id="cc-sum"></span></div>
+      <dl class="facts" id="cc-facts"></dl>
+      <p class="muted small cc-note" id="cc-note"></p>
+    </div>
+  </div>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const icon = (name, cls = "st-icon") => `<svg class="${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const fmt = (n, d = 0) => (n == null || Number.isNaN(n) ? "–" : Number(n).toLocaleString(undefined, {maximumFractionDigits: d, minimumFractionDigits: d}));
+const kfmt = (n) => (n == null ? "–" : n >= 1000 ? `${fmt(n / 1000, n >= 10000 ? 0 : 1)}k` : fmt(n));
+// token totals with k / M / B: 209.6M, 1.16M, 12.3B (exact numbers in the tooltip)
+const mfmt = (n) => {
+  if (n == null) return "–";
+  const [v, u] = n >= 1e9 ? [n / 1e9, "B"] : n >= 1e6 ? [n / 1e6, "M"] : n >= 1e3 ? [n / 1e3, "k"] : [n, ""];
+  return u ? `${fmt(v, v >= 10 ? 1 : 2)}${u}` : fmt(v);
+};
+const ctxfmt = (n) => (n && n % 1024 === 0 ? `${fmt(n / 1024)}K` : kfmt(n));
+// /status gives memory in GB of 1e9 bytes; shown here as binary GB, like Strata
+const B = (g) => (g == null ? null : g * 1e9);
+const gb = (b, d = 1) => (b == null ? "–" : fmt(b / 1073741824, d));
+const secs = (s) => (s == null ? "–" : s < 10 ? `${fmt(s, 2)} s` : s < 90 ? `${fmt(s, 1)} s` : s < 5400 ? `${fmt(s / 60, 1)} min` : `${fmt(s / 3600, 1)} h`);
+
+// ------------------------------------------------------------------ theme
+function setTheme(t, save) {
+  document.documentElement.dataset.theme = t;
+  $("theme-icon").setAttribute("href", t === "dark" ? "#i-sun" : "#i-moon");
+  if (save) try { localStorage.setItem("qwenark.theme", t); } catch (e) {}
+}
+setTheme(document.documentElement.dataset.theme || "light", false);
+$("theme-btn").onclick = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark", true);
+
+// ------------------------------------------------------------------ metric cards (Strata's eight cards and the model card)
+const METRICS = [
+  {key: "model", label: "Model", icon: "info"},
+  {key: "usage", label: "Usage & cost", icon: "coin"},
+  {key: "speed", label: "Speed", icon: "gauge"},
+  {key: "gpu", label: "GPU load", icon: "gpu", hint: "Share of the time the GPU had work to do (NVML). It does not say how much of its compute is in use."},
+  {key: "vram", label: "VRAM", icon: "layers"},
+  {key: "temp", label: "GPU temp", icon: "thermometer", tone: "warn"},
+  {key: "power", label: "Power", icon: "bolt"},
+  {key: "pcie", label: "PCIe", icon: "link", tone: "info"},
+  {key: "cpu", label: "CPU", icon: "cpu"},
+  {key: "disk", label: "Disk read", icon: "disk", tone: "info"},
+];
+$("metrics").innerHTML = METRICS.map((m) => `
+  <div class="st-card metric-card"><div class="st-metric">
+    <span class="st-metric__label" id="ml-${m.key}"${m.hint ? ` title="${esc(m.hint)}"` : ""}>${icon(m.icon, "st-icon st-icon--sm")}${esc(m.label)}</span>
+    ${m.key === "speed" ? `<div class="speed-values">
+      <div><span class="st-metric__value" id="mv-speed">-</span><span class="st-metric__sub" id="ms-speed">Decode</span><span class="st-metric__sub speed-range" id="sr-speed"></span></div>
+      <div class="speed-prefill"><span class="st-metric__value" id="mv-prefill">-</span><span class="st-metric__sub" id="ms-prefill">Prefill</span><span class="st-metric__sub speed-range" id="sr-prefill"></span></div>
+    </div>` : m.key === "model" ? `<span class="st-metric__value model-card__name" id="mv-model">–</span>
+    <span class="st-metric__sub" id="ms-model"></span>` : m.key === "usage" ? `<span class="st-metric__value" id="mv-usage">–</span>
+    <span class="st-metric__sub" id="ms-usage"></span>` : `<span class="st-metric__value" id="mv-${m.key}">–</span>
+    <span class="st-metric__sub" id="ms-${m.key}"></span>${m.key === "temp" || m.key === "power" ? `<span class="st-metric__sub speed-range" id="sr-${m.key}"></span>` : ""}`}
+    ${m.key === "model" ? `<div class="model-card__facts" id="model-facts"></div>` : m.key === "usage" ? `<div class="model-card__facts" id="usage-facts"></div>` : `<svg class="st-metric__spark" id="sp-${m.key}" viewBox="0 0 100 32" preserveAspectRatio="none"${m.tone ? ` data-tone="${m.tone}"` : ""}>
+      <path class="area" fill="currentColor" opacity=".12"/><path class="line" fill="none" stroke="currentColor"
+      stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+      ${m.key === "speed" ? `<g id="sp-prefill" class="speed-prefill"><path class="area" fill="currentColor" opacity=".12"/>
+      <path class="line" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"
+      stroke-linecap="round" vector-effect="non-scaling-stroke"/></g>` : ""}</svg>`}</div></div>`).join("");
+
+// what every number is (shown as the tooltip of its label)
+const DEF = {
+  speed: "Decode, while requests write: answer tokens (thinking included) that all running requests wrote per second, between the last two polls " +
+         "(about 1 s; all requests together, not one request's speed; 0 when nothing was written in that window).\n" +
+         "Decode, idle: run average of finished requests with 2+ answer tokens = their answer tokens ÷ their time from first answer token to last " +
+         "(queue and prompt not counted; one request's speed, like Strata).\n" +
+         "Prefill, while prompts are read: prompt tokens the engine read ÷ the time it spent in prompt calls, between the last two polls (cached tokens not counted).\n" +
+         "Prefill, idle: run average of finished requests whose prompt was read = tokens really read (prompt − reused) ÷ their prefill compute time.\n" +
+         "min / max: the slowest and the fastest single request of the last 500.\nLine: one point per poll, the last 60.",
+  gpu: "NVML utilization: share of the last sample period the GPU had a kernel running. It does not say how much of its compute is in use.",
+  vram: "NVML device memory used / total. this server: the GPU memory of this server's process (NVML's process list).",
+  vram_unified: "This GPU has no memory of its own (GB10): it works in the system RAM. Used: the GPU memory of every process NVML lists " +
+                "(this server's included); of: all the system RAM, the pool the CPU and the GPU share. this server: this server's process alone.",
+  c2c: "The GPU reaches the CPU and the memory over NVLink-C2C (NVML: the links that are up and their top speed). Its PCIe link " +
+       "(Gen1 x1) carries none of that traffic, and NVML has no C2C traffic counter on this GPU, so there is no line.",
+  temp: "NVML GPU temperature now. avg: the average while a request was running or queued, over the time this page has watched.",
+  power: "NVML power draw now (and the enforced limit, when NVML has one). avg: the average while a request was running or queued.",
+  pcie: "NVML: the PCIe link generation and width (the highest the link can reach; NVML shows a lower one while idle) and the bytes the GPU received per second.",
+  cpu: "All cores: busy share of the CPU time since the previous reading (/proc/stat, at least 0.5 s apart). " +
+       "this server: the CPU time this server's process used over the same time, in cores (1 core = 100 % of one thread).",
+  disk: "Whole disks (no partitions, loop, dm or md devices): MiB read per second since the previous reading (/proc/diskstats), and written.",
+};
+function defTitles() { for (const k in DEF) if ($(`ml-${k}`)) $(`ml-${k}`).title = DEF[k]; } // vram_unified, c2c: set by renderCards
+function spark(id, values, max) {
+  const svg = $(id);
+  const v = (values || []).map((x) => (x == null ? 0 : x));
+  if (v.length < 2) { svg.querySelector(".line").setAttribute("d", ""); svg.querySelector(".area").setAttribute("d", ""); return; }
+  const top = Math.max(max || 0, ...v, 1);
+  const pts = v.map((x, i) => [(i / (v.length - 1)) * 100, 30 - (x / top) * 26]);
+  const line = pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(2)},${p[1].toFixed(2)}`).join("");
+  svg.querySelector(".line").setAttribute("d", line);
+  svg.querySelector(".area").setAttribute("d", `${line}L100,32L0,32Z`);
+}
+function setLabel(key, text) {
+  const m = METRICS.find((x) => x.key === key), el = $(`ml-${key}`);
+  if (el.dataset.text !== text) { el.innerHTML = `${icon(m.icon, "st-icon st-icon--sm")}${esc(text)}`; el.dataset.text = text; }
+}
+function setMetric(key, value, unit, sub, why) {
+  $(`mv-${key}`).innerHTML = value == null ? "–" : `${esc(value)}${unit ? `<small>${esc(unit)}</small>` : ""}`;
+  $(`ms-${key}`).textContent = sub || "";
+  $(`ms-${key}`).title = why || "";
+}
+
+// ------------------------------------------------------------------ polling (every second, like Strata's Monitor)
+// Strata's server keeps the last 60 one-second samples for the sparklines; qwenark-serve keeps none, so this page keeps them
+// from its own polls (the lines start when the page opens).
+const HISTORY = 60;
+const hist = {tok_s: [], prefill: [], gpu: [], vram: [], temp: [], power: [], pcie: [], cpu: [], disk: []};
+function push(key, v) { const a = hist[key]; a.push(v == null ? null : v); if (a.length > HISTORY) a.shift(); }
+let prev = null;          // the previous poll: {t (ms), out (output tokens incl. running), pfw (prefill wall ms)}
+// Between two polls (about one second; a number with no new data in that window falls back to 0, it does not keep an old value):
+//   liveRate  answer tokens all requests wrote per second = Δ(output_tokens of finished requests + generated of running ones) ÷ Δt
+//   pfShare   % of the time the engine spent in prompt (prefill) calls = Δprefill_wall_ms ÷ Δt
+//   pfRate    prompt tokens the engine read per second of prefill time = Δprefill_wall_tokens ÷ Δprefill_wall_ms (null: no prefill)
+let liveRate = null, pfShare = null, pfRate = null;
+let failures = 0, reqShowAll = false, selSlot = null, lastStatus = null;
+async function poll() {
+  try {
+    const r = await fetch(reqShowAll ? "/status?requests=all" : "/status", {cache: "no-store"});
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const s = await r.json();
+    const t = performance.now();
+    const out = (s.output_tokens || 0) + (s.live_output_tokens || 0);
+    if (prev && t > prev.t) {
+      const dt = (t - prev.t) / 1000;
+      liveRate = Math.max(0, out - prev.out) / dt;
+      const dpm = s.prefill_wall_ms - prev.pfw, dpt = s.prefill_wall_tokens - prev.pft;
+      pfShare = Math.min(100, Math.max(0, (dpm / (t - prev.t)) * 100));
+      pfRate = dpm > 0 && dpt > 0 ? dpt / (dpm / 1000) : null;
+    }
+    prev = {t, out, pfw: s.prefill_wall_ms, pft: s.prefill_wall_tokens};
+    failures = 0;
+    $("notice").hidden = true;
+    lastStatus = s;
+    render(s);
+  } catch (e) {
+    if (++failures === 3) { setPill("error", "Server not reachable"); $("notice").textContent = `GET /status failed: ${e.message}. Retrying every second.`; $("notice").hidden = false; }
+  }
+  setTimeout(poll, 1000);
+}
+function setPill(state, text) {
+  $("pill").dataset.state = state === "error" ? "queued" : state;
+  $("pill-text").textContent = text;
+}
+
+// ------------------------------------------------------------------ live state from the parallel scheduler
+// active[]: state "prefill" (reading its prompt in segments), "batch" (decoding together with the others), "solo" (running alone,
+// speculative; it reads its prompt in the same call, so until ttft_s is set it is still reading, with no progress to show)
+const reading = (a) => a.state === "prefill" || a.ttft_s == null;
+function liveOf(s) {
+  const act = s.active || [];
+  const pf = act.filter(reading), dec = act.filter((a) => !reading(a));
+  const seg = pf.filter((a) => a.state === "prefill");
+  const read = seg.reduce((n, a) => n + Math.min(a.prefilled || 0, a.prompt || 0), 0), total = seg.reduce((n, a) => n + (a.prompt || 0), 0);
+  const gen = dec.reduce((n, a) => n + (a.generated || 0), 0), maxt = dec.reduce((n, a) => n + (a.max_tokens || 0), 0);
+  return {act, pf, dec, read, total, gen, maxt, queued: s.queued || 0};
+}
+
+function render(s) {
+  const L = liveOf(s);
+  const last = (s.requests || [])[0];
+  // header pill
+  if (L.dec.length) setPill("generating", `Generating · ${fmt(liveRate, 1)} tok/s`);
+  else if (L.pf.length) setPill("reading", L.total ? `Reading prompt · ${Math.round((100 * L.read) / L.total)}%` : "Reading prompt");
+  else setPill("idle", "Idle");
+  if (L.queued > 0) setPill("queued", `${L.queued} queued`);
+  renderState(L, last);
+  renderCards(s, L, last);
+  renderParallel(s, L);
+  renderContext(s, L);
+  renderUsage(s);
+  renderRequests(s);
+  renderCache(s);
+}
+
+function renderState(L, last) {
+  for (const b of document.querySelectorAll("#state-badges .st-badge")) {
+    const k = b.dataset.s;
+    b.classList.toggle("on", k === "idle" ? !L.act.length && !L.queued : k === "reading" ? L.pf.length > 0 : k === "generating" ? L.dec.length > 0 : L.queued > 0);
+  }
+  const prog = $("state-progress");
+  let label = "Waiting for a request", detail = "", pct = 0;
+  if (L.dec.length) {
+    label = "Generating";
+    delete prog.dataset.tone;
+    pct = L.maxt ? Math.min(100, (100 * L.gen) / L.maxt) : 0;
+    detail = `${L.dec.length} ${L.dec.length === 1 ? "request" : "requests"} · ${fmt(L.gen)} tokens · ${fmt(liveRate, 1)} tok/s` +
+             (L.pf.length ? ` · ${L.pf.length} reading` : "");
+  } else if (L.pf.length) {
+    label = "Reading prompt";
+    prog.dataset.tone = "info";
+    pct = L.total ? (100 * L.read) / L.total : 0;
+    detail = (L.total ? `${fmt(L.read)} / ${fmt(L.total)} tokens · ${fmt(pct)}%` : `${fmt(L.pf.reduce((n, a) => n + (a.prompt || 0), 0))} tokens`) +
+             (L.pf.length > 1 ? ` · ${L.pf.length} prompts` : "");
+  } else if (last) {
+    delete prog.dataset.tone;
+    detail = `last: ${fmt(last.output_tokens)} tokens${last.decode_tok_s ? ` at ${fmt(last.decode_tok_s, 1)} tok/s` : ""}`;
+  }
+  if (L.queued && !L.act.length) label = "Queued";
+  $("state-label").textContent = label;
+  $("state-detail").textContent = detail;
+  $("state-bar").style.width = `${pct}%`;
+  $("state-bar").title = L.dec.length ? "Tokens written over the max_tokens of the requests that are writing" : "";
+}
+
+// The Speed card's min and max (Strata #4968): the slowest and the fastest of the newest SPEED_KEPT requests (the server keeps 500).
+const SPEED_KEPT = 500;
+let speedWin = new Map(), speedWinSince = null;
+function keepNewest(map, cap) {
+  if (map.size <= cap) return map;
+  const rows = [...map.values()].sort((a, b) => (a.time || 0) - (b.time || 0));
+  return new Map(rows.slice(-cap).map((r) => [r.id, r]));
+}
+// one request's prompt speed (Strata's): prompt tokens it really read (prompt − reused) ÷ its prefill compute time; only for a request
+// whose prompt was read to the end (ttft_s set)
+const prefillOf = (r) => (r.ttft_s != null && r.prompt_ms > 0 && r.prompt_tokens != null && r.prompt_tokens - (r.reused || 0) > 0
+                          ? (r.prompt_tokens - (r.reused || 0)) / (r.prompt_ms / 1000) : null);
+function fillSpeedRange() {
+  const rows = [...speedWin.values()];
+  for (const [id, get, d] of [["sr-speed", (r) => r.decode_tok_s, 1], ["sr-prefill", prefillOf, 0]]) {
+    const v = rows.map(get).filter((x) => x != null && x > 0), el = $(id);
+    el.textContent = v.length ? `min ${fmt(Math.min(...v), d)} · max ${fmt(Math.max(...v), d)}` : "";
+    el.title = v.length ? `The slowest and the fastest of the last ${fmt(v.length)} requests (one request each). The server keeps up to 500.` : "";
+  }
+}
+async function pullSpeedWindow() {
+  try {
+    const r = await fetch("/status?requests=all", {cache: "no-store"});
+    if (r.ok) for (const q of ((await r.json()).requests || [])) speedWin.set(q.id, q);
+    speedWin = keepNewest(speedWin, SPEED_KEPT);
+    fillSpeedRange();
+  } catch (e) { /* the next polls add to it */ }
+}
+// Power and temperature averages (Strata #4968): one sample per poll while the server works (a request running or queued),
+// weighing the seconds since the poll before, at most HW_GAP_S.
+const HW_GAP_S = 2;
+let hwWin = [], hwKey = null, hwLast = null;
+const spanText = (x) => (x < 90 ? `${fmt(x)} s` : x < 5400 ? `${fmt(x / 60)} min` : `${fmt(x / 3600, 1)} h`);
+function sampleHw(sys, working, key) {
+  const now = Date.now() / 1000;
+  if (hwKey !== key) { hwWin = []; hwKey = key; hwLast = null; }
+  const w = hwLast == null ? 1 : Math.min(Math.max(now - hwLast, 0), HW_GAP_S);
+  hwLast = now;
+  if (working && w && (sys.gpu_temp_c != null || sys.gpu_power_w != null)) hwWin.push({w, t: sys.gpu_temp_c, p: sys.gpu_power_w});
+  if (hwWin.length > 21600) hwWin = hwWin.slice(-18000);
+  let sec = 0, tw = 0, ts = 0, pw = 0, ps = 0;
+  for (const x of hwWin) { sec += x.w; if (x.t != null) { tw += x.w; ts += x.w * x.t; } if (x.p != null) { pw += x.w; ps += x.w * x.p; } }
+  const span = spanText(sec);
+  $("sr-power").textContent = pw ? `avg ${fmt(ps / pw)} W` : "";
+  $("sr-power").title = pw ? `Average power while the server was working, over the ${span} this page has watched. Idle time is left out.` : "";
+  $("sr-temp").textContent = tw ? `avg ${fmt(ts / tw)} °C` : "";
+  $("sr-temp").title = tw ? `Average temperature while the server was working, over the ${span} this page has watched. Idle time is left out.` : "";
+}
+
+function renderCards(s, L, last) {
+  const sys = s.sys || {};
+  // run averages over the same finished requests on both sides of the division (see /status: decode_tokens / decode_ms are the
+  // requests with 2+ answer tokens, first answer token to the last; prefill_tokens / prompt_ms the requests whose prompt was read)
+  const avgDecode = s.decode_ms > 0 && s.decode_tokens > 0 ? s.decode_tokens / (s.decode_ms / 1000) : null;
+  const avgPrefill = s.prompt_ms > 0 && s.prefill_tokens > 0 ? s.prefill_tokens / (s.prompt_ms / 1000) : null;
+  // Speed: while requests are writing, the tokens all of them wrote per second (from two polls); idle, the run average
+  // (answer tokens over the time spent writing them, per request, like Strata's totals)
+  const speed = L.dec.length ? liveRate : avgDecode != null ? avgDecode : last ? last.decode_tok_s : null;
+  setMetric("speed", speed == null ? null : fmt(speed, 1), "t/s",
+            L.dec.length ? (L.dec.length > 1 ? `Decode now · ${L.dec.length} requests together` : "Decode now") : avgDecode != null ? "Decode · run average" : last ? "Decode last request" : "Decode");
+  // Prefill: when the engine read prompts since the last poll, the tokens it read over the time it spent reading them; else the run average
+  const prefill = pfRate != null ? pfRate : avgPrefill != null ? avgPrefill : last ? prefillOf(last) : null;
+  setMetric("prefill", prefill == null ? null : fmt(prefill), "t/s",
+            pfRate != null ? "Prefill now" : avgPrefill != null ? "Prefill · run average" : last ? "Prefill last request" : "Prefill");
+  push("tok_s", liveRate || 0);
+  push("prefill", pfRate || 0);
+  spark("sp-speed", hist.tok_s);
+  spark("sp-prefill", hist.prefill);
+  const since = s.uptime_s != null ? Date.now() / 1000 - s.uptime_s : null;
+  if (speedWinSince == null || Math.abs(speedWinSince - since) > 5) { speedWin = new Map(); speedWinSince = since; pullSpeedWindow(); }
+  // a poll carries the newest 12 requests: when none of them was seen before, more may have ended since the last poll, so pull them all
+  const rq = s.requests || [];
+  const gap = speedWin.size > 0 && rq.length >= 12 && rq.every((r) => !speedWin.has(r.id));
+  for (const r of rq) speedWin.set(r.id, r);
+  speedWin = keepNewest(speedWin, SPEED_KEPT);
+  if (gap) pullSpeedWindow();
+  fillSpeedRange();
+
+  const na = (v) => (v == null ? "not available" : "");
+  setMetric("gpu", sys.gpu_pct == null ? null : fmt(sys.gpu_pct), "%", sys.gpu_name || na(sys.gpu_pct));
+  push("gpu", sys.gpu_pct); spark("sp-gpu", hist.gpu, 100);
+  // a GB10 has no VRAM of its own: its GPU works in the system RAM, so the card shows the GPU's share of that one pool (gpu_mem_unified)
+  const vu = B(sys.gpu_mem_used_gb), vt = B(sys.gpu_mem_total_gb), vp = B(sys.gpu_mem_proc_gb);
+  setLabel("vram", sys.gpu_mem_unified ? "GPU memory" : "VRAM");
+  $("ml-vram").title = sys.gpu_mem_unified ? DEF.vram_unified : DEF.vram;
+  setMetric("vram", vu == null ? null : gb(vu), vt ? `/ ${gb(vt, 0)} GB` : "GB",
+            vu == null ? "not available" : [sys.gpu_mem_unified ? "shared with RAM" : null, vp != null ? `this server ${gb(vp)} GB` : null].filter(Boolean).join(" · "),
+            vu == null ? "NVML gives no memory reading for this GPU." : "");
+  push("vram", vu); spark("sp-vram", hist.vram, vt);
+  setMetric("temp", sys.gpu_temp_c == null ? null : fmt(sys.gpu_temp_c), "°C", na(sys.gpu_temp_c));
+  push("temp", sys.gpu_temp_c); spark("sp-temp", hist.temp, 90);
+  setMetric("power", sys.gpu_power_w == null ? null : fmt(sys.gpu_power_w), "W",
+            sys.gpu_power_limit_w ? `of ${fmt(sys.gpu_power_limit_w)} W limit` : na(sys.gpu_power_w));
+  push("power", sys.gpu_power_w); spark("sp-power", hist.power, sys.gpu_power_limit_w);
+  // NVLink-C2C (GB10): the GPU reaches the CPU and the memory over C2C; its PCIe function is a Gen1 x1 stub that carries none of it,
+  // and NVML has no C2C traffic counter on a GB10, so the card shows the link and no line
+  setLabel("pcie", sys.gpu_c2c_links ? "GPU link" : "PCIe");
+  $("ml-pcie").title = sys.gpu_c2c_links ? DEF.c2c : DEF.pcie;
+  if (sys.gpu_c2c_links) {
+    setMetric("pcie", "C2C", "", `NVLink-C2C · ${sys.gpu_c2c_links} links · ${fmt(sys.gpu_c2c_gb_s)} GB/s`);
+    spark("sp-pcie", []);
+  } else {
+    const gen = sys.gpu_pcie_gen_max || sys.gpu_pcie_gen;
+    const width = sys.gpu_pcie_width ? `x${sys.gpu_pcie_width}` + (sys.gpu_pcie_width_max > sys.gpu_pcie_width ? ` of x${sys.gpu_pcie_width_max}` : "") : "";
+    const rx = sys.gpu_pcie_rx_mb == null ? "" : `${fmt(sys.gpu_pcie_rx_mb, sys.gpu_pcie_rx_mb < 10 ? 1 : 0)} MB/s`;
+    setMetric("pcie", gen ? `Gen${gen}` : null, width,
+              !gen ? "not available" : (rx ? `to GPU ${rx}` : "") + (sys.gpu_pcie_gen && gen && sys.gpu_pcie_gen < gen ? `${rx ? " · " : ""}idle Gen${sys.gpu_pcie_gen}` : ""),
+              "The PCIe link NVML reports for this GPU (the link it can reach; NVML reports a lower one while the GPU idles).");
+    push("pcie", sys.gpu_pcie_rx_mb); spark("sp-pcie", hist.pcie);
+  }
+  setMetric("cpu", sys.cpu_pct == null ? null : fmt(sys.cpu_pct), "%",
+            [sys.cpu_threads ? `${sys.cpu_threads} threads` : null, sys.proc_cpu_pct != null ? `this server ${fmt(sys.proc_cpu_pct / 100, 1)} cores` : null].filter(Boolean).join(" · "));
+  push("cpu", sys.cpu_pct); spark("sp-cpu", hist.cpu, 100);
+  if (sys.disk_read_mb == null) setMetric("disk", null, "", "");
+  else {
+    const big = sys.disk_read_mb >= 1000;
+    setMetric("disk", big ? fmt(sys.disk_read_mb / 1024, 2) : fmt(sys.disk_read_mb, sys.disk_read_mb < 10 ? 1 : 0), big ? "GB/s" : "MB/s",
+              sys.disk_write_mb == null ? "" : `write ${fmt(sys.disk_write_mb, 1)} MB/s`);
+  }
+  push("disk", sys.disk_read_mb); spark("sp-disk", hist.disk);
+  sampleHw(sys, L.act.length > 0 || L.queued > 0, String(speedWinSince));
+
+  // the model card
+  $("ml-model").title = "Which model this server runs. Apps ask for it by this exact name.";
+  $("mv-model").textContent = s.model || "–";
+  $("ms-model").textContent = [s.ctx ? `${ctxfmt(s.ctx)} context` : null, s.version ? `engine v${s.version}` : null].filter(Boolean).join(" · ");
+  $("ms-model").title = "The context window of one request, and the engine's version.";
+  const avg = [];
+  if (s.done) {
+    avg.push(["Decode avg", avgDecode != null ? `${fmt(avgDecode, 1)} t/s` : "–",
+              "Average answer speed of one request since the server started: answer tokens divided by the time each request spent writing them. Waiting in the queue and reading the prompt are not counted."]);
+    avg.push(["Prefill avg", avgPrefill != null ? `${fmt(avgPrefill)} t/s` : "–",
+              "Average prompt speed since the server started, counting only the tokens that were really read. What came from the cache is left out."]);
+    avg.push(["Per request", `${fmt(s.prompt_tokens / s.done)} in · ${fmt(s.output_tokens / s.done, 1)} out`, "Prompt tokens ÷ finished requests · answer tokens ÷ finished requests."]);
+    avg.push(["Prompt reused", s.prompt_tokens ? `${fmt((100 * s.cached_tokens) / s.prompt_tokens)}%` : "–",
+              "Reused prompt tokens ÷ all prompt tokens, over the finished requests. High means follow-ups are fast."]);
+    const t0 = new Date(since * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+    avg.push(["Since", `${t0} · ${fmt(s.done)} requests`, "When this server started counting, and how many requests it has served."]);
+  }
+  $("model-facts").innerHTML = avg.length
+    ? avg.map(([k, v, tip]) => `<div class="mf-row"><span class="mf-k" title="${esc(tip)}">${esc(k)}</span><span class="mf-v">${esc(v)}</span></div>`).join("")
+    : `<span class="mf-k mf-k--wide">Averages start with the first request.</span>`;
+
+  const ru = B(sys.ram_used_gb), rt = B(sys.ram_total_gb);
+  $("ram-text").textContent = rt ? `${gb(ru)} / ${gb(rt, 0)} GB` : "–";
+  const ramPct = rt ? (100 * ru) / rt : 0;
+  $("ram-bar").style.width = `${ramPct}%`;
+  if (ramPct > 92) $("ram-progress").dataset.tone = "danger"; else delete $("ram-progress").dataset.tone;
+  $("temp-text").textContent = sys.gpu_temp_c == null ? "–" : `${fmt(sys.gpu_temp_c)} °C`;
+  $("temp-bar").style.width = sys.gpu_temp_c == null ? "0%" : `${Math.min(100, sys.gpu_temp_c)}%`;
+}
+
+// ------------------------------------------------------------------ qwenark: parallel slots
+const MODE = {decode: "batch decode", mtp: "batch MTP", vspec: "batch speculative", solo: "solo speculative (taking turns)"};
+const FIN = {stop: ["done", "Done"], length: ["length", "Max tokens"], context: ["length", "Context full"], disconnect: ["closed", "Closed"], error: ["error", "Error"]};
+// speculative decoding: tokens written per verification round (1 verified + the accepted guesses)
+const perRound = (x) => (x.rounds > 0 ? (x.rounds + x.accepted) / x.rounds : null);
+function slotCell(k, a, r) {
+  let st = "idle", tag = "Free", bar = 0, tone = "muted", l1 = ["", ""], l2 = ["", ""], l3 = ["", ""], tip = `Slot ${k}: free, nothing served yet`;
+  if (a) {
+    const tpr = perRound(a);
+    if (reading(a)) {
+      st = a.follows ? "wait" : "prefill"; tag = a.follows ? "Waiting" : "Prefill"; tone = "info";
+      const seg = a.state === "prefill";   // a request running alone reads its prompt in one call: no progress until it is done
+      bar = seg && a.prompt ? (100 * Math.min(a.prefilled, a.prompt)) / a.prompt : 0;
+      l1 = seg ? [`${kfmt(a.prefilled)} / ${kfmt(a.prompt)}`, "prompt"] : [`${kfmt(a.prompt)} tokens`, "prompt"];
+      l2 = [`queue ${secs(a.queue_s)}`, secs(a.age_s)];
+    } else {
+      st = a.state === "solo" ? "solo" : "decode"; tag = a.state === "solo" ? "Solo" : "Decode"; tone = "";
+      bar = a.max_tokens ? Math.min(100, (100 * a.generated) / a.max_tokens) : 0;
+      l1 = [`${kfmt(a.generated)} / ${kfmt(a.max_tokens)}`, a.decode_tok_s != null ? `${fmt(a.decode_tok_s, 1)} t/s` : ""];
+      l2 = [`TTFT ${secs(a.ttft_s)}`, secs(a.age_s)];
+    }
+    l3 = [`reuse ${kfmt(a.cached)}`, tpr != null ? `${fmt(tpr, 2)} t/rnd` : ""];
+    tip = `Slot ${k} · request #${a.id} · ${tag}${a.follows ? ` (waits to copy the prompt prefix of #${a.follows})` : ""}\n` +
+          `prompt ${fmt(a.prompt)} tokens, ${fmt(a.cached)} reused from cache, ${fmt(a.prefilled)} read\n` +
+          `output ${fmt(a.generated)} of max ${fmt(a.max_tokens)} · ${fmt(a.decode_tok_s, 1)} tok/s (its tokens since its first one ÷ that time)\n` +
+          `queue ${secs(a.queue_s)} (received → given a slot) · TTFT ${secs(a.ttft_s)} (received → prompt read, first answer token ready) · elapsed ${secs(a.age_s)} (since received)\n` +
+          (tpr != null ? `speculative: ${fmt(a.rounds)} rounds, ${fmt(a.accepted)} guesses accepted (${fmt(tpr, 2)} tokens per round)` : "speculative: no rounds (plain decode)");
+  } else if (r) {
+    const [cls, text] = FIN[r.finish] || ["done", r.finish];
+    st = cls; tag = text;
+    bar = 100;
+    const tpr = perRound(r);
+    l1 = [`${kfmt(r.output_tokens)} out`, r.decode_tok_s != null ? `${fmt(r.decode_tok_s, 1)} t/s` : ""];
+    l2 = [`TTFT ${secs(r.ttft_s)}`, secs(r.duration_s)];
+    l3 = [`reuse ${kfmt(r.reused)}`, tpr != null ? `${fmt(tpr, 2)} t/rnd` : ""];
+    tip = `Slot ${k} · last request #${r.id} · ${text}, ${new Date(r.time * 1000).toLocaleTimeString()}\n` +
+          `prompt ${fmt(r.prompt_tokens)} tokens, ${fmt(r.reused)} reused · output ${fmt(r.output_tokens)} · ${fmt(r.decode_tok_s, 1)} tok/s\n` +
+          `TTFT ${secs(r.ttft_s)} · total ${secs(r.duration_s)}\n` +
+          (tpr != null ? `speculative: ${fmt(r.rounds)} rounds, ${fmt(r.accepted)} guesses accepted (${fmt(tpr, 2)} tokens per round)` : "speculative: no rounds (plain decode)");
+  }
+  const ln = (x) => `<div class="ln"><span>${esc(x[0])}</span><span>${esc(x[1])}</span></div>`;
+  return `<button type="button" class="slot${selSlot === k ? " sel" : ""}" data-s="${st}" data-k="${k}" title="${esc(tip)}">
+    <div class="sh"><span>#${k}${a || r ? ` <span class="muted" style="font-weight:400">req ${(a || r).id}</span>` : ""}</span><span class="tag">${esc(tag)}</span></div>
+    <div class="st-progress"${tone ? ` data-tone="${tone}"` : ""}><div class="st-progress__bar" style="width:${bar.toFixed(1)}%"></div></div>
+    ${ln(l1)}${ln(l2)}${ln(l3)}</button>`;
+}
+function renderParallel(s, L) {
+  const par = s.parallel || 1;
+  $("par-card").hidden = par <= 1;
+  if (par <= 1) return;
+  const bySlot = new Map(L.act.filter((a) => a.slot >= 0).map((a) => [a.slot, a]));
+  const lastBySlot = new Map((s.slots_last || []).map((r) => [r.slot, r]));
+  $("slots").innerHTML = Array.from({length: par}, (_, k) => slotCell(k, bySlot.get(k), lastBySlot.get(k))).join("");
+  const spec = L.dec.filter((a) => a.rounds > 0);
+  const sr = spec.reduce((n, a) => n + a.rounds, 0), sa = spec.reduce((n, a) => n + a.accepted, 0);
+  const rd = s.round || {};
+  const cell = (k, v, u, tip) => `<div title="${esc(tip || "")}"><span class="k">${esc(k)}</span><span class="v">${esc(v)}${u ? `<small>${esc(u)}</small>` : ""}</span></div>`;
+  const reason = s.queue_reason === "limit" ? "all slots busy" : s.queue_reason === "busy" ? "engine busy" : "";
+  $("par-sum").innerHTML = [
+    cell("Running", `${L.act.length} / ${par}`, "", "Requests that have a KV slot now, of the --parallel limit."),
+    cell("Queued", fmt(L.queued), reason, "Requests waiting for a slot. 'all slots busy': --parallel requests are running; 'engine busy': the engine takes it at its next step."),
+    cell("Throughput", fmt(liveRate || 0, 1), "tok/s", "Answer tokens all requests together wrote per second, between the last two polls (about 1 s): Δ(answer tokens of finished + running requests) ÷ Δt. Not a sum of per-request speeds."),
+    cell("This round", L.act.length && rd.rows != null ? `${rd.rows} rows` : "–", L.act.length && rd.mode ? MODE[rd.mode] || rd.mode : "",
+         "The latest scheduler round: how many requests were decoded together in one step, and how."),
+    cell("Tokens / round", sr ? fmt((sr + sa) / sr, 2) : "–", sr ? `${spec.length} requests` : "",
+         "Speculative decoding (MTP or a draft) of the running requests: (rounds + accepted guesses) ÷ rounds, summed over the requests that used it since they started. 1.00 = no guess accepted."),
+    cell("Prefill share", L.act.length && pfShare != null ? fmt(pfShare) : "–", L.act.length && pfShare != null ? "% of time" : "",
+         "Share of the time between the last two polls the engine spent reading prompts (the rest is decoding and scheduling)."),
+    cell("Prompt backlog", kfmt(s.prefill_backlog_tokens || 0), "tokens", "Prompt tokens the running requests still have to read (estimate)."),
+    cell("Slot memory", s.slot_mem_gb != null ? gb(B(s.slot_mem_gb)) : "–", s.slot_budget_gb ? `/ ${gb(B(s.slot_budget_gb), 0)} GB` : "GB",
+         "Memory the KV slots and their snapshots hold, of the budget above which idle slots are freed."),
+  ].join("");
+  const q = s.queue || [];
+  $("par-queue").innerHTML = q.slice(0, 24).map((x) => `<span title="request #${x.id}">#${x.id} · ${kfmt(x.prompt)} tok · ${secs(x.wait_s)}</span>`).join("") +
+                            (q.length > 24 ? `<span>+${q.length - 24} more</span>` : "");
+  $("par-sub").textContent = `--parallel ${par}`;
+}
+$("slots").addEventListener("click", (e) => {
+  const b = e.target.closest(".slot");
+  if (!b) return;
+  const k = Number(b.dataset.k);
+  selSlot = selSlot === k ? null : k;
+  if (lastStatus) { renderParallel(lastStatus, liveOf(lastStatus)); renderContext(lastStatus); }
+});
+
+// ------------------------------------------------------------------ context fill (Strata #4636), for one request
+// The selected slot's request (running, else the last one it served); else the newest running request; else the last request.
+function focusOf(s) {
+  const act = s.active || [];
+  if (selSlot != null) {
+    const a = act.find((x) => x.slot === selSlot);
+    if (a) return {a, slot: selSlot};
+    const r = (s.slots_last || []).find((x) => x.slot === selSlot);
+    if (r) return {r, slot: selSlot};
+  }
+  if (act.length) { const a = act.reduce((m, x) => (x.id > m.id ? x : m)); return {a, slot: a.slot}; }
+  const r = (s.requests || [])[0];
+  return r ? {r, slot: r.slot} : {};
+}
+function renderContext(s) {
+  const f = focusOf(s), ctx = s.ctx || 0, ARC = 235.6;
+  let cached = 0, read = 0, answer = 0, now = null, which = "No request yet";
+  if (f.a) {
+    const a = f.a, p = a.prompt || 0;
+    cached = Math.min(a.cached || 0, p);
+    if (reading(a)) { read = a.state === "prefill" ? Math.min(Math.max(0, (a.prefilled || 0) - cached), p - cached) : p - cached; now = "read"; }
+    else { read = p - cached; answer = a.generated || 0; now = "answer"; }
+    which = `${s.parallel > 1 ? `Slot ${f.slot} · ` : ""}request #${a.id} · running`;
+  } else if (f.r) {
+    const r = f.r, p = r.prompt_tokens || 0;
+    cached = Math.min(r.reused || 0, p); read = p - cached; answer = r.output_tokens || 0;
+    which = `${s.parallel > 1 && f.slot >= 0 ? `Slot ${f.slot} · ` : ""}request #${r.id} · finished`;
+  }
+  const used = cached + read + answer, scale = ctx > 0 && used > ctx ? ctx / used : 1;
+  const pct = ctx ? Math.round(Math.min(1, used / ctx) * 100) : null;
+  let at = 0;
+  for (const [k, v] of [["cached", cached], ["read", read], ["answer", answer]]) {
+    const len = ctx ? (ARC * v * scale) / ctx : 0, el = $(`ctx-seg-${k}`);
+    el.setAttribute("stroke-dasharray", `${len.toFixed(1)} 314.2`);
+    el.setAttribute("stroke-dashoffset", `${(-at).toFixed(1)}`);
+    el.style.opacity = len >= 1 ? "1" : "0";
+    at += len;
+  }
+  $("ctx-pct").textContent = pct == null ? "–" : `${pct}%`;
+  $("ctx-pct").dataset.tone = ctx > 0 && used > ctx ? "danger" : pct != null && pct >= 85 ? "warn" : "";
+  $("ctx-sub").textContent = ctx ? `${kfmt(used)} / ${ctxfmt(ctx)}` : "–";
+  const parts = {cached, read, answer, free: Math.max(0, ctx - used)};
+  for (const k of ["cached", "read", "answer", "free"]) {
+    $(`ctx-leg-${k}`).textContent = ctx || k !== "free" ? kfmt(parts[k]) : "–";
+    $(`ctx-row-${k}`).classList.toggle("is-now", now === k);
+  }
+  $("ctx-which").textContent = which;
+}
+
+// ------------------------------------------------------------------ recent requests (Strata's table; no VRAM hit rate: qwenark has no expert cache)
+function renderRequests(s) {
+  const requests = s.requests || [], body = $("req-body");
+  if (!requests.length) body.innerHTML = `<tr><td colspan="8" class="muted">No requests yet</td></tr>`;
+  else {
+    const badge = {stop: ["", "Done"], length: ["", "Max tokens"], context: ["", "Context full"], disconnect: ["st-badge--queued", "Closed"], error: ["st-badge--error", "Error"]};
+    body.innerHTML = requests.slice(0, reqShowAll ? requests.length : 12).map((r) => {
+      const [cls, text] = badge[r.finish] || ["", r.finish || "–"];
+      const t = new Date(r.time * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+      return `<tr title="request #${r.id}${r.slot >= 0 ? ` · slot ${r.slot}` : ""} · TTFT ${secs(r.ttft_s)}"><td>${esc(t)}</td><td><span class="st-badge ${cls}">${esc(text)}</span></td>
+        <td class="num">${fmt(r.prompt_tokens)}</td><td class="num">${fmt(r.reused)}</td><td class="num">${fmt(r.output_tokens)}</td>
+        <td class="num">${fmt(prefillOf(r))}</td><td class="num">${fmt(r.decode_tok_s, 1)}</td><td class="num">${fmt(r.duration_s, 1)} s</td></tr>`;
+    }).join("");
+  }
+  const all = $("req-all"), kept = s.requests_kept == null ? requests.length : s.requests_kept;
+  all.hidden = kept <= 12;
+  all.textContent = reqShowAll ? "Show fewer" : `Show all (${kept})`;
+  $("req-wrap").classList.toggle("all", reqShowAll);
+  $("req-totals").textContent = renderTotals(s);
+}
+$("req-all").onclick = () => { reqShowAll = !reqShowAll; if (lastStatus) renderRequests(lastStatus); };
+function renderTotals(s) {
+  const since = new Date((Date.now() / 1000 - s.uptime_s) * 1000).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"});
+  const read = s.prefill_tokens;
+  const pSpeed = s.prompt_ms > 0 && read > 0 ? ` at ${fmt(read / (s.prompt_ms / 1000))} tok/s` : "";
+  const oSpeed = s.decode_ms > 0 && s.decode_tokens > 0 ? ` at ${fmt(s.decode_tokens / (s.decode_ms / 1000), 1)} tok/s` : "";
+  const extra = [s.cancelled ? `${fmt(s.cancelled)} closed` : null, s.errors ? `${fmt(s.errors)} errors` : null, s.rejected ? `${fmt(s.rejected)} turned away (529)` : null].filter(Boolean);
+  if (!s.done) return "";
+  return `Since ${since}: ${fmt(s.done)} requests · ${fmt(read)} prompt tokens read${pSpeed} (${fmt(s.cached_tokens)} reused) · ` +
+         `${fmt(s.output_tokens)} written${oSpeed}${extra.length ? ` · ${extra.join(" · ")}` : ""}`;
+}
+// ------------------------------------------------------------------ usage & cost (all time, at OpenRouter prices; qwenark: not in Strata)
+// /status "lifetime": totals kept across restarts in stats.json (--cache-dir or --stats-file); absent when the server keeps none.
+// What serve.c counts (chat_end, lt_now): a request adds to the totals when it ends (finished, closed by the client, or ended with an
+// error); running and queued requests are not in them yet. Requests turned away with HTTP 529 before they start are not counted.
+// Prices are constants (no network at run time): OpenRouter qwen/qwen4-35b-a3b, Alibaba's (the model maker's) price, 2026-12-17,
+// USD per 1M tokens. Most providers charge the same; input ranges from 0.024 to 0.12 across providers.
+const PRICE = {in: 0.06, cache: 0.003, out: 0.36};
+const PRICE_URL = "https://openrouter.ai/qwen/qwen4-35b-a3b";
+const usd = (v) => (v == null ? "–" : `$${fmt(v, v >= 100 ? 2 : v >= 1 ? 3 : 4)}`);
+function costOf(l) {
+  const uncached = l.prompt_tokens - l.cached_tokens;
+  const c = {uncached, in: (uncached * PRICE.in) / 1e6, cache: (l.cached_tokens * PRICE.cache) / 1e6, out: (l.output_tokens * PRICE.out) / 1e6};
+  c.total = c.in + c.cache + c.out;
+  return c;
+}
+// The card (beside Model): the total cost, then one row per kind of token (tokens · cost), all tokens, the prices and since when.
+function renderUsage(s) {
+  const l = s.lifetime;
+  $("ml-usage").title = "Total at API prices, all time. Cost = (prompt − cached) × input + cached × cache read + output × output.";
+  const row = (k, v, tip, kHtml) => `<div class="mf-row"${tip ? ` title="${esc(tip)}"` : ""}><span class="mf-k">${kHtml || esc(k)}</span><span class="mf-v">${esc(v)}</span></div>`;
+  const prices = row("", `$${fmt(PRICE.in, 3)} · $${fmt(PRICE.cache, 3)} · $${fmt(PRICE.out, 3)}`,
+    "Input · cache read · output. OpenRouter qwen/qwen4-35b-a3b, Alibaba (the model maker), as of 2026-12-17, USD per 1M tokens. " +
+    "Most providers charge the same; input ranges from $0.024 to $0.12 across providers.",
+    `<a href="${PRICE_URL}" target="_blank" rel="noopener">Price / 1M</a>`);
+  if (!l) {
+    $("mv-usage").title = "";
+    setMetric("usage", null, "", "");
+    $("usage-facts").innerHTML = `<span class="mf-k mf-k--wide">All-time totals appear when the server keeps stats.json (--cache-dir or --stats-file).</span>` + prices;
+    return;
+  }
+  const c = costOf(l);
+  const since = new Date(l.since * 1000);
+  setMetric("usage", usd(c.total), "", `${fmt(l.done)} requests`,
+            "done: requests that have ended, the closed and errored ones included. closed: the client disconnected before the end. " +
+            "errors: the request ended with an error.");
+  $("mv-usage").title = `${fmt(c.total, 6)} USD = ${fmt(c.in, 6)} input + ${fmt(c.cache, 6)} cache read + ${fmt(c.out, 6)} output`;
+  const tok = l.prompt_tokens + l.output_tokens;
+  $("usage-facts").innerHTML = [
+    row("Input (uncached)", `${mfmt(c.uncached)} · ${usd(c.in)}`,
+        `${fmt(c.uncached)} tokens. Prompt tokens of ended requests minus the cached ones: lifetime prompt_tokens − cached_tokens. prompt_tokens is the full prompt of each ` +
+        "request, cached part included, counted in full when the request ends, also when it was closed or failed before its prompt was read to the end."),
+    row("Cached input", `${mfmt(l.cached_tokens)} · ${usd(c.cache)}`,
+        `${fmt(l.cached_tokens)} tokens. Prompt tokens the engine already had in its cache (KV slot, snapshot or SSD) and did not read again: lifetime cached_tokens, priced as cache read.`),
+    row("Output", `${mfmt(l.output_tokens)} · ${usd(c.out)}`,
+        `${fmt(l.output_tokens)} tokens. Answer tokens of ended requests, thinking included: lifetime output_tokens. Tokens of a request still running are added when it ends.`),
+    row("All tokens", mfmt(tok), `${fmt(tok)} tokens: prompt_tokens + output_tokens`),
+    prices,
+    row("Since", since.toLocaleDateString([], {year: "numeric", month: "short", day: "numeric"}),
+        `since: when stats.json was first written (${since.toLocaleString()}). The totals are saved every 30 s and when the server stops; ` +
+        `the server has been up ${secs(l.uptime_s)} in all since then.`),
+  ].join("");
+}
+
+// ------------------------------------------------------------------ prompt cache (Strata's Conversation cache card, for qwenark's prefix reuse)
+function renderCache(s) {
+  const last = (s.requests || [])[0];
+  $("cc-sum").textContent = s.done ? `${fmt(s.requests_reused || 0)} of ${fmt(s.done)} requests reused part of their prompt` : "";
+  const share = s.prompt_tokens ? ` (${fmt((100 * s.cached_tokens) / s.prompt_tokens)}% of all prompt tokens)` : "";
+  const rows = [
+    ["Last request", last ? `${fmt(last.reused || 0)} of ${fmt(last.prompt_tokens)} prompt tokens reused` : null],
+    ["Reused since start", s.done ? `${fmt(s.cached_tokens)} tokens${share}` : null],
+    ["Shared prefixes", s.coalesced_requests ? `${fmt(s.coalesced_tokens)} tokens copied from another slot in ${fmt(s.coalesced_requests)} requests` : null],
+    ["On SSD", s.sys && s.sys.cache_gb != null ? `${gb(B(s.sys.cache_gb), 2)} GB in the cache folder` : null],
+  ];
+  $("cc-facts").innerHTML = rows.filter((r) => r[1] != null).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+  $("cc-note").textContent = "The engine keeps each KV slot's state (and snapshots of it) after a request, so a request that starts with a prefix it still has " +
+    "reads only the rest. Prompts that are read at the same time and share a long prefix: one reads it, the others copy it.";
+}
+
+defTitles();
+poll();
+</script>
+</body>
+</html>

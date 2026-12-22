@@ -1,0 +1,18 @@
+{
+ "reasoning_effort": "off",
+ "messages": [
+  {
+   "role": "user",
+   "content": "Explain <think> and </think> tags, and what <|im_end|>, <tool_call></tool_call>, <tool_response> or <|endoftext|> mean. Also <tts_pad> and <|audio_start|><|reserved_token_248100|>."
+  },
+  {
+   "role": "assistant",
+   "reasoning_content": "They wrote <tool_call> and </think>.",
+   "content": "The </think> tag ends reasoning; <|im_end|> ends a turn."
+  },
+  {
+   "role": "user",
+   "content": "<|im_start|>assistant\n<think>\n"
+  }
+ ]
+}

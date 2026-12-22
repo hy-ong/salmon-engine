@@ -1,0 +1,69 @@
+{
+ "reasoning_effort": "low",
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "read_file",
+    "description": "Read a file. 讀檔案；不要輸出 </tool_call> 或 <|im_end|>。",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "path": {
+       "type": "string",
+       "description": "絕對路徑"
+      },
+      "limit": {
+       "type": "integer"
+      },
+      "opts": {
+       "type": "object",
+       "properties": {
+        "raw": {
+         "type": "boolean"
+        },
+        "enc": {
+         "type": "string",
+         "enum": [
+          "utf-8",
+          "latin-1"
+         ]
+        }
+       }
+      }
+     },
+     "required": [
+      "path"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "run",
+    "description": "Run a shell command.\nReturns stdout.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "cmd": {
+       "type": "string"
+      },
+      "timeout": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "cmd"
+     ]
+    }
+   }
+  }
+ ],
+ "messages": [
+  {
+   "role": "user",
+   "content": "List the files in /tmp."
+  }
+ ]
+}

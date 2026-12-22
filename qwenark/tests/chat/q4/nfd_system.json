@@ -1,0 +1,46 @@
+{
+ "reasoning_effort": "xhigh",
+ "messages": [
+  {
+   "role": "system",
+   "content": "  You are helpful.  "
+  },
+  {
+   "role": "developer",
+   "content": "Answer in Tiếng Việt."
+  },
+  {
+   "role": "user",
+   "content": "Café résumé, Åsa, 한국어, がぎぐ vs Café résumé, Åsa, 한국어, がぎぐ Å 豈"
+  },
+  {
+   "role": "assistant",
+   "content": "OK"
+  },
+  {
+   "role": "system",
+   "content": "Mid-conversation note."
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "Hello "
+    },
+    {
+     "type": "text",
+     "text": "world"
+    },
+    {
+     "type": "text",
+     "text": "\n\n"
+    },
+    {
+     "type": "text",
+     "text": "  spaced  "
+    }
+   ]
+  }
+ ]
+}

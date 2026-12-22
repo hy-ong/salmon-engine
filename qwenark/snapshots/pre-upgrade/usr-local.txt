@@ -1,0 +1,12 @@
+bin
+cuda
+cuda-13
+cuda-13.0
+etc
+games
+include
+lib
+man
+sbin
+share
+src

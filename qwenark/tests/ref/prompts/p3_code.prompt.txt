@@ -1,0 +1,7 @@
+<|im_start|>user
+Write a Python function `fib(n)` that returns the n-th Fibonacci number iteratively.<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+

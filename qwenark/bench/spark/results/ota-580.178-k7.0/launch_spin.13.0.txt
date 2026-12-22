@@ -1,0 +1,6 @@
+RESULT	launch	sched=spin	empty_launch_sync_rt_us	4.81024	4.73021	4.95619	us	20
+RESULT	launch	sched=spin	small48x256_launch_sync_rt_us	5.08019	5.01008	5.10246	us	20
+RESULT	launch	sched=spin	idle_stream_sync_us	0.128414	0.12803	0.132062	us	20
+RESULT	launch	sched=spin	event_record_sync_idle_us	0.202668	0.202142	0.205564	us	20
+RESULT	launch	sched=spin	kernel_event_sync_rt_us	4.81013	4.72525	4.82829	us	20
+RESULT	launch	sched=spin	kernel_event_query_poll_rt_us	4.80929	4.74144	4.81635	us	20

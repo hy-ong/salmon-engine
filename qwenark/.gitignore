@@ -1,0 +1,14 @@
+bench/spark/build/
+*.o
+*.log
+bench/spark/results/**/*.err
+io/
+build/
+models/
+results/
+cache/
+*.qwc
+.cache/
+__pycache__/
+.venv/
+refs/

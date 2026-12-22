@@ -1,0 +1,6 @@
+RESULT	launch	sched=block	empty_launch_sync_rt_us	10.0157	9.7108	15.7616	us	20
+RESULT	launch	sched=block	small48x256_launch_sync_rt_us	10.1152	9.76501	26.4194	us	20
+RESULT	launch	sched=block	idle_stream_sync_us	0.127887	0.127646	0.13232	us	20
+RESULT	launch	sched=block	event_record_sync_idle_us	0.202078	0.201854	0.206078	us	20
+RESULT	launch	sched=block	kernel_event_sync_rt_us	4.78583	4.72334	4.80238	us	20
+RESULT	launch	sched=block	kernel_event_query_poll_rt_us	4.79156	4.67038	4.79716	us	20

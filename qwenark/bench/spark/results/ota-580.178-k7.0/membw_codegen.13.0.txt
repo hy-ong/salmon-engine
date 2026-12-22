@@ -1,0 +1,45 @@
+RESULT	membw	kind=device size=8MiB width=4B	read_GBps	5509.08	5388.76	5553.3	GB/s	7
+RESULT	membw	kind=device size=8MiB width=8B	read_GBps	6671.52	5805.27	6830.42	GB/s	7
+RESULT	membw	kind=device size=8MiB width=16B	read_GBps	9155.37	8742.12	9580.14	GB/s	7
+RESULT	membw	kind=device size=8MiB width=32B	read_GBps	2328.75	2110.71	2475.7	GB/s	7
+RESULT	membw	kind=device size=1GiB width=4B	read_GBps	255.199	253.343	255.694	GB/s	7
+RESULT	membw	kind=device size=1GiB width=8B	read_GBps	262.513	257.528	262.652	GB/s	7
+RESULT	membw	kind=device size=1GiB width=16B	read_GBps	261.183	257.305	262.093	GB/s	7
+RESULT	membw	kind=device size=1GiB width=32B	read_GBps	261.345	259.625	261.835	GB/s	7
+RESULT	membw	kind=device size=1GiB blocks_per_sm=1	read_GBps	262.953	262.745	263.214	GB/s	7
+RESULT	membw	kind=device size=1GiB blocks_per_sm=2	read_GBps	263.558	263.108	263.786	GB/s	7
+RESULT	membw	kind=device size=1GiB blocks_per_sm=3	read_GBps	261.934	252.746	262.795	GB/s	7
+RESULT	membw	kind=device size=1GiB blocks_per_sm=4	read_GBps	262.283	261.585	262.378	GB/s	7
+RESULT	membw	kind=device size=1GiB blocks_per_sm=6	read_GBps	261.675	259.667	262.7	GB/s	7
+RESULT	membw	kind=device size=1GiB blocks_per_sm=8	read_GBps	261.683	260.13	262.368	GB/s	7
+RESULT	membw	kind=device size=1GiB blocks_per_sm=16	read_GBps	259.972	259.139	260.79	GB/s	7
+RESULT	membw	kind=device size=1GiB blocks_per_sm=64	read_GBps	262.901	260.688	263.639	GB/s	7
+RESULT	onchip	smem int4 reads	smem_GBps	15484	15457	15503.3	GB/s	7
+RESULT	onchip	L1 ldg int4 16KiB/block	l1_GBps	15208.4	15205.7	15342.5	GB/s	7
+RESULT	membw_pass	kind=device size=256KiB pool=512MiB	eff_read_GBps	61.0367	58.0637	63.9995	GB/s	7
+RESULT	membw_pass	kind=device size=256KiB pool=512MiB	us_per_launch	4.29486	4.09603	4.51477	us	7
+RESULT	membw_pass	kind=device size=1MiB pool=512MiB	eff_read_GBps	154.849	132.622	158.978	GB/s	7
+RESULT	membw_pass	kind=device size=1MiB pool=512MiB	us_per_launch	6.77163	6.59575	7.9065	us	7
+RESULT	membw_pass	kind=device size=4MiB pool=512MiB	eff_read_GBps	209.582	191.363	221.073	GB/s	7
+RESULT	membw_pass	kind=device size=4MiB pool=512MiB	us_per_launch	20.0127	18.9725	21.918	us	7
+RESULT	membw_pass	kind=device size=16MiB pool=512MiB	eff_read_GBps	255.768	252.031	256.061	GB/s	7
+RESULT	membw_pass	kind=device size=16MiB pool=512MiB	us_per_launch	65.5955	65.5205	66.568	us	7
+RESULT	membw_pass	kind=device size=64MiB pool=512MiB	eff_read_GBps	263.734	256.22	263.82	GB/s	7
+RESULT	membw_pass	kind=device size=64MiB pool=512MiB	us_per_launch	254.457	254.373	261.918	us	7
+RESULT	membw_pass	kind=hostreg size=256KiB pool=512MiB	eff_read_GBps	63.9113	63.553	63.9817	GB/s	7
+RESULT	membw_pass	kind=hostreg size=256KiB pool=512MiB	us_per_launch	4.10169	4.09717	4.12481	us	7
+RESULT	membw_pass	kind=hostreg size=1MiB pool=512MiB	eff_read_GBps	112.199	102.312	112.494	GB/s	7
+RESULT	membw_pass	kind=hostreg size=1MiB pool=512MiB	us_per_launch	9.34569	9.32119	10.2488	us	7
+RESULT	membw_pass	kind=hostreg size=4MiB pool=512MiB	eff_read_GBps	148.39	147.619	149.321	GB/s	7
+RESULT	membw_pass	kind=hostreg size=4MiB pool=512MiB	us_per_launch	28.2655	28.0892	28.413	us	7
+RESULT	membw_pass	kind=hostreg size=16MiB pool=512MiB	eff_read_GBps	161.012	149.102	161.486	GB/s	7
+RESULT	membw_pass	kind=hostreg size=16MiB pool=512MiB	us_per_launch	104.199	103.893	112.522	us	7
+RESULT	membw_pass	kind=hostreg size=64MiB pool=512MiB	eff_read_GBps	163.96	163.744	164.039	GB/s	7
+RESULT	membw_pass	kind=hostreg size=64MiB pool=512MiB	us_per_launch	409.299	409.102	409.84	us	7
+RESULT	gather	chunk=512B pool=8GiB	read_GBps	251.173	250.775	251.6	GB/s	7
+RESULT	gather	chunk=2KiB pool=8GiB	read_GBps	255.116	254.273	256.383	GB/s	7
+RESULT	gather	chunk=8KiB pool=8GiB	read_GBps	256.593	256.149	257.303	GB/s	7
+RESULT	gather	chunk=32KiB pool=8GiB	read_GBps	257.582	257.319	257.901	GB/s	7
+RESULT	gather	chunk=128KiB pool=8GiB	read_GBps	258.049	257.756	258.268	GB/s	7
+RESULT	gather	chunk=512KiB pool=8GiB	read_GBps	258.266	251.81	258.411	GB/s	7
+RESULT	gather	chunk=1152KiB pool=8GiB	read_GBps	257.197	230.873	258.02	GB/s	7

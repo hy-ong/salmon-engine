@@ -1,0 +1,6 @@
+NFD Latin: café, naïve, Åsa, résumé, Tiếng Việt, Ελληνικά άέή
+NFD Hangul: 한국어 텍스트입니다
+Singletons: Å (Angstrom sign), Ω (Ohm sign), 豈更 (CJK compatibility), ̀́
+Non-canonical mark order: ậ vs ậ, q̣̇
+NFC mixed: café vs café, 가 vs 가
+Japanese NFD: がぎぐげご パピプペポ

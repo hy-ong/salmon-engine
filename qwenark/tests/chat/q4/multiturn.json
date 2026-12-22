@@ -1,0 +1,26 @@
+{
+ "reasoning_effort": "xhigh",
+ "messages": [
+  {
+   "role": "user",
+   "content": "What is 2+2?"
+  },
+  {
+   "role": "assistant",
+   "reasoning_content": "  Simple arithmetic.\n",
+   "content": "\n The answer is 4. \n"
+  },
+  {
+   "role": "user",
+   "content": "And 3*3?"
+  },
+  {
+   "role": "assistant",
+   "content": "9"
+  },
+  {
+   "role": "user",
+   "content": "繁體中文：謝謝！ 😀 Ok."
+  }
+ ]
+}

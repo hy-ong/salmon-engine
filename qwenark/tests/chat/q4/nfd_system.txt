@@ -1,0 +1,18 @@
+<|im_start|>system
+Reasoning effort is set to xhigh.<|im_end|>
+<|im_start|>system
+  You are helpful.  <|im_end|>
+<|im_start|>system
+Answer in Tiếng Việt.<|im_end|>
+<|im_start|>user
+Café résumé, Åsa, 한국어, がぎぐ vs Café résumé, Åsa, 한국어, がぎぐ Å 豈<|im_end|>
+<|im_start|>assistant
+<think></think>OK<|im_end|>
+<|im_start|>system
+Mid-conversation note.<|im_end|>
+<|im_start|>user
+Hello world
+
+  spaced  <|im_end|>
+<|im_start|>assistant
+<think>

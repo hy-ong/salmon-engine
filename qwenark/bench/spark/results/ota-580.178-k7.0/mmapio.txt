@@ -1,0 +1,13 @@
+RESULT	mmapio	file=16GiB cold mmap touch-1B/page 1thr	GBps	1.27893	1.10759	1.30137	GB/s	3
+RESULT	mmapio	file=16GiB cold mmap touch-1B/page 8thr	GBps	2.30433	2.29419	2.39505	GB/s	3
+RESULT	mmapio	file=16GiB cold mmap MADV_SEQUENTIAL full-read 1thr	GBps	1.28621	0.959825	1.29023	GB/s	3
+RESULT	mmapio	file=16GiB cold mmap MADV_WILLNEED+touch 8thr	GBps	2.29823	2.25724	2.5984	GB/s	3
+RESULT	mmapio	file=16GiB cold MAP_POPULATE	GBps	1.29514	1.29335	1.29796	GB/s	3
+RESULT	mmapio	file=16GiB cold pread 8MiB 1thr	GBps	1.17383	1.15697	1.1884	GB/s	3
+RESULT	mmapio	file=16GiB cold pread 8MiB 8thr	GBps	2.5321	2.48214	2.74868	GB/s	3
+RESULT	mmapio	file=16GiB O_DIRECT pread 8MiB 4thr	GBps	12.7234	12.6194	13.1681	GB/s	3
+RESULT	mmapio	file=16GiB O_DIRECT pread 8MiB 8thr	GBps	10.4994	10.4497	10.5011	GB/s	3
+RESULT	mmapio	file=16GiB cold mmap GPU-first read 1GiB	GBps	0.417584	0.324621	0.420072	GB/s	3
+RESULT	mmapio	file=16GiB warm mmap full-read 1thr	GBps	28.2032	27.9974	28.3871	GB/s	3
+RESULT	mmapio	file=16GiB warm mmap full-read 8thr	GBps	93.3379	78.0446	94.8194	GB/s	3
+RESULT	mmapio	file=16GiB warm mmap GPU read (ATS, unregistered)	GBps	165.344	163.903	166.375	GB/s	5

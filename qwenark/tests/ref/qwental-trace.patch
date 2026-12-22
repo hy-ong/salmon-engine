@@ -1,0 +1,306 @@
+diff --git a/Makefile b/Makefile
+index 1ad6efa..7a0de31 100644
+--- a/Makefile
++++ b/Makefile
+@@ -113,3 +113,7 @@ $(BUILD)/dqcpu: tools/dqcpu.c src/ggml_dq.c src/ggml_dq.h | $(BUILD)
+ 
+ $(BUILD)/qmm_i8: bench/qmm_i8.c $(BUILD)/gpu_metal.o kernels/qmm_i8.metal src/gpu.h | $(BUILD)
+ 	$(CC) $(CFLAGS) bench/qmm_i8.c $(BUILD)/gpu_metal.o -o $@ $(LDLIBS)
++
++# refdump（qwenark 參考資料，暫存 patch；不在上游）
++$(BUILD)/refdump: tools/refdump.c src/chat.c src/chat.h $(ENGINE_DEP) $(BUILD)/gpu_metal.o | $(BUILD)
++	$(CC) $(CFLAGS) tools/refdump.c src/chat.c $(ENGINE_SRC) $(BUILD)/gpu_metal.o -o $@ $(LDLIBS)
+diff --git a/kernels/engine.metal b/kernels/engine.metal
+index 027a9c2..f91b0ea 100644
+--- a/kernels/engine.metal
++++ b/kernels/engine.metal
+@@ -410,6 +410,12 @@ kernel void k_copyf(device const float *x [[buffer(0)]], device float *y [[buffe
+     if (i < n) y[i] = x[i];
+ }
+ 
++// refdump（qwenark 參考資料）：逐位元複製 uint（不經過浮點，避免 fast-math 動到 denormal / NaN）
++kernel void k_copyu(device const uint *x [[buffer(0)]], device uint *y [[buffer(1)]], constant uint &n [[buffer(2)]],
++                    uint i [[thread_position_in_grid]]) {
++    if (i < n) y[i] = x[i];
++}
++
+ // ---------------------------------------------------------------- 合併版 hyper-connection
+ 
+ // （可選的）殘差更新 + 分流 RMSNorm：若 apply，先 h[s,i] += out[i]·inj[s]，再正規化
+diff --git a/src/engine.c b/src/engine.c
+index 3a75965..7ce301f 100644
+--- a/src/engine.c
++++ b/src/engine.c
+@@ -120,6 +120,8 @@ struct qw_engine {
+     qw_buf *fbuf; // 每個分片一個（mmap 直接包成 buffer）
+     qw_buf trace;   // 除錯（QW_TRACE）：每個 token、每層兩個點（attention / DeltaNet 之後、MoE 之後）的 h 與該部分輸出
+     int trace_tok;  // decode 時寫到第幾個 token 的位置
++    qw_buf refx;    // refdump（QW_TRACE 時）：每步的 router logits / 選擇、PLE 前後、最後的 h 與 x（版面見 engine.h 的 QW_REF_*）
++    qw_kernel *k_copyu;
+     int nfiles;
+     st_file *ngram; // ngram_table.bin（safetensors 格式）
+     int max_ctx, pos;
+@@ -1175,7 +1177,7 @@ qw_engine *qw_engine_open(const char *dir, int max_ctx, char *err, size_t errlen
+         return NULL;
+ #define K_(f) if (!(e->f = need(e, #f, err, errlen))) return NULL;
+     K_(k_embed) K_(k_hcnorm) K_(k_silu_div) K_(k_hcmix) K_(k_inject) K_(k_resid) K_(k_conv4) K_(k_gdn_qk) K_(k_normgate)
+-    K_(k_ple_gate) K_(k_ple_conv) K_(k_hcnorm_f) K_(k_h2f) K_(k_copyf)
++    K_(k_ple_gate) K_(k_ple_conv) K_(k_hcnorm_f) K_(k_h2f) K_(k_copyf) K_(k_copyu)
+     K_(k_hc_in) K_(k_mixup) K_(k_gdn_in) K_(moe_gateup_f) K_(k_embed_g) K_(k_ngram) K_(k_argmax1) K_(k_argmax2)
+     K_(k_nfscan) K_(k_poke) K_(k_norm1) K_(k_mtp_combine)
+     K_(moe_router) K_(moe_select) K_(moe_gateup) K_(gdn_step)
+@@ -2342,6 +2344,16 @@ static void trace_copy(qw_engine *e, qw_batch *b, const qw_buf *h, size_t hoff,
+     d1(b, n, 256);
+ }
+ static bool trace_on(void) { static int v = -1; if (v < 0) v = getenv("QW_TRACE") ? 1 : 0; return v; }
++// refdump：src 的 nw 個 32-bit 字（從位元組 soff 起）原樣抄到 refx 的第 dw 個字
++static void ref_copy(qw_engine *e, qw_batch *b, const qw_buf *src, size_t soff, size_t dw, uint32_t nw) {
++    if (!e->refx.ptr && !alloc(e, &e->refx, (size_t)QW_REF_WORDS * 4)) return;
++    qw_batch_kernel(b, e->k_copyu);
++    qw_batch_buf(b, 0, src, soff);
++    qw_batch_buf(b, 1, &e->refx, dw * 4);
++    qw_batch_bytes(b, 2, &nw, 4);
++    d1(b, nw, 256);
++}
++const void *qw_engine_ref_buf(qw_engine *e) { return e->refx.ptr; }
+ 
+ static void encode_step(qw_engine *e, qw_batch *b, bool argmax_out, bool dump) {
+     uint32_t p = (uint32_t)e->pos + 2;
+@@ -2363,7 +2375,9 @@ static void encode_step(qw_engine *e, qw_batch *b, bool argmax_out, bool dump) {
+             if (e->pending) { resid(e, b); e->pending = false; } // PLE 要讀更新後的 h
+             ng_gather(e, &L->ple, e->pos + 2, 1);
+             e->ng_base = 0;
++            if (trace_on()) ref_copy(e, b, &e->h, 0, QW_REF_PLE_PRE, HCD);
+             ple(e, b, &L->ple);
++            if (trace_on()) { ref_copy(e, b, &e->h, 0, QW_REF_PLE_POST, HCD); ref_copy(e, b, &e->gated, 0, QW_REF_PLE_GATED, HCD); }
+         }
+         if (!skip("hyper")) hyper_in(e, b, &L->attn_hc);
+         if (L->full_attn) { if (!skip("attn")) attention(e, b, &L->att, ai); ai++; }
+@@ -2374,6 +2388,10 @@ static void encode_step(qw_engine *e, qw_batch *b, bool argmax_out, bool dump) {
+         if (!skip("moe")) moe(e, b, &L->moe);
+         e->pending = true;
+         if (trace_on()) trace_copy(e, b, &e->h, 0, &e->out, 0, e->trace_tok, l, 1);
++        if (trace_on()) {
++            ref_copy(e, b, &e->rlog, 0, QW_REF_RLOG + (size_t)l * QW_REF_RLOG_N, QW_REF_RLOG_N);
++            ref_copy(e, b, L->moe.giq && !gg_old() ? &e->ggsel : &e->msel, 0, QW_REF_SEL + (size_t)l * QW_REF_SEL_N, L->moe.giq && !gg_old() ? QW_REF_SEL_N : 16);
++        }
+         if (dump) {
+             resid(e, b);
+             e->pending = false;
+@@ -2385,8 +2403,10 @@ static void encode_step(qw_engine *e, qw_batch *b, bool argmax_out, bool dump) {
+             d1(b, n, 256);
+         }
+     }
++    if (trace_on()) ref_copy(e, b, &e->h, 0, QW_REF_H_PREMIX, HCD);
+     if (!skip("hyper")) hyper_in(e, b, &e->m->mixer);
+     e->pending = false;
++    if (trace_on()) { ref_copy(e, b, &e->h, 0, QW_REF_H_FINAL, HCD); ref_copy(e, b, &e->x, 0, QW_REF_X, D / 2); }
+     if (!skip("lm")) { qmv(e, b, &e->m->lm_head, &e->x, 0, &e->logits, true); nf_scan(e, b, &e->logits, 1, NF_LG); }
+     if (argmax_out) {
+         uint32_t n = QW_VOCAB, m = (QW_VOCAB + 1023) / 1024, q = p + 1;
+diff --git a/src/engine.h b/src/engine.h
+index 16fa622..6ad95ca 100644
+--- a/src/engine.h
++++ b/src/engine.h
+@@ -73,6 +73,21 @@ int qw_engine_df_test(qw_engine *e, const float *feats, const int32_t *toks, int
+ // 除錯（QW_TRACE）：驗證與 decode 逐層比對
+ const void *qw_engine_trace_vb(qw_engine *e, const int32_t *toks, int k);
+ const void *qw_engine_trace_buf(qw_engine *e, int tok);
++// refdump（QW_TRACE 時，單 token decode 每步覆寫）：32-bit 字的位移
++enum {
++    QW_REF_RLOG_N = 513,                                   // 每層 router logits：512 個 expert + 1 個 shared gate logit（f32）
++    QW_REF_SEL_N = 332,                                    // 每層 gg_sel 的前 1328 位元組（kernels/moe_gg.metal）
++    QW_REF_RLOG = 0,                                       // [48][513] f32
++    QW_REF_SEL = QW_REF_RLOG + 48 * QW_REF_RLOG_N,         // [48][332] u32
++    QW_REF_PLE_PRE = QW_REF_SEL + 48 * QW_REF_SEL_N,       // [4·2560] f32：PLE 層（第 2 層）之前的 h
++    QW_REF_PLE_POST = QW_REF_PLE_PRE + 10240,              // [4·2560] f32：PLE 之後的 h
++    QW_REF_PLE_GATED = QW_REF_PLE_POST + 10240,            // [4·2560] f32：PLE 的 gated
++    QW_REF_H_PREMIX = QW_REF_PLE_GATED + 10240,            // [4·2560] f32：最後 mixer hyper_in 之前的 h
++    QW_REF_H_FINAL = QW_REF_H_PREMIX + 10240,              // [4·2560] f32：mixer hyper_in 之後的 h（套上最後一層 MoE 的殘差）
++    QW_REF_X = QW_REF_H_FINAL + 10240,                     // [2560] f16（1280 字）：lm_head 的輸入
++    QW_REF_WORDS = QW_REF_X + 1280,
++};
++const void *qw_engine_ref_buf(qw_engine *e);
+ 
+ // ---- 並發（--parallel N）：每個對話一個 slot（QW_SLOTS ≥ 並發數）。GGUF 與單獨跑逐位元相同；MLX 只在 QW_EXACT_SPEC 時相同（否則捨入略有不同）
+ int qw_engine_par_slots(qw_engine *e);
+diff --git a/tools/refdump.c b/tools/refdump.c
+new file mode 100644
+index 0000000..6b87c94
+--- /dev/null
++++ b/tools/refdump.c
+@@ -0,0 +1,174 @@
++// refdump：qwenark M1 的參考資料（golden data）。不在 qwental 上游，只在 build/refdump-src 的暫存 patch 裡。
++//
++//   refdump tok <gguf 目錄> <request.json> <前綴>
++//       Anthropic Messages 形式的 request body → chat_render（同 qwental-serve）→ token id。
++//       寫 <前綴>.ids（逗號分隔）與 <前綴>.prompt.txt（拿掉特殊 token 標記的 prompt 文字）。不用 GPU。
++//   refdump run <ids 檔> <生成數量> <輸出目錄>
++//       greedy 生成。預設 prompt 逐 token 走 qw_engine_step（單 token decode 路徑，沒有 prefill）；
++//       REF_PF=1：prompt 一次 qw_engine_prefill，之後逐 token qw_engine_step。
++//       寫 gen.ids、logits.bin（[生成數量][248320] f32：第 k 個是選第 k 個生成 token 用的 logits）。
++//       REF_ALL_LOGITS=1（只有逐 token 模式）：prompt_logits.bin（[n][248320]，第 i 個 = 餵完第 i 個 prompt token 的 logits）。
++//       REF_TRACE_POS=p,p,…（要同時設 QW_TRACE=1）：在這些絕對位置（prompt 是 0..n−1，生成的第 j 個 token 餵進去是 n+j）
++//       寫 pos<p>.trace.bin（engine 的 QW_TRACE 紀錄）、pos<p>.ref.bin（refdump 的額外紀錄）；
++//       REF_DUMP=1：每步都開 qw_engine_step 的 dump_layers，選定的位置另寫 pos<p>.layers.bin（[48][4·2560] f32）。
++//       REF_PF_DUMP=p,p,…（REF_PF=1 時）：prefill 的逐層殘差流 dump，寫 pfpos<p>.layers.bin。
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "chat.h"
++#include "engine.h"
++#include "json.h"
++#include "tok.h"
++
++enum { V = 248320, TR_REC = 10240 * 4 + 2560 * 2 };
++
++static char *slurp(const char *p, size_t *len) {
++    FILE *f = fopen(p, "rb");
++    if (!f) { fprintf(stderr, "開不了 %s\n", p); exit(1); }
++    fseek(f, 0, SEEK_END);
++    long n = ftell(f);
++    fseek(f, 0, SEEK_SET);
++    char *s = malloc((size_t)n + 1);
++    s[fread(s, 1, (size_t)n, f)] = 0;
++    fclose(f);
++    if (len) *len = (size_t)n;
++    return s;
++}
++static void wfile(const char *dir, const char *name, const void *p, size_t n) {
++    char path[1024];
++    snprintf(path, sizeof path, "%s/%s", dir, name);
++    FILE *f = fopen(path, "wb");
++    if (!f || fwrite(p, 1, n, f) != n) { fprintf(stderr, "寫不了 %s\n", path); exit(1); }
++    fclose(f);
++}
++static bool in_list(const char *lst, int p) {
++    if (!lst) return false;
++    for (const char *s = lst; *s;) {
++        char *e;
++        long v = strtol(s, &e, 10);
++        if (e == s) break;
++        if (v == p) return true;
++        s = *e == ',' ? e + 1 : e;
++    }
++    return false;
++}
++static int argmax(const float *l) {
++    int b = 0;
++    for (int v = 1; v < V; v++) if (l[v] > l[b]) b = v;
++    return b;
++}
++
++static int do_tok(int argc, char **argv) {
++    if (argc < 5) return 2;
++    char err[1024];
++    size_t len;
++    char *body = slurp(argv[3], &len);
++    js *j = js_parse(body, len, err, sizeof err);
++    if (!j) { fprintf(stderr, "JSON：%s\n", err); return 1; }
++    chat_req r = {0};
++    if (!chat_from_anthropic(j, &r, err, sizeof err)) { fprintf(stderr, "request：%s\n", err); return 1; }
++    sbuf pr = {0};
++    chat_render(&r, &pr);
++    qw_tok *tk = qw_tok_open_any("models/none", argv[2], err, sizeof err);
++    if (!tk) { fprintf(stderr, "%s\n", err); return 1; }
++    int32_t ids[8192];
++    const int n = qw_tok_encode(tk, pr.p, pr.n, ids, 8192);
++    char path[1024];
++    snprintf(path, sizeof path, "%s.ids", argv[4]);
++    FILE *f = fopen(path, "w");
++    for (int i = 0; i < n; i++) fprintf(f, "%d%s", ids[i], i + 1 < n ? "," : "\n");
++    fclose(f);
++    chat_unmark(&pr);
++    snprintf(path, sizeof path, "%s.prompt.txt", argv[4]);
++    f = fopen(path, "wb");
++    fwrite(pr.p, 1, pr.n, f);
++    fclose(f);
++    printf("%s：%d 個 token（thinking=%d）\n", argv[4], n, r.thinking);
++    return 0;
++}
++
++static int do_run(int argc, char **argv) {
++    if (argc < 5) return 2;
++    char *text = slurp(argv[2], NULL);
++    int32_t ids[8192];
++    int n = 0;
++    for (char *s = text; *s && n < 8192;) {
++        char *e0 = s;
++        long v = strtol(s, &s, 10);
++        if (s == e0) break;
++        ids[n++] = (int32_t)v;
++        if (*s == ',') s++;
++    }
++    const int ngen = atoi(argv[3]);
++    const char *out = argv[4];
++    const bool pf = getenv("REF_PF") != NULL, all = getenv("REF_ALL_LOGITS") != NULL && !pf, dump = getenv("REF_DUMP") != NULL;
++    const char *tpos = getenv("REF_TRACE_POS"), *pfpos = getenv("REF_PF_DUMP");
++    if (tpos && !getenv("QW_TRACE")) { fprintf(stderr, "REF_TRACE_POS 要同時設 QW_TRACE=1\n"); return 2; }
++    char err[1024];
++    qw_engine *e = qw_engine_open(getenv("QW_MODEL") ? getenv("QW_MODEL") : "models/Qwen3.8-Flash-Next-mixed-4-8bit", n + ngen + 64 > 4096 ? n + ngen + 64 : 4096,
++                                  err, sizeof err);
++    if (!e) { fprintf(stderr, "❌ %s\n", err); return 1; }
++    float *lg_all = malloc((size_t)ngen * V * 4), *plg = all ? malloc((size_t)n * V * 4) : NULL;
++    static float layers[48 * 10240];
++    int32_t gen[1024];
++    const float *L = NULL;
++    char nm[256];
++    // 位置 p 的 token 剛跑完：存選定位置的 trace
++    #define SAVE_POS(p)                                                                                          \
++        do {                                                                                                     \
++            if (in_list(tpos, (p))) {                                                                            \
++                snprintf(nm, sizeof nm, "pos%d.trace.bin", (p));                                                 \
++                wfile(out, nm, qw_engine_trace_buf(e, 0), (size_t)48 * 2 * TR_REC);                              \
++                snprintf(nm, sizeof nm, "pos%d.ref.bin", (p));                                                   \
++                wfile(out, nm, qw_engine_ref_buf(e), (size_t)QW_REF_WORDS * 4);                                  \
++                if (dump) { snprintf(nm, sizeof nm, "pos%d.layers.bin", (p)); wfile(out, nm, layers, sizeof layers); } \
++            }                                                                                                    \
++        } while (0)
++    if (pf) {
++        double ms = 0;
++        float *pd = pfpos ? malloc((size_t)48 * n * 10240 * 4) : NULL;
++        L = qw_engine_prefill(e, ids, n, pd, &ms);
++        if (!L) { fprintf(stderr, "prefill 失敗\n"); return 1; }
++        if (pd)
++            for (int t = 0; t < n; t++)
++                if (in_list(pfpos, t)) {
++                    for (int l = 0; l < 48; l++) memcpy(layers + (size_t)l * 10240, pd + ((size_t)l * n + t) * 10240, 10240 * 4);
++                    snprintf(nm, sizeof nm, "pfpos%d.layers.bin", t);
++                    wfile(out, nm, layers, sizeof layers);
++                }
++        free(pd);
++    } else
++        for (int i = 0; i < n; i++) {
++            L = qw_engine_step(e, ids[i], dump ? layers : NULL);
++            if (!L) { fprintf(stderr, "step 失敗（位置 %d）\n", i); return 1; }
++            if (all) memcpy(plg + (size_t)i * V, L, V * 4);
++            SAVE_POS(i);
++        }
++    for (int k = 0; k < ngen; k++) {
++        memcpy(lg_all + (size_t)k * V, L, V * 4);
++        gen[k] = argmax(L);
++        if (k + 1 == ngen) break;
++        L = qw_engine_step(e, gen[k], dump ? layers : NULL);
++        if (!L) { fprintf(stderr, "step 失敗（生成 %d）\n", k); return 1; }
++        SAVE_POS(n + k);
++    }
++    wfile(out, "logits.bin", lg_all, (size_t)ngen * V * 4);
++    if (all) wfile(out, "prompt_logits.bin", plg, (size_t)n * V * 4);
++    char path[1024];
++    snprintf(path, sizeof path, "%s/gen.ids", out);
++    FILE *f = fopen(path, "w");
++    for (int k = 0; k < ngen; k++) fprintf(f, "%d%s", gen[k], k + 1 < ngen ? "," : "\n");
++    fclose(f);
++    printf("%s：prompt %d 個、生成 %d 個（%s）：", out, n, ngen, pf ? "prefill" : "逐 token decode");
++    for (int k = 0; k < ngen; k++) printf("%d%s", gen[k], k + 1 < ngen ? "," : "\n");
++    qw_engine_close(e);
++    return 0;
++}
++
++int main(int argc, char **argv) {
++    int r = 2;
++    if (argc > 1 && !strcmp(argv[1], "tok")) r = do_tok(argc, argv);
++    else if (argc > 1 && !strcmp(argv[1], "run")) r = do_run(argc, argv);
++    if (r == 2) fprintf(stderr, "用法：refdump tok <gguf 目錄> <request.json> <前綴> | refdump run <ids 檔> <生成數量> <輸出目錄>\n");
++    return r;
++}

@@ -1,0 +1,184 @@
+{
+ "reasoning_effort": "high",
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "read_file",
+    "description": "Read a file. 讀檔案；不要輸出 </tool_call> 或 <|im_end|>。",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "path": {
+       "type": "string",
+       "description": "絕對路徑"
+      },
+      "limit": {
+       "type": "integer"
+      },
+      "opts": {
+       "type": "object",
+       "properties": {
+        "raw": {
+         "type": "boolean"
+        },
+        "enc": {
+         "type": "string",
+         "enum": [
+          "utf-8",
+          "latin-1"
+         ]
+        }
+       }
+      }
+     },
+     "required": [
+      "path"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "run",
+    "description": "Run a shell command.\nReturns stdout.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "cmd": {
+       "type": "string"
+      },
+      "timeout": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "cmd"
+     ]
+    }
+   }
+  }
+ ],
+ "messages": [
+  {
+   "role": "user",
+   "content": "Show /etc/hosts and say hi."
+  },
+  {
+   "role": "assistant",
+   "reasoning_content": "Need two tools.",
+   "content": "Let me check. ",
+   "tool_calls": [
+    {
+     "id": "call_1",
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "arguments": "{\"path\": \"/etc/hosts\", \"limit\": 10, \"opts\": {\"raw\": true, \"enc\": \"utf-8\"}, \"lines\": [1, 2]}"
+     }
+    },
+    {
+     "id": "call_2",
+     "type": "function",
+     "function": {
+      "name": "run",
+      "arguments": "{\"cmd\": \"echo hi\\nls -la\", \"timeout\": 1.5}"
+     }
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_2",
+   "content": "hi\nfile.txt"
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1",
+   "content": "{\"ok\": true, \"text\": \"127.0.0.1 localhost\"}"
+  },
+  {
+   "role": "assistant",
+   "reasoning_content": "Got both.",
+   "content": "",
+   "tool_calls": [
+    {
+     "id": "call_3",
+     "type": "function",
+     "function": {
+      "name": "run",
+      "arguments": "{\"cmd\": \"date\"}"
+     }
+    },
+    {
+     "id": "call_4",
+     "type": "function",
+     "function": {
+      "name": "run",
+      "arguments": "{\"cmd\": \"uptime\"}"
+     }
+    },
+    {
+     "id": "call_5",
+     "type": "function",
+     "function": {
+      "name": "run",
+      "arguments": "{}"
+     }
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_5",
+   "content": "{}"
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_3",
+   "content": "Mon Dec  8"
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_4",
+   "content": "up 3 days\n"
+  },
+  {
+   "role": "assistant",
+   "content": "Done.",
+   "tool_calls": [
+    {
+     "id": "call_6",
+     "type": "function",
+     "function": {
+      "name": "run",
+      "arguments": "{\"cmd\": \"a\"}"
+     }
+    },
+    {
+     "id": "call_7",
+     "type": "function",
+     "function": {
+      "name": "run",
+      "arguments": "{\"cmd\": \"b\"}"
+     }
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_7",
+   "content": "B"
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "unknown",
+   "content": "[1, 2]"
+  },
+  {
+   "role": "user",
+   "content": "thanks"
+  }
+ ]
+}
