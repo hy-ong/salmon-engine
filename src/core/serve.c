@@ -36,9 +36,9 @@
 #include "chat.h"
 #include "engine.h"
 #include "json.h"
-#include "plat.h" // qwenark: /proc 與 NVML（取代 sysctl / mach / IOKit）、定時器與 signal 執行緒（取代 GCD）
+#include "plat.h" // 系統記憶體、定時器與 signal 執行緒
 #include "tok.h"
-// ---- diag（遺言 / 記憶體紀錄；src/plat/linux/diag.h）
+// ---- diag（遺言 / 記憶體紀錄；src/plat/diag.h）
 #include "diag.h"
 #include "sysstat.h"
 
@@ -2170,7 +2170,6 @@ static bool pick_alt(int nb, const double *ar, const double *pr, int *cnt, int *
 static size_t SLOT_BUDGET;
 static size_t st_mem; // /status：slot 目前佔的記憶體（mem_guard 更新）
 // 系統記憶體：可用記憶體 %（-1 = 讀不到）、已用 swap（GB）
-// qwenark: kern.memorystatus_level → /proc/meminfo 的 MemAvailable / MemTotal；vm.swapusage → SwapTotal − SwapFree
 static int mem_level(void) { return plat_mem_level(); }
 static double swap_used_gb(void) { return plat_swap_used_gb(); }
 // 可用記憶體低於 MEM_LEVEL_MIN %（QW_MEM_LEVEL_MIN，預設 20；以前固定 10：實測 level 14 時 swap 已經 27 GB、
@@ -2643,7 +2642,7 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
     else sb_puts(&o, ",\"mem_level\":null");
     if (sw >= 0) sb_printf(&o, ",\"swap_used_gb\":%.2f", sw);
     else sb_puts(&o, ",\"swap_used_gb\":null");
-    { // 系統即時數字（dashboard 的 CPU / GPU / RAM / 磁碟）：見 src/plat/linux/sysstat.h；cache_gb 最多 30 秒重算一次
+    { // 系統即時數字（dashboard 的 CPU / GPU / RAM / 磁碟）：見 src/plat/{linux,macos}/sysstat.h；cache_gb 最多 30 秒重算一次
         char sj[1024];
         sys_json(sj, sizeof sj, SYS_CACHE_DIR);
         sb_puts(&o, sj);
@@ -3346,7 +3345,7 @@ int main(int argc, char **argv) {
     { // slot 的記憶體預算：QW_SLOT_MEM_GB，或「實體記憶體 − 權重檔 − 24 GB」（至少 4 GB；16 GB 時實測 swap 用滿）
         // 權重檔 = engine 實際開的檔：GGUF = 主檔 + MTP sidecar（主檔含留在 CPU 的 PLE 表）；
         // Ultra = *Ultra.strata + *MTP.strata + *PLE-Q8_0.gguf（qwental 照 MLX 目錄算 *.safetensors，Ultra 目錄沒有，會算成 0）
-        const unsigned long long mem = plat_mem_total(); // qwenark: hw.memsize → /proc/meminfo 的 MemTotal
+        const unsigned long long mem = plat_mem_total();
         const char *wf[3] = {gguf ? mm->gguf_path : mm->ultra_path, gguf ? mm->gguf_mtp_path : mm->mtp_path, gguf ? NULL : mm->ple_tab.path};
         size_t w = 0;
         for (int i = 0; i < 3; i++) {

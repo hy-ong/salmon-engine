@@ -7,9 +7,8 @@
 //   - SIGTERM / SIGINT：serve.c 的 lt_start 用 sigwait 執行緒（plat_sigwait_start）先存累計數字再結束，那裡呼叫 diag_signal_note；
 //     沒有累計檔時（lt_start 不裝）由這裡的 handler 接
 //   - exit()（含 engine.c 失敗時的 exit(1)、main 的 return）：atexit 寫一行
-//   - 記憶體：每 60 秒看一次 RSS 與系統可用記憶體（MemAvailable / MemTotal），有明顯變化才寫；[mem] 動作時 diag_mem("…") 也寫
-// SIGKILL（OOM killer）接不到：那時什麼都不會寫，launcher 的 log（server 意外結束、wait status）與 dmesg 就是證據。
-// qwenark: Linux 版：phys_footprint → /proc/self/statm 的 RSS、kern.memorystatus_level → /proc/meminfo、dispatch timer → plat_timer_start
+//   - 記憶體：每 60 秒看一次這個程序用的記憶體（plat_rss_bytes：Linux 是 RSS、macOS 是 phys_footprint）與系統可用記憶體，有明顯變化才寫；[mem] 動作時 diag_mem("…") 也寫
+// SIGKILL（OOM killer、jetsam）接不到：那時什麼都不會寫，launcher 的 log（server 意外結束、wait status）與系統 log 就是證據。
 #pragma once
 #include "plat.h"
 #include <execinfo.h>
@@ -23,7 +22,7 @@
 #include <unistd.h>
 
 static long diag_gmtoff;                  // 本地時區（安裝時算好；handler 裡不能呼叫 localtime）
-static _Atomic long long diag_fp_last = -1; // 最近量到的 RSS（bytes）
+static _Atomic long long diag_fp_last = -1; // 最近量到的 plat_rss_bytes（bytes）
 static _Atomic int diag_lvl_last = -1;      // 最近量到的系統可用記憶體（%）
 static _Atomic int diag_lvl_logged = -1;    // 上次寫進 log 的 level（判斷有沒有明顯變化）
 
@@ -67,10 +66,10 @@ static size_t diag_stamp(char *b, size_t n, size_t cap) { // "2026-11-10 12:34:5
     n = diag_putnum(b, n, cap, r % 60, 2);
     return diag_put(b, n, cap, " ");
 }
-static long long diag_footprint(void) { return plat_rss_bytes(); } // RSS；只用 open / read，handler 裡也能用
+static long long diag_footprint(void) { return plat_rss_bytes(); } // handler 裡也能用
 static int diag_level(void) { return plat_mem_level(); }
 static size_t diag_putmem(char *b, size_t n, size_t cap, long long fp, int lvl) { // "RSS 12.34 GB，系統可用記憶體 15%"
-    n = diag_put(b, n, cap, "RSS ");
+    n = diag_put(b, n, cap, PLAT_RSS_NAME " ");
     if (fp < 0) n = diag_put(b, n, cap, "?");
     else {
         const long long c = fp / 10000000; // 0.01 GB
@@ -108,7 +107,7 @@ static void diag_write(const char *b, size_t n) {
     }
 }
 
-// 收到 sig 的遺言（async-signal-safe；RSS 現量，可用記憶體用最近一次量到的）
+// 收到 sig 的遺言（async-signal-safe；記憶體現量，可用記憶體用最近一次量到的）
 static void diag_signal_note(int sig, const siginfo_t *si) {
     char b[512];
     size_t n = diag_stamp(b, 0, sizeof b);

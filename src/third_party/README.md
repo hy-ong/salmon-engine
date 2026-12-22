@@ -30,6 +30,7 @@ the same decoded RGB, resized RGB and pixel_values as HF):
 | 3.1.2, NEON off at run time (`JSIMD_FORCENONE=1`) | bit-identical |
 | 2.1.5 built from source, static | bit-identical |
 | system `libjpeg.so.8` (2.1.5), NEON on / `JSIMD_FORCENONE=1` | bit-identical |
+| macOS, Homebrew `jpeg-turbo` 3.2.1 (`libjpeg.8.dylib`); `pre_test` without the HF dumps | bit-identical |
 
 So the decoded pixels do not depend on the version (2.1.5 / 3.1.2) or on SIMD, and linking the system library is
 the smallest dependency. The Makefile refuses to link if `libjpeg.so.8` is missing or is not libjpeg-turbo (the bit-for-bit match with HF

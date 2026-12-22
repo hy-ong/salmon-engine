@@ -79,12 +79,6 @@ struct qw_batch {
     int n;
 };
 
-double qw_now(void) {
-    static mach_timebase_info_data_t tb;
-    if (tb.denom == 0) mach_timebase_info(&tb);
-    return (double)mach_absolute_time() * tb.numer / tb.denom * 1e-9;
-}
-
 // ---- GPU keep-alive（qw_gpu_keepalive_start；想法來自 Strata #6078，MIT）
 // macOS 在約 1 秒沒有 command buffer 之後放掉這個 process 的 GPU 配置，下一個 command buffer 要先等它們回來：
 // M5 Max、SC117、21 token 的短請求，間隔 ≤ 1 秒 150 ms，間隔 2–4 秒 650 ms。閒置時每 QW_GPU_KEEPALIVE_MS 送一個

@@ -11,8 +11,7 @@
 // GB 一律 = 1e9 bytes，和 serve.c 既有的 swap_used_gb、slot_mem_gb 一致（所以 128 GiB 的機器 ram_total_gb ≈ 137.44）。
 // 讀不到的欄位輸出 null。
 #pragma once
-#include <CoreFoundation/CoreFoundation.h>
-#include <IOKit/IOKitLib.h>
+#include "plat.h"
 #include <dirent.h>
 #include <fcntl.h>
 #include <mach/mach.h>
@@ -22,7 +21,6 @@
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
-#include <sys/sysctl.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -63,34 +61,13 @@ static double sys_cpu_pct(void) {
     return last;
 }
 
-// GPU 使用率 %（-1 = 讀不到）：所有 IOAccelerator 的 "Device Utilization %" 取最大；CF / IO 物件全部釋放
-static double sys_gpu_pct(void) {
-    io_iterator_t it = IO_OBJECT_NULL;
-    // IOServiceMatching 回傳的 dictionary 由 IOServiceGetMatchingServices 收走（不用 CFRelease）
-    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &it) != KERN_SUCCESS) return -1;
-    double best = -1;
-    for (io_object_t svc; (svc = IOIteratorNext(it));) {
-        CFTypeRef ps = IORegistryEntryCreateCFProperty(svc, CFSTR("PerformanceStatistics"), kCFAllocatorDefault, 0);
-        if (ps) {
-            if (CFGetTypeID(ps) == CFDictionaryGetTypeID()) {
-                const CFTypeRef v = CFDictionaryGetValue((CFDictionaryRef)ps, CFSTR("Device Utilization %")); // get：不擁有
-                long long u = 0;
-                if (v && CFGetTypeID(v) == CFNumberGetTypeID() && CFNumberGetValue((CFNumberRef)v, kCFNumberLongLongType, &u) && u >= 0)
-                    if ((double)u > best) best = (double)u;
-            }
-            CFRelease(ps);
-        }
-        IOObjectRelease(svc);
-    }
-    IOObjectRelease(it);
-    return best > 100 ? 100 : best;
-}
+// GPU 使用率 %（-1 = 讀不到）
+static double sys_gpu_pct(void) { return plat_gpu_util(); }
 
 // 已使用 / 總記憶體（bytes；0 = 讀不到）
 static void sys_ram(unsigned long long *used, unsigned long long *total) {
-    *used = *total = 0;
-    size_t len = sizeof *total;
-    if (sysctlbyname("hw.memsize", total, &len, NULL, 0)) *total = 0;
+    *used = 0;
+    *total = plat_mem_total();
     vm_statistics64_data_t vm;
     mach_msg_type_number_t cnt = HOST_VM_INFO64_COUNT;
     vm_size_t pg = 0;
@@ -105,10 +82,8 @@ static void sys_ram(unsigned long long *used, unsigned long long *total) {
 
 // 這個程序的 phys_footprint（bytes；0 = 讀不到）
 static unsigned long long sys_proc_bytes(void) {
-    task_vm_info_data_t vi;
-    mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
-    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &cnt) != KERN_SUCCESS) return 0;
-    return vi.phys_footprint;
+    const long long r = plat_rss_bytes();
+    return r > 0 ? (unsigned long long)r : 0;
 }
 
 // dir 裡一般檔案的大小合計（bytes；-1 = 開不了）；最多 30 秒重算一次。呼叫者持有 sys_mu

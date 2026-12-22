@@ -6,6 +6,7 @@
 //     image_processing_backends.py（融合 rescale＋normalize：mean·255、std·255，tvF.normalize 的 (x−m)/s）
 //   torchvision v0.25.0 csrc/io/image/cpu/decode_jpeg.cpp（JPEG：libjpeg-turbo 預設設定、CMYK/YCCK → RGB 的換算、APP1 取方向）
 #include "vis_pre.h"
+#include "plat.h"
 
 #include <limits.h>
 #include <math.h>
@@ -658,7 +659,6 @@ static void sha256_blocks_c(uint32_t st[8], const uint8_t *p, size_t nblk) {
 
 #if defined(__aarch64__) && defined(__GNUC__)
 #include <arm_neon.h>
-#include <sys/auxv.h>
 __attribute__((target("+sha2"))) static void sha256_blocks_arm(uint32_t st[8], const uint8_t *p, size_t nblk) {
     uint32x4_t s0 = vld1q_u32(st), s1 = vld1q_u32(st + 4);
     for (; nblk; nblk--, p += 64) {
@@ -682,13 +682,9 @@ __attribute__((target("+sha2"))) static void sha256_blocks_arm(uint32_t st[8], c
     vst1q_u32(st + 4, s1);
 }
 static int sha_hw(void) {
-#ifdef HWCAP_SHA2
     static int v = -1;
-    if (v < 0) v = (getauxval(AT_HWCAP) & HWCAP_SHA2) != 0;
+    if (v < 0) v = plat_cpu_sha2();
     return v;
-#else
-    return 0;
-#endif
 }
 #endif
 

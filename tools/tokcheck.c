@@ -7,8 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "gguf.h"
-#include "gpu.h"
 #include "json.h"
+#include "plat.h"
 #include "tok.h"
 
 // qwenark: ---------------------------------------------------------------- 比對模式

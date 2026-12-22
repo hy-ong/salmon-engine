@@ -20,6 +20,7 @@
 //   - PLE 表在主檔裡（per_layer_token_embd，Q8_0，offset 不是 4 KiB 對齊；比雜湊用到的多 498 列補齊）。
 #include "gguf.h"
 #include "model.h"
+#include "plat.h"
 #include "vis_load.h"
 #include <dirent.h>
 #include <fcntl.h>
@@ -232,7 +233,7 @@ static bool rd(gctx *c, int file, uint64_t off, void *dst, size_t n) {
     return true;
 }
 // 開檔時讀的小 tensor 不留在 page cache
-static void drop_cache(gctx *c, int file, uint64_t off, uint64_t n) { posix_fadvise(c->fd[file], (off_t)off, (off_t)n, POSIX_FADV_DONTNEED); }
+static void drop_cache(gctx *c, int file, uint64_t off, uint64_t n) { plat_drop_cache(c->fd[file], off, n); }
 
 static bool finite_f32(uint32_t u) { return (u & 0x7f800000u) != 0x7f800000u; }
 

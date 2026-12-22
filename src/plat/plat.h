@@ -1,10 +1,9 @@
-// qwenark: Linux 平台層（取代 qwental 在 macOS 上用的 GCD、sysctl、mach、IOKit）。
-//   - 時間：qw_now（gpu.h 也宣告，給 qwental 來的程式碼用）
-//   - 記憶體：/proc/meminfo（MemTotal、MemAvailable、swap）、/proc/pressure/memory（PSI）、/proc/self/statm（RSS）
-//   - 定時器：plat_timer_start（取代 dispatch_source 的 TIMER）
-//   - signal：plat_sigwait_start（取代 dispatch_source 的 SIGNAL：在一般執行緒裡處理，可以做 I/O）
-//   - GPU 使用率：NVML（dlopen libnvidia-ml.so.1，沒有時回 -1，編譯不需要 NVML）
-// 平行迴圈（取代 dispatch_apply）直接用 OpenMP：#pragma omp parallel for（編譯加 -fopenmp）。
+// 平台層：src/core 與後端只經由這裡用作業系統專屬的功能。實作：linux/plat.c、macos/plat.c、兩邊相同的 plat_posix.c
+//   - 時間：qw_now（gpu.h 也宣告）
+//   - 記憶體：Linux 讀 /proc/meminfo、/proc/self/statm；macOS 用 sysctl、mach
+//   - 定時器：plat_timer_start；signal：plat_sigwait_start（在一般執行緒裡處理，可以做 I/O）
+//   - GPU 使用率：Linux 用 NVML（dlopen libnvidia-ml.so.1，沒有時回 -1，編譯不需要 NVML）；macOS 用 IOKit
+// 平行迴圈直接用 OpenMP：#pragma omp parallel for（編譯加 -fopenmp；macOS 用 Homebrew 的 libomp）。
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -15,12 +14,22 @@ double qw_now(void); // 單調時鐘（秒）
 typedef struct {
     unsigned long long total, avail, free, cached, swap_total, swap_free; // bytes；讀不到是 0
 } plat_mem;
-bool plat_meminfo(plat_mem *m);              // /proc/meminfo
-unsigned long long plat_mem_total(void);     // MemTotal（bytes；0 = 讀不到）；取代 hw.memsize
-int plat_mem_level(void);                    // MemAvailable / MemTotal（%，-1 = 讀不到）；取代 kern.memorystatus_level
-double plat_swap_used_gb(void);              // SwapTotal − SwapFree（GB = 1e9；-1 = 讀不到）；取代 vm.swapusage
-double plat_mem_pressure(void);              // /proc/pressure/memory 的 some avg10（%，-1 = 讀不到）
-long long plat_rss_bytes(void);              // 這個程序的 RSS（/proc/self/statm；只用 open / read：signal handler 裡也能用；-1 = 讀不到）
+// Linux：/proc/meminfo（avail = MemAvailable）。macOS：avail = 總量 × kern.memorystatus_level %、cached = 檔案快取頁、swap = vm.swapusage
+bool plat_meminfo(plat_mem *m);
+unsigned long long plat_mem_total(void);     // 實體記憶體（bytes；0 = 讀不到）
+int plat_mem_level(void);                    // 系統可用記憶體（%，-1 = 讀不到）
+double plat_swap_used_gb(void);              // 已用 swap（GB = 1e9；-1 = 讀不到）
+long long plat_rss_bytes(void);              // 這個程序用的記憶體（signal handler 裡也能用；-1 = 讀不到）：Linux 是 RSS、macOS 是 phys_footprint
+#ifdef __APPLE__
+#define PLAT_RSS_NAME "footprint" // plat_rss_bytes 在 log 裡的名稱
+#else
+#define PLAT_RSS_NAME "RSS"
+#endif
+
+// 檔案 [off, off + n)（n = 0：到檔尾）讀完了：不要留在 page cache（只是提示，失敗不管；內容不變）
+void plat_drop_cache(int fd, uint64_t off, uint64_t n);
+// CPU 有沒有 ARMv8 的 SHA-256 指令（其他架構回傳 false）
+bool plat_cpu_sha2(void);
 
 // 定時器：一個背景執行緒，first_s 秒後第一次、之後每 interval_s 秒呼叫 fn(ctx)。執行緒擋掉所有 signal。成功回傳 true
 bool plat_timer_start(double first_s, double interval_s, void (*fn)(void *ctx), void *ctx);
@@ -30,8 +39,11 @@ bool plat_sigwait_start(const int *sigs, int n, void (*fn)(int sig, void *ctx), 
 // pthread_create，但新執行緒擋掉所有 signal（背景工作用）
 bool plat_thread_nosig(void *(*fn)(void *), void *arg);
 
-// NVML（dlopen）：GPU 使用率 %（-1 = 沒有 NVML / 讀不到）、GPU 名稱（NULL = 沒有）
-int plat_gpu_util(void);
+int plat_gpu_util(void); // GPU 使用率 %（-1 = 讀不到）
+
+#ifdef __linux__ // 以下只有 linux/sysstat.h 用
+double plat_mem_pressure(void); // /proc/pressure/memory 的 some avg10（%，-1 = 讀不到）
+// NVML（dlopen）：GPU 名稱（NULL = 沒有）
 const char *plat_gpu_name(void);
 // NVML 的其他感測值（dashboard）：讀不到的欄位是 -1（GB10 沒有功率上限、獨立顯示記憶體）。
 // temp_c °C、power_w / power_limit_w 瓦、mem_used / mem_total 位元組、pcie_gen / pcie_width 目前的連線、pcie_gen_max /
@@ -47,3 +59,4 @@ typedef struct {
     bool unified;
 } plat_gpu_sensors;
 void plat_gpu_read(plat_gpu_sensors *s);
+#endif

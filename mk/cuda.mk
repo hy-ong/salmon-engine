@@ -6,7 +6,7 @@ NVCC    ?= $(CUDA)/bin/nvcc
 ARCH    ?= sm_121a
 CSTD    := $(shell $(CC) -std=c23 -E -x c /dev/null >/dev/null 2>&1 && echo c23 || echo c2x)
 CFLAGS  ?= -O2
-CFLAGS  += -std=$(CSTD) -Wall -Wextra -fopenmp -D_GNU_SOURCE -Isrc -Isrc/core -Isrc/plat/linux -Isrc/cuda -Itools -I$(BUILD) -I$(CUDA)/include
+CFLAGS  += -std=$(CSTD) -Wall -Wextra -fopenmp -D_GNU_SOURCE -Isrc -Isrc/core -Isrc/plat -Isrc/plat/linux -Isrc/cuda -Itools -I$(BUILD) -I$(CUDA)/include
 NVFLAGS ?= -O3 -lineinfo
 NVFLAGS += -std=c++17 -arch=$(ARCH) -Isrc -Isrc/core -Isrc/cuda -Xcompiler -Wall
 LDLIBS  := -fopenmp -L$(CUDA)/lib64 -lcudart_static -lstdc++ -ldl -lrt -lpthread -lm -lzstd
@@ -27,10 +27,12 @@ $(BUILD) $(BUILD)/obj:
 	mkdir -p $@
 
 # ---- 物件檔
-HDRS := $(wildcard src/core/*.h) $(wildcard src/cuda/*.h) $(wildcard src/plat/linux/*.h) src/cuda/kops/kops.h src/cuda/kq/kq.h $(wildcard src/cuda/kpf/*.h) src/cuda/kdraft/kdraft.h src/cuda/kvis/kvis.h
+HDRS := $(wildcard src/core/*.h) $(wildcard src/cuda/*.h) $(wildcard src/plat/*.h) $(wildcard src/plat/linux/*.h) src/cuda/kops/kops.h src/cuda/kq/kq.h $(wildcard src/cuda/kpf/*.h) src/cuda/kdraft/kdraft.h src/cuda/kvis/kvis.h
 $(BUILD)/obj/%.o: src/core/%.c $(HDRS) | $(BUILD)/obj
 	$(CC) $(CFLAGS) -c $< -o $@
 $(BUILD)/obj/%.o: src/cuda/%.c $(HDRS) | $(BUILD)/obj
+	$(CC) $(CFLAGS) -c $< -o $@
+$(BUILD)/obj/%.o: src/plat/%.c $(HDRS) | $(BUILD)/obj
 	$(CC) $(CFLAGS) -c $< -o $@
 $(BUILD)/obj/%.o: src/plat/linux/%.c $(HDRS) | $(BUILD)/obj
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -52,7 +54,7 @@ include mk/kops.mk
 include mk/kq.mk
 include mk/kpf.mk
 include mk/kdraft.mk
-CORE   := $(O)/plat.o
+CORE   := $(O)/plat.o $(O)/plat_posix.o
 TOK    := $(O)/tok.o
 CHAT   := $(O)/chat.o $(O)/json.o
 MODELO := $(O)/model.o $(O)/model_gguf.o $(O)/st.o $(O)/strata.o $(O)/gguf.o $(O)/ggml_dq.o
@@ -70,7 +72,7 @@ $(BUILD)/dashboard_html.inc: src/core/dashboard.html | $(BUILD)
 	od -An -v -tu1 $< | awk '{for (i = 1; i <= NF; i++) printf "%s,", $$i; print ""}' > $@
 
 # ---- 執行檔
-$(BUILD)/qwenark-serve: src/core/serve.c src/plat/linux/diag.h src/plat/linux/sysstat.h $(BUILD)/dashboard_html.inc $(ENGINE) $(HDRS)
+$(BUILD)/qwenark-serve: src/core/serve.c src/plat/diag.h src/plat/linux/sysstat.h $(BUILD)/dashboard_html.inc $(ENGINE) $(HDRS)
 	$(CC) $(CFLAGS) -rdynamic src/core/serve.c $(ENGINE) -o $@ $(LDJPEG) $(LDLIBS)
 
 $(BUILD)/refcmp: tools/refcmp.c $(ENGINE) $(HDRS)
@@ -80,7 +82,7 @@ $(BUILD)/run: src/core/run.c $(O)/run_vis.o $(ENGINE) $(HDRS)
 	$(CC) $(CFLAGS) src/core/run.c $(O)/run_vis.o $(ENGINE) -o $@ $(LDJPEG) $(LDLIBS)
 
 # serve.c 的排程 / 進場控制單元測試（#include serve.c；engine 只是連結進來，不會開）
-$(BUILD)/serve_sched_unit: tests/serve_sched_unit.c src/core/serve.c src/plat/linux/diag.h src/plat/linux/sysstat.h $(BUILD)/dashboard_html.inc $(ENGINE) $(HDRS)
+$(BUILD)/serve_sched_unit: tests/serve_sched_unit.c src/core/serve.c src/plat/diag.h src/plat/linux/sysstat.h $(BUILD)/dashboard_html.inc $(ENGINE) $(HDRS)
 	$(CC) $(CFLAGS) -O1 -rdynamic tests/serve_sched_unit.c $(ENGINE) -o $@ $(LDJPEG) $(LDLIBS)
 
 $(BUILD)/tokcheck: tools/tokcheck.c $(TOK) $(O)/json.o $(O)/gguf.o $(CORE) $(HDRS)
@@ -93,7 +95,7 @@ $(BUILD)/chatcheck: tools/chatcheck.c $(CHAT) $(HDRS)
 $(BUILD)/chattest: tools/chattest.c $(CHAT) $(TOK) $(HDRS)
 	$(CC) $(CFLAGS) tools/chattest.c $(CHAT) $(TOK) -o $@ $(LDCPU)
 
-$(BUILD)/diagcheck: tools/diagcheck.c src/plat/linux/diag.h $(CORE)
+$(BUILD)/diagcheck: tools/diagcheck.c src/plat/diag.h $(CORE)
 	$(CC) $(CFLAGS) -rdynamic tools/diagcheck.c $(CORE) -o $@ $(LDCPU)
 
 $(BUILD)/sysstatcheck: tools/sysstatcheck.c src/plat/linux/sysstat.h $(CORE)
@@ -113,8 +115,8 @@ $(BUILD)/spec_suffix_unit: tests/spec_suffix_unit.c $(O)/spec_suffix.o $(HDRS)
 	$(CC) $(CFLAGS) tests/spec_suffix_unit.c $(O)/spec_suffix.o -o $@ $(LDCPU)
 
 # vision 前處理對 HF transformers 的檢查（純 CPU；第二個參數給 HF 傾印目錄時另外拆解 JPEG 的誤差，見 tests/vis/README.md）
-$(BUILD)/pre_test: tests/vis/pre_test.c src/core/vis_pre.c src/core/vis_pre.h src/third_party/stb_image.h $(wildcard src/third_party/libjpeg-turbo/*.h) | $(BUILD)
-	$(CC) $(CFLAGS) tests/vis/pre_test.c -o $@ $(LDJPEG) $(LDCPU)
+$(BUILD)/pre_test: tests/vis/pre_test.c src/core/vis_pre.c src/core/vis_pre.h src/third_party/stb_image.h $(wildcard src/third_party/libjpeg-turbo/*.h) $(CORE) | $(BUILD)
+	$(CC) $(CFLAGS) tests/vis/pre_test.c $(CORE) -o $@ $(LDJPEG) $(LDCPU)
 
 # Strata 模型目錄的檢查（manifest、對應、expert 目錄、PLE 表、抽查；--load 才用 GPU）
 $(BUILD)/strataload: tools/strataload.c $(O)/vis_dev.o $(MODELO) $(O)/json.o $(O)/wload.o $(CORE) $(O)/gpu_cuda.o $(HDRS)

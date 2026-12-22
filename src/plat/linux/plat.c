@@ -1,12 +1,11 @@
-// qwenark: Linux 平台層（說明見 plat.h）
+// qwenark: Linux 平台層（說明見 plat.h；執行緒、定時器、signal 在 plat_posix.c）
 #include "plat.h"
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <pthread.h>
-#include <signal.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -74,77 +73,14 @@ long long plat_rss_bytes(void) { // async-signal-safe：open / read / close，�
     return pages * (long long)sysconf(_SC_PAGESIZE);
 }
 
-// ---------------------------------------------------------------- 執行緒、定時器、signal
-bool plat_thread_nosig(void *(*fn)(void *), void *arg) {
-    sigset_t all, old;
-    sigfillset(&all);
-    pthread_sigmask(SIG_SETMASK, &all, &old);
-    pthread_t t;
-    pthread_attr_t at;
-    pthread_attr_init(&at);
-    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-    const int r = pthread_create(&t, &at, fn, arg);
-    pthread_attr_destroy(&at);
-    pthread_sigmask(SIG_SETMASK, &old, NULL);
-    return r == 0;
-}
-
-typedef struct {
-    double first, every;
-    void (*fn)(void *);
-    void *ctx;
-} timer_arg;
-static void sleep_s(double s) {
-    struct timespec ts = {.tv_sec = (time_t)s, .tv_nsec = (long)((s - (double)(time_t)s) * 1e9)};
-    while (nanosleep(&ts, &ts)) {}
-}
-static void *timer_main(void *p) {
-    timer_arg a = *(timer_arg *)p;
-    free(p);
-    sleep_s(a.first);
-    for (;;) {
-        a.fn(a.ctx);
-        sleep_s(a.every);
-    }
-    return NULL;
-}
-bool plat_timer_start(double first_s, double interval_s, void (*fn)(void *ctx), void *ctx) {
-    timer_arg *a = malloc(sizeof *a);
-    if (!a) return false;
-    *a = (timer_arg){first_s, interval_s > 0 ? interval_s : 1, fn, ctx};
-    if (!plat_thread_nosig(timer_main, a)) { free(a); return false; }
-    return true;
-}
-
-typedef struct {
-    sigset_t set;
-    void (*fn)(int, void *);
-    void *ctx;
-} sigw_arg;
-static void *sigw_main(void *p) {
-    sigw_arg *a = p;
-    for (;;) {
-        int sig = 0;
-        if (sigwait(&a->set, &sig)) continue;
-        a->fn(sig, a->ctx);
-    }
-    return NULL;
-}
-bool plat_sigwait_start(const int *sigs, int n, void (*fn)(int sig, void *ctx), void *ctx) {
-    sigw_arg *a = calloc(1, sizeof *a);
-    if (!a) return false;
-    sigemptyset(&a->set);
-    for (int i = 0; i < n; i++) sigaddset(&a->set, sigs[i]);
-    a->fn = fn;
-    a->ctx = ctx;
-    pthread_sigmask(SIG_BLOCK, &a->set, NULL); // 呼叫者（main）與之後建立的執行緒都擋著：只有 sigwait 收得到
-    pthread_t t;
-    pthread_attr_t at;
-    pthread_attr_init(&at);
-    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-    const int r = pthread_create(&t, &at, sigw_main, a);
-    pthread_attr_destroy(&at);
-    return r == 0;
+// ---------------------------------------------------------------- 檔案快取、CPU 功能
+void plat_drop_cache(int fd, uint64_t off, uint64_t n) { posix_fadvise(fd, (off_t)off, (off_t)n, POSIX_FADV_DONTNEED); }
+bool plat_cpu_sha2(void) {
+#ifdef HWCAP_SHA2 // 只有 aarch64 的 <sys/auxv.h> 有
+    return (getauxval(AT_HWCAP) & HWCAP_SHA2) != 0;
+#else
+    return false;
+#endif
 }
 
 // ---------------------------------------------------------------- NVML（dlopen）

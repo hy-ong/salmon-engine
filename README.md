@@ -3,7 +3,7 @@
 This branch merges two hand-written C23 engines into one Qwen4-35B-A3B engine and Anthropic-compatible server:
 
 - **CUDA** (`src/cuda`): qwenark, for one NVIDIA DGX Spark (GB10, `sm_121a`, aarch64 Linux). Works; everything below describes it.
-- **Metal** (`src/metal`): qwental, for Apple silicon. The Qwen4 engine is not written yet: on macOS `make` builds the shared code that already compiles there, the Metal backend, the hardware benches and the CPU-only tools, but no server.
+- **Metal** (`src/metal`): qwental, for Apple silicon. The Qwen4 engine is not written yet: on macOS `make` builds the shared code (needs Homebrew `zstd`, `jpeg-turbo` and `libomp`), the Metal backend, the hardware benches and the CPU-only tools, but no server.
 
 The backend is picked from the operating system (`BACKEND=metal|cuda` overrides it). Names (`qwenark-serve`, `QW_*`, `qw_*`) are unchanged for now. The Qwen3.8-Flash-Next engine for the M5 Max is in the `v1.8.0` tag and the Homebrew formula.
 
@@ -174,10 +174,10 @@ What Claude Code sends and how the server handles it (checked with Claude Code 2
 | path | what |
 |---|---|
 | `src/core` | backend-independent code: model binding (`model.c`, `model_gguf.c`), file readers (`strata.c`, `gguf.c`, `st.c`), tokenizer, chat template, JSON, speculation policy, image preprocessing, the engine API (`engine.h`), the HTTP server (`serve.c`, `dashboard.html`) and the engine runner (`run.c`) |
-| `src/plat/linux`, `src/plat/macos` | platform layer: memory, process and system statistics, diagnostics |
-| `src/cuda` | CUDA engine: `engine_cuda.c` (slots, prefix cache, SSD cache), `eng_core.c`, `eng_pf.c`, `eng_kv.c` (decode, prefill, KV), `eng_spec.c`, `eng_mtp4.c` (MTP), `eng_vis.c`, `vis_load.c` (vision), `gpu_cuda.cu`, `wload.c` (backend, O_DIRECT weight loader) |
+| `src/plat` | platform layer behind `plat.h`: `linux/`, `macos/` (memory, process and system statistics), and the parts both share (`plat_posix.c`, `diag.h`) |
+| `src/cuda` | CUDA engine: `engine_cuda.c` (slots, prefix cache, SSD cache), `eng_core.c`, `eng_pf.c`, `eng_kv.c` (decode, prefill, KV), `eng_spec.c`, `eng_mtp4.c` (MTP), `eng_vis.c`, `vis_dev.c` (vision), `gpu_cuda.cu`, `wload.c` (backend, O_DIRECT weight loader) |
 | `src/cuda/kops`, `kq`, `kpf`, `kvis` | decode ops, quantized matvec / GEMM / MoE kernels, prefill kernels, vision kernels |
-| `src/metal` | Metal backend (`gpu_metal.m`), `q4_layout.h`, `kernels/` |
+| `src/metal` | Metal backend (`gpu_metal.m`), `engine_metal.c` (the engine API, not implemented yet), `kernels/` |
 | `mk/` | `cuda.mk`, `metal.mk` and the CUDA kernel libraries |
 | `tools/`, `tests/`, `bench/` | model checks and unit-test programs; tests; benches (`bench/spark` GB10, `bench/metal` Apple silicon) |
 

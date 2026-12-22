@@ -76,5 +76,5 @@ double qw_gpu_empty_commit_latency(qw_gpu *g, qw_kernel *k, int n);
 void qw_power_desc(char *out, size_t len);
 bool qw_on_battery(void);
 
-// 牆鐘時間（秒）
+// 單調時鐘（秒；plat.c）
 double qw_now(void);

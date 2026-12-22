@@ -474,7 +474,7 @@ bool qw_vis_build_host(const qw_vis *v, void *dst, char *err, size_t errlen) {
         free(in_t);
     }
     free(have);
-    posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+    plat_drop_cache(fd, 0, 0);
     close(fd);
     return ok;
 }
