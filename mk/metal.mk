@@ -17,7 +17,7 @@ O       := $(BUILD)/obj
 
 CORE_O  := $(patsubst src/core/%.c,$(O)/%.o,$(wildcard src/core/*.c))
 PLAT_O  := $(O)/plat.o $(O)/plat_posix.o
-METAL_O := $(O)/gpu_metal.o $(O)/engine_metal.o
+METAL_O := $(O)/gpu_metal.o $(patsubst src/metal/%.c,$(O)/%.o,$(wildcard src/metal/*.c))
 HDRS    := $(wildcard src/core/*.h) $(wildcard src/metal/*.h) $(wildcard src/plat/*.h) $(wildcard src/plat/macos/*.h)
 
 .PHONY: all core clean ceiling test
