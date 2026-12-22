@@ -119,10 +119,12 @@ static int decode_loop(sm_engine *e, sm_mslot *S, int32_t t, const sm_gen *g, sm
         for (int i = 0; i < g->nstop; i++)
             if (g->stop[i] == t) { sm_batch_cancel(nx); return SM_FIN_STOP; }
         if (grow && (!sm_mslot_reserve(E, S, S->pos + KV_AHEAD < E->max_ctx ? S->pos + KV_AHEAD : E->max_ctx) || !(nx = sm_meng_dec_enc(E, S, S->pos)))) return SM_FIN_ERROR;
+        const bool yl = g->yield && *g->yield; // 已經要讓出：不餵 t，快照停在 prompt + 已生成的前一個位置，下一段才能從那裡接（sn_cont）
+        if (yl) { sm_batch_cancel(nx); nx = NULL; }
         if (nx) sm_meng_dec_run(E, S, nx, t);
         if (out) out[*got] = t;
         ++*got;
-        int fin = cb && !cb(ctx, t) ? SM_FIN_CALLBACK : *got >= g->max_tokens ? SM_FIN_LENGTH : g->yield && *g->yield ? SM_FIN_YIELD : -100;
+        int fin = cb && !cb(ctx, t) ? SM_FIN_CALLBACK : *got >= g->max_tokens ? SM_FIN_LENGTH : yl || (g->yield && *g->yield) ? SM_FIN_YIELD : -100;
         if (fin == -100 && !nx) fin = SM_FIN_CTX;
         if (fin != -100) {
             if (nx && !sm_meng_dec_wait(E, S, nx)) return SM_FIN_ERROR;
