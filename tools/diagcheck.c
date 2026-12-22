@@ -8,8 +8,8 @@
 static volatile int *nullp;
 static int stack_eat(int d) { // 遞迴到 stack 用完（測 sigaltstack）
     volatile char pad[4096];
-    pad[0] = (char)d;
-    return d > 1000000 ? pad[0] : stack_eat(d + 1) + pad[0];
+    pad[d & 4095] = (char)d; // 索引不是常數：否則編譯器把 pad 縮成一個位元組，stack 上限 64 MB（make 會調高）時吃不完
+    return d > 1000000 ? pad[d & 4095] : stack_eat(d + 1) + pad[d & 4095];
 }
 
 static void scenario(const char *name) {
