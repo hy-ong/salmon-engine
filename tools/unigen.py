@@ -1,5 +1,5 @@
-# 產生 src/unicode_tab.h：tokenizer 切詞用的 Unicode 類別（字母 L、標記 M、數字 N、空白）區間表
-# 用法：python3 tools/unigen.py > src/unicode_tab.h
+# 產生 src/core/unicode_tab.h：tokenizer 切詞用的 Unicode 類別（字母 L、標記 M、數字 N、空白）區間表
+# 用法：python3 tools/unigen.py > src/core/unicode_tab.h
 import sys, unicodedata
 
 def ranges(pred):

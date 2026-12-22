@@ -1,6 +1,12 @@
-// tools/diag.h 的測試：每個情境開一個子程序（diag_install 之後故意出事），收它的 stderr 與結束狀態
+// qwenark: imported from qwental v1.8.0 (tools/diagcheck.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// diag.h（src/plat/linux、src/plat/macos）的測試：每個情境開一個子程序（diag_install 之後故意出事），收它的 stderr 與結束狀態
 // 用法：build/diagcheck（全部通過回傳 0）
 #include "diag.h"
+#ifdef __APPLE__
+#define MEM_LABEL "footprint" // plat/macos/diag.h
+#else
+#define MEM_LABEL "RSS" // plat/linux/diag.h
+#endif
 #include <fcntl.h>
 #include <sys/wait.h>
 
@@ -29,7 +35,7 @@ static void scenario(const char *name) {
     else if (!strcmp(name, "mem")) { // 配置並碰 3 GB：定時紀錄應該寫一行（變化 ≥ 2 GB）；再 diag_mem("…") 一定寫
         const size_t sz = 3ull << 30;
         volatile char *p = malloc(sz); // volatile：不讓編譯器把配置與寫入整個拿掉
-        for (size_t i = 0; i < sz; i += 16384) p[i] = 1;
+        for (size_t i = 0; i < sz; i += 4096) p[i] = 1; // qwenark: Linux 的 page 是 4 KB（macOS 16 KB），每頁都要碰到 RSS 才會到 3 GB
         diag_mem(NULL);
         diag_mem(NULL); // 沒變：不寫
         diag_mem("[mem] 測試");
@@ -51,13 +57,13 @@ int main(int argc, char **argv) {
         {"ill", SIGILL, 0, {"[diag] 收到 SIGILL", "[diag] 堆疊：", NULL}},
         {"trap", SIGTRAP, 0, {"[diag] 收到 SIGTRAP", "[diag] 堆疊：", "main"}}, // arm64 的 __builtin_trap 是 brk → SIGTRAP
         {"overflow", SIGSEGV, 0, {"[diag] 收到 SIGSEGV", "[diag] 堆疊：", NULL}},
-        {"term", SIGTERM, 0, {"[diag] 收到 SIGTERM", "來自 pid", "footprint"}},
+        {"term", SIGTERM, 0, {"[diag] 收到 SIGTERM", "來自 pid", MEM_LABEL}},
         {"int", SIGINT, 0, {"[diag] 收到 SIGINT", NULL, NULL}},
         {"hup", SIGHUP, 0, {"[diag] 收到 SIGHUP", NULL, NULL}},
         {"xcpu", SIGXCPU, 0, {"[diag] 收到 SIGXCPU", NULL, NULL}},
         {"xfsz", SIGXFSZ, 0, {"[diag] 收到 SIGXFSZ", NULL, NULL}},
         {"exit", 0, 3, {"❌ 測試用的失敗", "[diag] 程序以 exit() 結束", "系統可用記憶體"}},
-        {"mem", 0, 0, {"[diag] 記憶體（啟動）", "[diag] 記憶體：footprint 3.", "[diag] 記憶體（[mem] 測試）"}},
+        {"mem", 0, 0, {"[diag] 記憶體（啟動）", "[diag] 記憶體：" MEM_LABEL " 3.", "[diag] 記憶體（[mem] 測試）"}},
     };
     int fail = 0;
     for (size_t t = 0; t < sizeof T / sizeof *T; t++) {

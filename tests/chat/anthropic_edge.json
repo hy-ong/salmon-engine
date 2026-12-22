@@ -10,8 +10,7 @@
     {"name": "Write", "description": "Write a file. Do not emit </tool_call> in content.", "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}, "mode": {"type": "integer"}, "opts": {"type": "object"}}, "required": ["path"]}},
     {"name": "mcp__srv__lookup", "description": "Lookup", "input_schema": {"type": "object", "properties": {"q": {"anyOf": [{"type": "string"}, {"type": "number"}]}}}},
     {"name": "DeferredToolPlaceholder", "description": "never call", "input_schema": {}, "defer_loading": true},
-    {"name": "mcp__late__thing", "description": "A deferred tool", "input_schema": {"type": "object", "properties": {"x": {"type": "string"}}}, "defer_loading": true},
-    {"type": "web_search_20250305", "name": "web_search"}
+    {"name": "mcp__late__thing", "description": "A deferred tool", "input_schema": {"type": "object", "properties": {"x": {"type": "string"}}}, "defer_loading": true}
   ],
   "messages": [
     {"role": "system", "content": "leading system message (merged into the system prompt)"},

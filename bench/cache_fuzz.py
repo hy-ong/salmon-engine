@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-# 快取 / 狀態重用的壓力測試（找「重用了錯的狀態 → 答非所問」）。一個指令跑完：
-#   bench/cache_fuzz.py [--model iq3s|sc117|DIR] [--out DIR] [--scale 1.0] [--seed 1] [--verify 1] [--quick]
+# 快取 / 狀態重用的壓力測試（找「重用了錯的狀態 → 答非所問」）。從 qwental 的 bench/cache_fuzz.py 移植到 qwenark（CUDA、DGX Spark、Linux）。
+# 只用標準函式庫。一個指令跑完：
+#   bench/cache_fuzz.py [--model sc117|iq3s|DIR] [--out DIR] [--full | --scale 1.0] [--seed 1] [--verify 1] [--url URL]
+# 預設是小的版本（舊的 --quick，約幾分鐘）；--full 是 qwental 原本的完整工作量（數十分鐘）。也可用環境變數
+# QW_FUZZ_FULL=1、QW_FUZZ_SCALE=<倍數>。
 # Phase A：開一個所有功能都開著的 server（--parallel 16、SSD 快取、逼著常縮小 / 釋放 slot 的環境變數），跑像 Claude Code 的工作量：
 #   主對話一輪一輪變長（上一輪的回答 + tool_use，再加 500–6000 token 的 tool_result）、幾波同時開始的 subagent（共用約 12K 的
 #   tools + system 前綴，各自 2–3 輪）、旁邊的短請求、用戶端在 prefill 中途斷線再重送同一個請求、閒置超過 QW_SHRINK_IDLE 的空檔、
@@ -8,8 +11,17 @@
 #   server 開 QW_VERIFY_REUSE（閒置時從頭重算比對 logits）與 QW_CACHE_DBG，log 存在 OUT/serverA.log。
 # Phase B：停掉 A，開 --parallel 1、沒有 SSD 快取、QW_NO_REUSE=1 的 server，逐一重送 A 的每個請求，比對輸出文字。
 # 最後印摘要：不一致的請求、它在 A 用了哪些重用機制（[reuse] / [par] / [verify] 的 log）。
-# GPU 安全：同一時間只載入一個模型；每個 server 都用 lockf build/gpu.lock 包住，A 完全停掉之後才開 B。port 預設 8081。
-import argparse, http.client, json, os, random, re, signal, subprocess, sys, threading, time
+# GPU 安全：同一時間只載入一個模型（約 84 GB）；每個 server 都用 flock ~/qwenark-gpu.lock 包住（--lock），
+# A 完全停掉之後才開 B。port 預設自動找一個空的。
+#
+# qwenark 與 qwental 的差別（不是靜默拿掉，而是這樣處理）：
+#   - 環境變數照 engine.h 的約定傳（QW_SLOT_MEM_GB、QW_SHRINK_IDLE、QW_IDLE_SNAPS、QW_VERIFY_REUSE、QW_MAX_WAIT_S、QW_LOG_ID）；
+#     QW_CACHE_DBG、QW_CACHE_GB、QW_NO_REUSE、QW_NO_CACHE 是 qwental Metal engine 的，CUDA engine 還沒有的話就沒作用：
+#     Phase B 仍然靠 --parallel 1 + --cache-dir "" 當基準，摘要的機制次數（看 log 字串）可能是 0。
+#   - --int8：qwenark-serve 有這個旗標，CUDA engine 沒實作時就沒作用（選用，預設關）。
+#   - --url（或 QW_URL）：用已經在跑的 server，不自己開 / 停（那時 server 的環境變數與 --parallel 要自己設好；
+#     沒有 server log，除非給 --logA）。A、B 用同一個 URL 時，B 只是在同一個 server 上逐一重送。
+import argparse, http.client, json, os, random, re, shutil, signal, socket, subprocess, sys, threading, time, urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -23,32 +35,51 @@ def main_repo():  # worktree 裡沒有 models/：用主 checkout 的
 
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--model", default="iq3s", help="iq3s（models/iq3s-gguf）、sc117（models/sc117-gguf）或 GGUF 目錄")
+ap.add_argument("--model", default="sc117", help="sc117（models/sc117-gguf，Spark 上的那個）、iq3s（models/iq3s-gguf）或 GGUF 目錄")
 ap.add_argument("--out", default=None, help="輸出目錄（預設 build/cache_fuzz/<時間>）")
-ap.add_argument("--port", type=int, default=8081)
+ap.add_argument("--port", type=int, default=0, help="自己開 server 時的 port（0 = 自動找空的）")
+ap.add_argument("--url", default=os.environ.get("QW_URL", ""), help="用已經在跑的 server（例如 http://127.0.0.1:8081），不自己開")
+ap.add_argument("--logA", default="", help="--url 時：Phase A server 的 log（摘要用）")
+ap.add_argument("--lock", default=os.environ.get("QW_GPU_LOCK", os.path.expanduser("~/qwenark-gpu.lock")), help="GPU 鎖檔（flock）")
 ap.add_argument("--seed", type=int, default=1)
-ap.add_argument("--scale", type=float, default=1.0, help="工作量倍數（輪數、subagent 數）")
+ap.add_argument("--scale", type=float, default=float(os.environ.get("QW_FUZZ_SCALE", "1.0")), help="工作量倍數（輪數、subagent 數；QW_FUZZ_SCALE）")
 ap.add_argument("--verify", type=int, default=1, help="QW_VERIFY_REUSE=N（0 = 不開）")
-ap.add_argument("--quick", action="store_true", help="很小的版本（確認流程用，約 3–5 分鐘）")
+ap.add_argument("--quick", action="store_true", help="很小的版本（預設就是；留著相容）")
+ap.add_argument("--full", action="store_true", default=os.environ.get("QW_FUZZ_FULL", "") not in ("", "0"),
+                help="qwental 原本的完整工作量（數十分鐘；QW_FUZZ_FULL=1）")
 ap.add_argument("--phase", default="AB", help="A、B 或 AB（B 只重送 OUT/phaseA.jsonl）")
 ap.add_argument("--envA", action="append", default=[], help="Phase A 另外的環境變數 K=V（可多次；例如關掉某個機制做二分）")
 ap.add_argument("--envB", action="append", default=[], help="Phase B 另外的環境變數 K=V（例如 QW_NO_SPEC=1）")
 ap.add_argument("--only", default="", help="Phase B 只重送這些 seq（逗號分隔）")
 ap.add_argument("--bname", default="phaseB", help="Phase B 結果的檔名（OUT/<bname>.jsonl），對照不同設定時用")
-ap.add_argument("--int8", action="store_true", help="兩個 server 都加 --int8（使用者的 launcher 有開）")
-ap.add_argument("--serve", default=os.path.join(ROOT, "build", "qwental-serve"))
+ap.add_argument("--int8", action="store_true", help="兩個 server 都加 --int8（CUDA engine 沒實作時沒作用）")
+ap.add_argument("--serve", default=os.environ.get("QW_SERVE", os.path.join(ROOT, "build", "qwenark-serve")))
 args = ap.parse_args()
 
 REPO = main_repo()
 MODEL = {"iq3s": "models/iq3s-gguf", "sc117": "models/sc117-gguf"}.get(args.model, args.model)
 if not os.path.isabs(MODEL):
     MODEL = os.path.join(ROOT, MODEL) if os.path.isdir(os.path.join(ROOT, MODEL)) else os.path.join(REPO, MODEL)
-LOCK = os.path.join(REPO, "build", "gpu.lock")
+LOCK = args.lock
 OUT = os.path.abspath(args.out or os.path.join(ROOT, "build", "cache_fuzz", time.strftime("%m%d-%H%M%S")))
 os.makedirs(OUT, exist_ok=True)
-HOST = "127.0.0.1"
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+if args.url:
+    _u = urllib.parse.urlsplit(args.url)
+    HOST, PORT = _u.hostname or "127.0.0.1", _u.port or 80
+else:
+    HOST, PORT = "127.0.0.1", args.port or free_port()
 SHRINK_IDLE = 5
-QUICK = args.quick
+QUICK = not args.full
 SC = args.scale * (0.35 if QUICK else 1.0)
 
 
@@ -59,41 +90,67 @@ def log(*a):
 # ---------------------------------------------------------------- server
 class Server:
     def __init__(self, name, extra_args, env):
-        self.name, self.logp = name, os.path.join(OUT, f"server{name}.log")
+        self.name, self.logp, self.p = name, os.path.join(OUT, f"server{name}.log"), None
+        if args.url:  # 用已經在跑的 server：不開、不停
+            log(f"server {name}: 用 {args.url}（不自己開；環境變數 {' '.join(k + '=' + v for k, v in env.items())} 與 {' '.join(extra_args)} 要自己設）")
+            self.logp = args.logA if name == "A" and args.logA else ""
+            self.wait_health(60)
+            return
+        if not os.access(args.serve, os.X_OK): raise SystemExit(f"沒有 {args.serve}（先 make），或用 --url 指定已經在跑的 server")
+        if not os.path.isdir(MODEL): raise SystemExit(f"沒有模型目錄 {MODEL}")
+        if not shutil.which("flock"): raise SystemExit("找不到 flock（util-linux）")
         e = dict(os.environ)
         e.update({"QW_GGUF": MODEL, "QW_GGUF_PARTS": "all"})
         e.update(env)
-        cmd = ["lockf", LOCK, args.serve, "--gguf", MODEL, "--port", str(args.port), "--stats-file", ""] + extra_args + (["--int8"] if args.int8 else [])
+        cmd = ["flock", LOCK, args.serve, "--gguf", MODEL, "--port", str(PORT), "--stats-file", ""] + extra_args + (["--int8"] if args.int8 else [])
         log(f"server {name}: {' '.join(k + '=' + v for k, v in env.items())} {' '.join(cmd)}")
         self.f = open(self.logp, "w")
         self.p = subprocess.Popen(cmd, stdout=self.f, stderr=subprocess.STDOUT, env=e, cwd=ROOT, start_new_session=True)
+        self.wait_health(900)  # 含等 GPU 鎖
+
+    def wait_health(self, limit):
         t0 = time.time()
         while True:
-            if self.p.poll() is not None: raise SystemExit(f"server {name} 結束了（{self.p.returncode}），看 {self.logp}")
+            if self.p and self.p.poll() is not None: raise SystemExit(f"server {self.name} 結束了（{self.p.returncode}），看 {self.logp}")
             try:
-                c = http.client.HTTPConnection(HOST, args.port, timeout=2)
+                c = http.client.HTTPConnection(HOST, PORT, timeout=2)
                 c.request("GET", "/health")
                 if c.getresponse().status == 200: break
             except Exception: pass
-            if time.time() - t0 > 900: self.stop(); raise SystemExit(f"server {name} 15 分鐘還沒起來")
+            if time.time() - t0 > limit: self.stop(); raise SystemExit(f"server {self.name} {limit} 秒還沒起來")
             time.sleep(1)
-        log(f"server {name} 起來了（{time.time() - t0:.0f} s）")
+        log(f"server {self.name} 起來了（{time.time() - t0:.0f} s）")
 
     def stop(self):
+        if not self.p: return  # --url：不是我們開的
         if self.p.poll() is None:
-            try: os.killpg(self.p.pid, signal.SIGTERM)  # lockf 與 server 同一個 process group
+            try: os.killpg(self.p.pid, signal.SIGTERM)  # flock 與 server 同一個 process group（flock 不會把信號轉給 server）
             except ProcessLookupError: pass
             try: self.p.wait(60)
             except subprocess.TimeoutExpired:
                 os.killpg(self.p.pid, signal.SIGKILL)
                 self.p.wait()
+        try: os.killpg(self.p.pid, 0)  # flock 結束了，server 可能還在（同一組）
+        except (ProcessLookupError, PermissionError): pass
+        else:
+            t0 = time.time()
+            while time.time() - t0 < 60:
+                try: os.killpg(self.p.pid, 0)
+                except (ProcessLookupError, PermissionError): break
+                time.sleep(0.5)
+            else:
+                try: os.killpg(self.p.pid, signal.SIGKILL)
+                except ProcessLookupError: pass
         self.f.close()
-        while subprocess.run(["pgrep", "-f", f"qwental-serve.*--port {args.port}"], capture_output=True).stdout.strip(): time.sleep(0.5)
+        t0 = time.time()
+        while subprocess.run(["pgrep", "-f", f"qwenark-serve.*--port {PORT}( |$)"], capture_output=True).stdout.strip():
+            if time.time() - t0 > 60: log(f"⚠️ port {PORT} 上還有 qwenark-serve（不是這次開的？）"); break
+            time.sleep(0.5)
         log(f"server {self.name} 停了")
 
 
 def http_json(method, path, body=None, timeout=3600):
-    c = http.client.HTTPConnection(HOST, args.port, timeout=timeout)
+    c = http.client.HTTPConnection(HOST, PORT, timeout=timeout)
     c.request(method, path, json.dumps(body).encode() if body is not None else None, {"Content-Type": "application/json"})
     r = c.getresponse()
     d = r.read()
@@ -117,7 +174,7 @@ def post_msg(body):
 
 def cancel_mid(body, delay):  # 串流送出，delay 秒後直接關掉連線（多半還在 prefill）
     b = dict(body, stream=True)
-    c = http.client.HTTPConnection(HOST, args.port, timeout=600)
+    c = http.client.HTTPConnection(HOST, PORT, timeout=600)
     c.request("POST", "/v1/messages", json.dumps(b).encode(), {"Content-Type": "application/json"})
     time.sleep(delay)
     try: c.sock.shutdown(2)
@@ -318,7 +375,9 @@ def summary():
     A = {json.loads(l)["seq"]: json.loads(l) for l in open(os.path.join(OUT, "phaseA.jsonl"))}
     pb = os.path.join(OUT, args.bname + ".jsonl")
     B = {json.loads(l)["seq"]: json.loads(l) for l in open(pb)} if os.path.exists(pb) else {}
-    lines = open(os.path.join(OUT, "serverA.log"), errors="replace").read().splitlines() if os.path.exists(os.path.join(OUT, "serverA.log")) else []
+    la = args.logA if args.url else os.path.join(OUT, "serverA.log")
+    lines = open(la, errors="replace").read().splitlines() if la and os.path.exists(la) else []
+    if not lines: print("（沒有 Phase A 的 server log：機制次數與 [verify] 都是 0；--url 時用 --logA 指定）")
     rid = {}
     for l in lines:
         m = re.match(r"\[req\] #(\d+) (\S+) slot (-?\d+) prompt (\d+) cached (\d+)", l)

@@ -1,10 +1,11 @@
+// qwenark: imported from qwental v1.8.0 (tools/chatcheck.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
 // chat template 對照：讀 request JSON（OpenAI 格式，或 -a 表示 Anthropic 格式），印出排好的 prompt
 // 用法：build/chatcheck 檔案 [-a] [-m]（-m：保留特殊 token 字面前的 QW_TOK_PLAIN 標記；預設拿掉，方便和 Jinja 的結果比對）
 // 檔案若是 {"body": {...}} 的擷取格式，取 body。CHAT_THINK_UNASKED=1：沒指定思考的 Anthropic 請求也思考
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../src/chat.h"
+#include "chat.h"
 
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "用法：%s 檔案 [-a] [-m]\n", argv[0]); return 2; }
