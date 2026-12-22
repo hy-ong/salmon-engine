@@ -136,6 +136,7 @@ int main(int argc, char **argv) {
         int st[2] = {0, 0};
         double tm[3] = {0};
         int got = sm_engine_generate_mtp(e, ids, n, ngen, out, st, tm);
+        if (got < 0) { fprintf(stderr, "SALMON_MTP 失敗：generate_mtp 出錯或後端未支援\n"); sm_engine_close(e); return 1; }
         printf("生成：");
         for (int i = 0; i < got; i++) printf("%d%s", out[i], i + 1 < got ? "," : "\n");
         printf("MTP：%d 輪、猜中 %d 次（%.1f%%），每輪平均產出 %.2f 個 token；每輪 GPU %.2f ms\n", st[0], st[1],
@@ -227,7 +228,9 @@ int main(int argc, char **argv) {
         float *dlc = malloc(248320 * 4);
         memcpy(dlc, dl, 248320 * 4);
         uint8_t *a = malloc((size_t)48 * 2 * REC);
-        memcpy(a, sm_engine_trace_buf(e, 0), (size_t)48 * 2 * REC);
+        const void *ta = sm_engine_trace_buf(e, 0);
+        if (!ta) { fprintf(stderr, "SALMON_PAR_TR 失敗：沒有逐層 trace（後端未支援，或沒設 SALMON_TRACE）\n"); sm_engine_close(e); return 1; }
+        memcpy(a, ta, (size_t)48 * 2 * REC);
         setenv("SALMON_SLOTS", "3", 1);
         const int TB = atoi(getenv("SALMON_PAR_TR")) > 1 ? atoi(getenv("SALMON_PAR_TR")) : 1; // SALMON_PAR_TR=k：同一個 prompt k 份一起，各欄都與 decode 比
         int sidv[8];
@@ -243,6 +246,7 @@ int main(int argc, char **argv) {
         if (!plg) return 1;
         for (int q = 0; q < TB; q++) printf("第 %d 欄 logits：%s\n", q, memcmp(plg + (size_t)q * 248320, dlc, 248320 * 4) ? "不同" : "相同");
         const uint8_t *c0 = sm_engine_trace_buf(e, 0);
+        if (!c0) { fprintf(stderr, "SALMON_PAR_TR 失敗：並發的一步沒有逐層 trace\n"); sm_engine_close(e); return 1; }
         for (int q = 0; q < TB; q++) {
         const uint8_t *c = c0 + (size_t)q * 48 * 2 * REC;
         printf("第 %d 欄：", q);
@@ -672,14 +676,18 @@ int main(int argc, char **argv) {
         const int reps = atoi(getenv("SALMON_VB_BENCH")) > 0 ? atoi(getenv("SALMON_VB_BENCH")) : 10;
         double pm = 0;
         if (!sm_engine_prefill(e, ids, n - 8, NULL, &pm)) return 1;
-        sm_engine_vb_bench(e, ids + n - 8, 1, 2);
-        for (int k = 2; k <= 8; k++) sm_engine_vb_bench(e, ids + n - 8, k, 1); // 暖機（編譯）
+        for (int k = 1; k <= 8; k++) // 暖機（編譯）
+            if (sm_engine_vb_bench(e, ids + n - 8, k, k == 1 ? 2 : 1) < 0) {
+                fprintf(stderr, "SALMON_VB_BENCH 失敗：驗證 %d 個 token 出錯或後端未支援\n", k);
+                sm_engine_close(e);
+                return 1;
+            }
         for (double tw = sm_now(); sm_now() - tw < 1.5;) sm_engine_vb_bench(e, ids + n - 8, 8, 1); // 讓 GPU 時脈拉起來
         if (getenv("SALMON_VB_PROF")) { // SALMON_VB_PROF=k：驗證 k 個 token 一次，逐 dispatch 計時，依 kernel 名稱加總
             const int k = atoi(getenv("SALMON_VB_PROF"));
             sm_gpu *g = sm_engine_gpu(e);
             sm_profile_enable(g, true);
-            sm_engine_vb_bench(e, ids + n - 8, k, 1);
+            if (sm_engine_vb_bench(e, ids + n - 8, k, 1) < 0) { fprintf(stderr, "SALMON_VB_PROF 失敗：驗證 %d 個 token 出錯\n", k); sm_engine_close(e); return 1; }
             const int nd = sm_profile_count(g);
             typedef struct { const char *name; double us; int cnt; } agg;
             agg a[256];
@@ -707,6 +715,7 @@ int main(int argc, char **argv) {
         printf("context %d；", n - 8);
         for (int k = 1; k <= 8; k++) {
             const double t = sm_engine_vb_bench(e, ids + n - 8, k, reps);
+            if (t < 0) { fprintf(stderr, "\nSALMON_VB_BENCH 失敗：驗證 %d 個 token 出錯\n", k); sm_engine_close(e); return 1; }
             if (k == 1) t1 = t;
             printf(" %d:%.2f", k, t);
         }
@@ -947,14 +956,14 @@ int main(int argc, char **argv) {
         fclose(f);
     }
     if (getenv("SALMON_HCTEST")) {
-        sm_engine_hctest(e, getenv("SALMON_HCTEST"));
+        const int rc = sm_engine_hctest(e, getenv("SALMON_HCTEST"));
         sm_engine_close(e);
-        return 0;
+        return rc ? 1 : 0;
     }
     if (getenv("SALMON_KBENCH")) {
-        sm_engine_kbench(e, 48);
+        const int rc = sm_engine_kbench(e, 48);
         sm_engine_close(e);
-        return 0;
+        return rc ? 1 : 0;
     }
     if (getenv("SALMON_PROFILE")) {
         // 多跑幾步，取最後一步的每個 dispatch 時間，依 kernel 名稱加總

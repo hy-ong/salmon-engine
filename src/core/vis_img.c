@@ -11,6 +11,7 @@ _Static_assert((int)SM_VIS_E_ARG == (int)VIS_E_ARG && (int)SM_VIS_E_FORMAT == (i
 
 const char *sm_vis_strerror(int err) {
     if (err == SM_VIS_E_NOVIS) return "this model has no vision weights (no *Vision.strata / mmproj in the model directory)";
+    if (err == SM_VIS_E_UNSUPPORTED) return "image input is not supported by this engine backend yet (the model has vision weights, but they are not used)";
     if (err == SM_VIS_E_GPU) return "vision encoder failed on the GPU (weights, memory or kernel)";
     if (err == SM_VIS_E_ARG) return "invalid image argument (max_tokens must be 64..16384)";
     return vis_strerror(err);

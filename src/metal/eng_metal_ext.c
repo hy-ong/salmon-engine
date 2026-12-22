@@ -59,11 +59,12 @@ bool sm_engine_vis_available(const sm_engine *e) {
     if (m && m->vis) sm_mext_unsupported(X_VIS_FILE, "圖片輸入（模型目錄有 vision 權重，不使用）");
     return false;
 }
+static int vis_err(const sm_engine *e) { return !e ? SM_VIS_E_ARG : sm_engine_model(e)->vis ? SM_VIS_E_UNSUPPORTED : SM_VIS_E_NOVIS; }
 int sm_engine_vis_submit(sm_engine *e, sm_vis_img *p) { // p 不論成敗都由引擎釋放
     sm_vis_img_free(p);
-    return e ? SM_VIS_E_NOVIS : SM_VIS_E_ARG;
+    return vis_err(e);
 }
-int sm_engine_vis_poll(sm_engine *e, int h) { (void)h; return e ? SM_VIS_E_NOVIS : SM_VIS_E_ARG; }
+int sm_engine_vis_poll(sm_engine *e, int h) { (void)h; return vis_err(e); }
 bool sm_engine_vis_get(sm_engine *e, int h, int r0, sm_img *out) { (void)e; (void)h; (void)r0; (void)out; return false; }
 void sm_engine_vis_release(sm_engine *e, int h) { (void)e; (void)h; }
 void sm_engine_vis_stats(const sm_engine *e, long long *encoded, long long *hits) {
@@ -83,8 +84,8 @@ double sm_engine_vb_bench(sm_engine *e, const int32_t *toks, int k, int reps) { 
     sm_mext_unsupported(X_VB, "一次驗證多個 token（vb_bench）");
     return -1;
 }
-void sm_engine_kbench(sm_engine *e, int reps) { (void)e; (void)reps; sm_mext_unsupported(X_KBENCH, "kbench"); }
-void sm_engine_hctest(sm_engine *e, const char *dir) { (void)e; (void)dir; sm_mext_unsupported(X_HCTEST, "hctest"); }
+int sm_engine_kbench(sm_engine *e, int reps) { (void)e; (void)reps; sm_mext_unsupported(X_KBENCH, "kbench"); return -1; }
+int sm_engine_hctest(sm_engine *e, const char *dir) { (void)e; (void)dir; sm_mext_unsupported(X_HCTEST, "hctest"); return -1; }
 int sm_engine_df_test(sm_engine *e, const float *feats, const int32_t *toks, int n, int npr) {
     (void)e; (void)feats; (void)toks; (void)n; (void)npr;
     sm_mext_unsupported(X_DF, "df_test（DFlash2）");

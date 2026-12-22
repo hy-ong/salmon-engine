@@ -706,6 +706,7 @@ static int persist_offsets(const char *u, size_t n, size_t *offs) {
 
 // ---- 圖片（vision）
 static bool VIS_OK;                   // 模型目錄有 vision 權重（main 啟動時查一次；HTTP 執行緒只讀）
+static int VIS_ERR = SM_VIS_E_NOVIS;  // VIS_OK 是 false 時的原因：模型沒有 vision 權重，或後端未支援（同上，之後只讀）
 // 每張圖的 token 上限預設 4096（HF 是 16384）：encoder 是整張圖的全 attention，4096 → 1.74 s、16384 → 21.7 s，編碼期間別人的 decode 約慢一半
 // （INTERFACES 4.5 / 4.6 的 Spark 實測）；4096 涵蓋 2048×2048 以內的圖不縮小
 enum { IMG_MAX_TOKENS_DEF = 4096 };
@@ -772,7 +773,7 @@ static int b64_decode(const char *s, size_t n, int k, uint8_t **out, size_t *on,
 // 請求裡的圖片 → token 數（probe）。bytes[k] / n[k] = 解碼後的位元組（呼叫端 free），gh / gw = merge 之後的格數。
 // 回傳 0 或 HTTP 狀態碼（m 為訊息）
 static int vis_probe_all(const chat_req *r, uint8_t **bytes, size_t *nb, int *gh, int *gw, char *m, size_t mn) {
-    if (!VIS_OK) { snprintf(m, mn, "%s", sm_vis_strerror(SM_VIS_E_NOVIS)); return 400; }
+    if (!VIS_OK) { snprintf(m, mn, "%s", sm_vis_strerror(VIS_ERR)); return 400; }
     if (r->nimg > SM_IMG_MAX) { snprintf(m, mn, "too many images: %d > %d maximum", r->nimg, SM_IMG_MAX); return 400; }
     for (int k = 0; k < r->nimg; k++) {
         const int c = b64_decode(r->img[k].b64, r->img[k].n, k, &bytes[k], &nb[k], m, mn);
@@ -3330,8 +3331,11 @@ int main(int argc, char **argv) {
     EOT = sm_tok_special(TK, "<|endoftext|>");
     // 圖片輸入（只看 vision 檔的檔頭；權重第一張圖才載入）。par_loop 還沒開：這裡就是 engine 執行緒
     sm_vis_set_max_pixels(IMG_MAX_PIXELS); // probe / prep 之後只讀
-    VIS_OK = sm_engine_vis_available(E) && sm_tok_special(TK, "<|vision_start|>") >= 0 && sm_tok_special(TK, "<|vision_end|>") >= 0;
+    const bool vis_avail = sm_engine_vis_available(E);
+    if (mm->vis && !vis_avail) VIS_ERR = SM_VIS_E_UNSUPPORTED;
+    VIS_OK = vis_avail && sm_tok_special(TK, "<|vision_start|>") >= 0 && sm_tok_special(TK, "<|vision_end|>") >= 0;
     if (VIS_OK) fprintf(stderr, "vision：可以收圖片（JPEG / PNG，每張最多 %d 個 token、%.0f MB、%lld 像素）\n", IMG_MAX_TOKENS, IMG_MAX_BYTES / 1048576.0, IMG_MAX_PIXELS);
+    else if (VIS_ERR == SM_VIS_E_UNSUPPORTED) fprintf(stderr, "vision：模型目錄有 vision 權重，但 %s 後端尚未支援圖片輸入：帶圖片的請求回 400\n", sm_engine_backend_name());
     else fprintf(stderr, "vision：模型目錄沒有 vision 權重（*Vision.strata / mmproj-*.gguf）：帶圖片的請求回 400\n");
     { // 思考收尾的 token（</think> 是特殊 token，encode 會認出來）
         const int nw = sm_tok_encode(TK, WRAP_TEXT, strlen(WRAP_TEXT), NULL, 0), nc = sm_tok_encode(TK, CLOSE_TEXT, strlen(CLOSE_TEXT), NULL, 0);

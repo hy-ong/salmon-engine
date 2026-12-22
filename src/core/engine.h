@@ -72,9 +72,9 @@ void sm_engine_set_cache_dir(sm_engine *e, const char *dir); // 持久化前綴�
 int sm_engine_pos(const sm_engine *e);
 sm_gpu *sm_engine_gpu(sm_engine *e);
 double sm_engine_last_gpu_ms(const sm_engine *e);
-// 各段的穩態時間（真實權重、同一段連續跑 reps 次）
-void sm_engine_kbench(sm_engine *e, int reps);
-void sm_engine_hctest(sm_engine *e, const char *dir); // hyper-connection 的 kernel 測試（輸入輸出寫到 dir）
+// 各段的穩態時間（真實權重、同一段連續跑 reps 次）。0 = 成功、−1 = 失敗或後端未支援
+int sm_engine_kbench(sm_engine *e, int reps);
+int sm_engine_hctest(sm_engine *e, const char *dir); // hyper-connection 的 kernel 測試（輸入輸出寫到 dir）；0 = 成功、−1 = 失敗或後端未支援
 int sm_engine_df_test(sm_engine *e, const float *feats, const int32_t *toks, int n, int npr); // DFlash2 離線測試 // prefill 各部分的微基準（在最後一段的資料上）
 
 // 除錯（SALMON_TRACE）：驗證與 decode 逐層比對
@@ -224,6 +224,7 @@ enum {
     SM_VIS_E_NOMEM = -7,     // 主機記憶體不夠
     SM_VIS_E_NOVIS = -8,     // 模型目錄沒有 vision 權重（Ultra 的 *Vision.strata、GGUF 的 mmproj）
     SM_VIS_E_GPU = -9,       // 權重載入、GPU 記憶體或 kernel 失敗（細節寫在 stderr 的 [vision] 行）
+    SM_VIS_E_UNSUPPORTED = -10, // 模型有 vision 權重，但這個後端還不支援圖片輸入
 };
 enum { SM_VIS_MIN_TOKENS = 64, SM_VIS_MAX_TOKENS = 16384 }; // 每張圖的 token 數（HF preprocessor_config）
 const char *sm_vis_strerror(int err);

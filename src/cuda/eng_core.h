@@ -362,6 +362,6 @@ bool eng_pf_fwd_ms(eng *E, const eng_pfseq *q, int nq, unsigned fl);
 // 算法同 decode（eng_core.c）
 bool eng_mixer_lm(eng *E, int n, float *const *h, const float *const *out, const float *const *ii);
 const void *eng_pf_mid(const eng *E, int k);
-void eng_kbench(eng *E, int reps);
+int eng_kbench(eng *E, int reps); // 0 = 成功、−1 = 失敗
 bool eng_capture(eng *E, const eng_seq *q, int nq, unsigned fl, cudaGraphExec_t *ex); // kbench 用：capture + instantiate（不進快取）
 eng *sm_engine_eng(sm_engine *e); // engine_cuda.c：sm_engine 底下的 eng（refcmp 用）

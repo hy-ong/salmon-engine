@@ -43,10 +43,10 @@ static double time_graph(eng *E, eng_slot *S, int T, unsigned mask, int reps) {
     return best / reps * 1e3; // µs
 }
 
-void eng_kbench(eng *E, int reps) {
+int eng_kbench(eng *E, int reps) {
     if (reps < 1) reps = 20;
     eng_slot *S = &E->slots[0];
-    if (!S->live && !eng_slot_alloc(E, S)) return;
+    if (!S->live && !eng_slot_alloc(E, S)) return -1;
     if (S->pos < 1) { // 至少要有一個位置（attention）
         int32_t t = 760;
         memcpy(E->in_tok, &t, 4);
@@ -54,7 +54,7 @@ void eng_kbench(eng *E, int reps) {
         eng_fwd(E, &q, 1, 0);
     }
     const int T = getenv("SALMON_KBENCH_T") ? atoi(getenv("SALMON_KBENCH_T")) : 1;
-    if (!eng_kv_reserve(E, S, S->pos + 4 * reps * T + 64)) return;
+    if (!eng_kv_reserve(E, S, S->pos + 4 * reps * T + 64)) return -1;
     double b_dnp = 0, b_dno = 0, b_atp = 0, b_ato = 0, b_sh = 0, b_exp = 0;
     double b_hc = 0, b_rt = 0;
     for (int l = 0; l < SM_LAYERS; l++) {
@@ -94,16 +94,20 @@ void eng_kbench(eng *E, int reps) {
     const int ns = (int)(sizeof sec / sizeof sec[0]);
     printf("各段的時間（T = %d，位置 %d，每段單獨一個 graph、重播 %d 次）\n\n| 段 | µs / 步 | MB / 步 | 有效 GB/s |\n|---|---|---|---|\n", T, S->pos, reps);
     double tot_us = 0, tot_b = 0;
+    bool ok = true;
     for (int i = 0; i < ns; i++) {
         const double us = time_graph(E, S, T, sec[i].m, reps);
+        if (us < 0) ok = false; // 原因 time_graph 已寫在 stderr
         tot_us += us;
         tot_b += sec[i].bytes;
         printf("| %s | %.1f | %.1f | %.0f |\n", sec[i].name, us, sec[i].bytes / 1e6, sec[i].bytes > 0 ? sec[i].bytes / us / 1e3 : 0);
         fflush(stdout);
     }
     const double full = time_graph(E, S, T, KB_ALL, reps);
+    if (full < 0) ok = false;
     printf("| **各段合計** | %.1f | %.1f | %.0f |\n| **整步（一個 graph）** | %.1f | | %.0f |\n\n", tot_us, tot_b / 1e6, tot_b / tot_us / 1e3, full,
            tot_b / full / 1e3);
     printf("整步 %.2f ms → %.1f tok/s（T = %d：%.1f token/s）；讀取量 %.2f GB / 步；頻寬上限（262 GB/s）%.1f 步/s\n", full / 1e3, 1e6 / full, T,
            T * 1e6 / full, tot_b / 1e9, 262e9 / tot_b);
+    return ok ? 0 : -1;
 }

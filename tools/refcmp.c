@@ -401,7 +401,7 @@ static void mode_speed(sm_engine *e, int ctx) {
     const double w = (sm_now() - t1) * 1e3;
     printf("## 速度（context %d）\nprefill %d 個 token：%.0f ms（%.0f tok/s）\ndecode %d 個（裝置端迴圈，一個 graph）：GPU %.1f ms → %.2f tok/s；牆鐘 %.1f ms → %.2f tok/s\n", ctx, ctx,
            pw * 1e3, ctx / pw, got - 1, gms, (got - 1) / gms * 1e3, w, (got - 1) / w * 1e3);
-    if (getenv("REFCMP_KBENCH")) sm_engine_kbench(e, 24);
+    if (getenv("REFCMP_KBENCH") && sm_engine_kbench(e, 24) < 0) { printf("kbench 失敗\n"); FAILS++; }
     free(ids);
 }
 

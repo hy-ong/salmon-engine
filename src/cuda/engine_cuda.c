@@ -336,7 +336,7 @@ int sm_engine_generate_mtp(sm_engine *e, const int32_t *prompt, int np, int n, i
     note("generate_mtp");
     return -1;
 }
-void sm_engine_hctest(sm_engine *e, const char *dir) { (void)e; (void)dir; note("hctest"); }
+int sm_engine_hctest(sm_engine *e, const char *dir) { (void)e; (void)dir; note("hctest"); return -1; }
 // 第一次要用時載入 DFlash2（沒有打包檔 → NULL：照一般 decode）
 static eng_df *df_get(sm_engine *e) {
     if (!e->df_tried) {
@@ -1816,7 +1816,7 @@ bool sm_engine_par_bad(sm_engine *e, int sid) {
 }
 
 // ---------------------------------------------------------------- 各段的時間（SALMON_KBENCH）：見 eng_bench.c
-void sm_engine_kbench(sm_engine *e, int reps) { eng_kbench(&e->E, reps); }
+int sm_engine_kbench(sm_engine *e, int reps) { return eng_kbench(&e->E, reps); }
 
 // ---------------------------------------------------------------- vision：圖片 → embedding（eng_vis.c）
 bool sm_engine_vis_available(const sm_engine *e) { return e && e->E.m->vis; }
