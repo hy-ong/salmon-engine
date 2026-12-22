@@ -102,6 +102,10 @@ $(BUILD)/dispatch: bench/dispatch.c $(BUILD)/gpu_metal.o src/gpu.h | $(BUILD)
 $(BUILD)/dqtest: tools/dqtest.c $(BUILD)/gpu_metal.o kernels/moe_iq.metal kernels/iq_tables.metal src/gpu.h | $(BUILD)
 	$(CC) $(CFLAGS) tools/dqtest.c $(BUILD)/gpu_metal.o -o $@ $(LDLIBS)
 
+Q4_KERNELS := $(addprefix kernels/q4_,$(addsuffix .metal,base dense hc gdn ple moe attn mm))
+$(BUILD)/q4test: tools/q4test.c $(BUILD)/gpu_metal.o $(Q4_KERNELS) src/gpu.h | $(BUILD)
+	$(CC) $(CFLAGS) tools/q4test.c $(BUILD)/gpu_metal.o -o $@ $(LDLIBS)
+
 $(BUILD)/ggmtest: tools/ggmtest.c $(BUILD)/gpu_metal.o kernels/qmv_ggm.metal kernels/moe_iq.metal kernels/iq_tables.metal src/gpu.h | $(BUILD)
 	$(CC) $(CFLAGS) tools/ggmtest.c $(BUILD)/gpu_metal.o -o $@ $(LDLIBS)
 
