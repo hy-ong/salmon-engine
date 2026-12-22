@@ -2,7 +2,7 @@
 //   eng_core.c   ：權重、slot、forward（這個檔的 sm_meng_* / sm_mslot_*）
 //   eng_cache.c  ：前綴快取（快照、別的 slot、SSD；sm_mc_*）
 //   engine_metal.c：engine.h 的基本 API 與單一對話（step / prefill / generate / generate_ex）
-// 並發（par_*）、MTP、vision 在各自的檔，私有狀態掛在 sm_engine 的 par / mtp / vis，關閉時由 *_close 釋放。
+// 並發（par_*）、MTP、vision 在各自的檔，私有狀態並發的掛在 sm_engine 的 par，關閉時由 sm_mpar_free 釋放。
 // 數值照 CUDA 後端（src/cuda/eng_core.c 的 encode，GGUF 分支）；kernel 在 kernels/q4_*.metal。只支援 GGUF Q8_0（SM_SRC_GGUF）。
 // 所有函式都在引擎執行緒呼叫，同步執行完才回傳（回傳後 CPU 可以直接讀寫 buffer）
 #pragma once
@@ -96,6 +96,15 @@ typedef struct sm_mslot {
     int nsnap;
 } sm_mslot;
 static inline int32_t *sm_mslot_toks(const sm_mslot *S) { return (int32_t *)S->hist.ptr + 2; }
+// 遞迴狀態各段的 CPU 指標（st = slot 或快照的 buffer，li = 第幾個 DeltaNet 層）；全是 FP32
+static inline float *sm_mst_S(const sm_buf *st, int li) { return (float *)((char *)st->ptr + (size_t)li * SM_M_SBYTES); }          // [32][128][128]
+static inline float *sm_mst_conv(const sm_buf *st, int li) { return (float *)((char *)st->ptr + (size_t)SM_M_NLIN * SM_M_SBYTES + (size_t)li * SM_M_CONVB); } // [3][8192]
+static inline float *sm_mst_ple(const sm_buf *st) { return (float *)((char *)st->ptr + (size_t)SM_M_NLIN * (SM_M_SBYTES + SM_M_CONVB)); } // [9][8192]
+// KV 各段在一層的 buffer 裡的位元組位移（容量 cap 個 token）；一個 token 的大小：K 1024、V 1024（FP16）、rawk 256（BF16）；kblk 每 4 個 token 256（FP16）
+static inline size_t sm_mkv_K(int cap) { (void)cap; return 0; }
+static inline size_t sm_mkv_V(int cap) { return (size_t)cap * 1024; }
+static inline size_t sm_mkv_rawk(int cap) { return (size_t)cap * 2048; }
+static inline size_t sm_mkv_kblk(int cap) { return (size_t)cap * 2304; }
 
 // ---------------------------------------------------------------- eng_core.c
 const char *sm_merr(void);
@@ -105,9 +114,9 @@ void sm_meng_close(sm_meng *E);
 bool sm_mbind_mat(sm_meng *E, const sm_mat *m, sm_mmat *o); // 模型的矩陣 / 小 tensor → buffer
 bool sm_mbind_vec(sm_meng *E, sm_t t, sm_mref *o);
 
-sm_mslot *sm_mslot_new(sm_meng *E, int id);                 // 失敗回傳 NULL（sm_merr）
+sm_mslot *sm_mslot_new(sm_meng *E, int ctx);                // KV 容量至少 ctx 個 token（0 = 之後 reserve 才配）；id 由呼叫端設。失敗回傳 NULL（sm_merr）
 void sm_mslot_free(sm_mslot *S);
-bool sm_mslot_alloc(sm_meng *E, sm_mslot *S);               // 就地配置（S 已歸零、id 已設；已配置就不做事）
+bool sm_mslot_alloc(sm_meng *E, sm_mslot *S);               // release 過的再配置（已配置就不做事；KV 由 reserve 配）
 void sm_mslot_release(sm_mslot *S);                         // 放掉全部記憶體（S 本身不 free，之後可以再 alloc）
 void sm_mslot_reset(sm_mslot *S);                           // pos = 0、遞迴狀態歸零（KV、快照不動）
 bool sm_mslot_reserve(sm_meng *E, sm_mslot *S, int need);   // KV 至少放得下 need 個 token（長大時複製前 pos 個）
@@ -136,7 +145,7 @@ enum {
 // logits 有 NaN / inf 的段：S->bad = true（函式仍回傳 true）。回傳 false = 失敗（sm_merr），slot 的狀態不能再用（要 reset 或還原快照）
 bool sm_meng_fwd(sm_meng *E, const sm_mseq *q, int nq, unsigned fl);
 static inline float *sm_meng_logits(const sm_meng *E, int row) { return (float *)E->logits.ptr + (size_t)row * SM_VOCAB; }
-// 單一 slot：n = 1 走 decode kernel、n > 1 走 prefill kernel（自動切成 ≤ tmax 的段）。logits_last 非 NULL：最後一個 token 的 logits。0 = 成功、−1 = 失敗
+// 單一 slot（失敗回 −1；負的 token id = 圖片的虛擬 id，拒絕）：n = 1 走 decode kernel、n > 1 走 prefill kernel（自動切成 ≤ tmax 的段）。logits_last 非 NULL：最後一個 token 的 logits。0 = 成功、−1 = 失敗
 int sm_meng_forward(sm_meng *E, sm_mslot *S, const int *tok, int n, float *logits_last);
 
 // 編碼用的積木（concurrent batch；函式開頭假設輸入已可讀，結尾已下 barrier）。MTP 的那一層也用這些
@@ -156,11 +165,16 @@ void sm_me_moe(sm_menc *c, const sm_mlayer *L);             // x → out（pendi
 void sm_me_attn(sm_menc *c, const sm_mlayer *L, int nq, const sm_buf *const *kv, const int *cap, const int *pos, const int *n);
 
 // ---------------------------------------------------------------- struct sm_engine（engine_metal.c 開 / 關）
+// 分工：快照、SSD、還原、prefill 分段都在 eng_cache.c（單一對話與並發共用同一份），並發層直接呼叫 sm_mc_*，不要另寫一份。
+// KV 長大 / 縮小用 sm_mslot_reserve / sm_mslot_shrink（就地換 buffer，slot 指標不變）。
+// 沒有逐層 trace 結構（CUDA 的 eng_trace）：trace_buf / trace_bytes 維持 NULL / 0
+struct sm_mpar; // 並發層的私有狀態（並發層自己配置、定義 sm_mpar_free）
 struct sm_engine {
-    sm_meng E;
-    sm_mslot slots[SM_PAR_MAX];
+    sm_meng *E;
+    int max_ctx;
+    sm_mslot *slots[SM_PAR_MAX];     // open 時全部建好（沒配置記憶體的 live = false，用到才 sm_mslot_alloc）
     int nslots, cur;                 // cur：單一對話模式的 slot
-    bool par;                        // 用過 par_* API
+    bool par_on;                     // 用過 par_* API（並發層設）
     unsigned long long clk, nf_bad;  // nf_bad：位元 = slot 因 NaN / inf 丟掉過
     int persist[8], persist_a[8], npersist;
     int snapat[SM_PAR_SNAPAT_MAX], npin_at;
@@ -168,12 +182,9 @@ struct sm_engine {
     int xs_n;                        // 上一次 restore 從別的 slot 複製了幾個
     char cache_dir[1024], fp_model[96];
     long long dcs[SM_DC_NSTAT];
-    void *parx, *mtp, *vis;          // 並發 / MTP / vision 的私有狀態
+    struct sm_mpar *par;
 };
-// 選用的 hook（弱符號：沒有連進來就是 NULL）
-void sm_mpar_close(sm_engine *e) __attribute__((weak_import));
-void sm_mmtp_close(sm_engine *e) __attribute__((weak_import));
-void sm_mvis_close(sm_engine *e) __attribute__((weak_import));
+void sm_mpar_free(struct sm_mpar *p); // sm_engine_close 在 par 不是 NULL 時呼叫
 
 // ---------------------------------------------------------------- eng_cache.c（規則同 CUDA：engine_cuda.c 的 snap_* / dc_* / xs_copy / restore / pf_plan）
 enum { SM_M_CK = 64 };
