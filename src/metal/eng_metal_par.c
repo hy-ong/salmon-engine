@@ -124,6 +124,8 @@ static int begin(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int t
             perr("prompt 不能算");
             return -1;
         }
+    if (!sm_mslot_alloc(e->E, S)) { perr("配置 slot 失敗"); return -1; }
+    S->tag = tag; // par_tag 在配置之前呼叫，sm_mslot_alloc 會清掉
     const int start = sm_mc_restore(e, S, prompt, np, tag, cont);
     if (start < 0) { perr("還原前綴失敗"); return -1; }
     if (!sm_mslot_reserve(e->E, S, imin(np + P_MARGIN, e->max_ctx))) { perr("配置 KV 失敗"); return -1; }
@@ -431,8 +433,6 @@ static size_t shrink1(sm_engine *e, sm_mslot *S) { // 快照只留最長的幾�
         }
         snap_free(S, sh);
     }
-    for (int i = S->nsnap; i < SM_M_SNAPS; i++) // 備用的 buffer
-        if (S->snap[i].st.handle) { sm_buf_free(&S->snap[i].st); S->snap[i] = (sm_msnap){0}; }
     sm_mslot_shrink(e->E, S, imin(imax(S->kvlen, S->pos) + P_MARGIN, e->max_ctx)); // 失敗：留著原本的
     const size_t b1 = sm_mslot_used(S);
     return b0 > b1 ? b0 - b1 : 0;
