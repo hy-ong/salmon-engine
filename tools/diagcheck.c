@@ -50,7 +50,11 @@ int main(int argc, char **argv) {
         {"bus", SIGBUS, 0, {"[diag] 收到 SIGBUS", "[diag] 堆疊：", NULL}},
         {"fpe", SIGFPE, 0, {"[diag] 收到 SIGFPE", "[diag] 堆疊：", NULL}},
         {"ill", SIGILL, 0, {"[diag] 收到 SIGILL", "[diag] 堆疊：", NULL}},
-        {"trap", SIGTRAP, 0, {"[diag] 收到 SIGTRAP", "[diag] 堆疊：", "main"}}, // arm64 的 __builtin_trap 是 brk → SIGTRAP
+#ifdef __x86_64__ // __builtin_trap 是 ud2 → SIGILL
+        {"trap", SIGILL, 0, {"[diag] 收到 SIGILL", "[diag] 堆疊：", "main"}},
+#else // arm64：brk → SIGTRAP
+        {"trap", SIGTRAP, 0, {"[diag] 收到 SIGTRAP", "[diag] 堆疊：", "main"}},
+#endif
         {"overflow", SIGSEGV, 0, {"[diag] 收到 SIGSEGV", "[diag] 堆疊：", NULL}},
         {"term", SIGTERM, 0, {"[diag] 收到 SIGTERM", "來自 pid", PLAT_RSS_NAME}},
         {"int", SIGINT, 0, {"[diag] 收到 SIGINT", NULL, NULL}},
