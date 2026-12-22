@@ -308,11 +308,11 @@ static bool ple_load(eng *E) {
     // 結尾不是 4096 的倍數時，最後一段由 ple_reader 的 EINVAL 退回一般讀
     const uint64_t head = pt->off % 4096, lo = pt->off - head, rlen = head + pt->len;
     const double t0 = sm_now();
-    // 記憶體：eng_open 開頭的檢查已經算進表的大小（pleb）；這裡再看一次，表 + 暫存之後系統可用記憶體至少要留 QW_GPU_HEADROOM_GB
-    // （同 sm_dbuf_new 的規則；表不經 sm_dbuf_new，不算進 QW_GPU_MAX_GB 的計數，與以前 pinned 時相同）
+    // 記憶體：eng_open 開頭的檢查已經算進表的大小（pleb）；這裡再看一次，表 + 暫存之後系統可用記憶體至少要留 SALMON_GPU_HEADROOM_GB
+    // （同 sm_dbuf_new 的規則；表不經 sm_dbuf_new，不算進 SALMON_GPU_MAX_GB 的計數，與以前 pinned 時相同）
     plat_mem pm = {0};
     plat_meminfo(&pm);
-    const double hr = getenv("QW_GPU_HEADROOM_GB") && *getenv("QW_GPU_HEADROOM_GB") ? atof(getenv("QW_GPU_HEADROOM_GB")) * 1e9 : 8e9,
+    const double hr = getenv("SALMON_GPU_HEADROOM_GB") && *getenv("SALMON_GPU_HEADROOM_GB") ? atof(getenv("SALMON_GPU_HEADROOM_GB")) * 1e9 : 8e9,
                  needb = (double)pt->len + (double)PLE_NT * PLE_CHUNK + hr;
     if (pm.avail && pm.avail < needb)
         return fail("PLE 表 %.1f GB：系統可用記憶體 %.1f GB，不夠表 + 暫存 %.2f GB + 餘裕 %.0f GB", pt->len / 1e9, pm.avail / 1e9,
@@ -588,10 +588,10 @@ bool eng_hist_upload(eng *E, eng_slot *S, int n) {
 
 // ---------------------------------------------------------------- 一步 forward 的編碼
 static inline unsigned qf(const eng *E) { return E->pdl ? KQ_PDL : 0; }
-// 除錯（QW_SPLIT=hc,bf,rt,kq,moe）：那些 op 每列各算一次（找哪個 op 的結果跟 nb 有關）
+// 除錯（SALMON_SPLIT=hc,bf,rt,kq,moe）：那些 op 每列各算一次（找哪個 op 的結果跟 nb 有關）
 static bool split_on(const char *op) {
     static const char *v = (const char *)1;
-    if (v == (const char *)1) v = getenv("QW_SPLIT");
+    if (v == (const char *)1) v = getenv("SALMON_SPLIT");
     return v && strstr(v, op);
 }
 static void *gws(const eng *E) { return E->gws[E->s2_on]; } // 目前編碼的 stream 的 kq_gemm 工作區
@@ -609,7 +609,7 @@ static kops_qx qxo(void *buf, int K, int r) {
 // dense 投影。S8_K 且有 qx（producer 量化好的 x）時走 kq_gemm_qx：每列的結果只跟 (N, K) 有關，跟 T、跟同一批還有哪些列無關
 // （所以並發、驗證與單獨 decode 的每一列逐位元相同）；依 (T, 形狀) 用 dp4a 或 tensor core，權重只讀一次；工作區依 stream 分開
 // （分支可以同時跑）。其他（非 S8_K、沒有 qx）每 KQ_NB_MAX 列一組走 kq_matvec_ex（FP32 的 x）。
-// kq_split（QW_SPLIT=kq、QW_BATCH_SPLIT）：逐列算（除錯）
+// kq_split（SALMON_SPLIT=kq、SALMON_BATCH_SPLIT）：逐列算（除錯）
 static bool mv_ex(eng *E, const eng_wq *W, const float *x, int ldx, const kq_qx *qx, float *y, int ldy, const float *scale, int T,
                   unsigned acc) {
     if (!ldx) ldx = W->K;
@@ -766,7 +766,7 @@ static bool trace_resid(eng *E, const float *inj, float *dst) {
 
 #define ON(b) (E->kb_mask & (b))
 // graph 裡的分支：互不相依的小 matvec 放到第二條 stream 同時跑（capture 時 event 分叉 / 合併）
-static bool fork_on(void) { static int v = -1; if (v < 0) v = !getenv("QW_NO_FORK"); return v; }
+static bool fork_on(void) { static int v = -1; if (v < 0) v = !getenv("SALMON_NO_FORK"); return v; }
 static bool fork_(eng *E) {
     if (!fork_on() || E->s2_on) return true;
     CU(cudaEventRecord(E->evf, E->s));
@@ -803,8 +803,8 @@ static bool encode(eng *E, const eng_seq *q, int nq, unsigned fl, bool from_host
     // 驗證的 attention 一起算時與逐 token decode 不是逐位元相同（捨入不同，refcmp verify 的門檻是 top-1 相同、KL < 0.01；
     // qwental 1.8.0 的驗證也不是逐位元相同）。HC（kops_hcf）每個 token 的結果與 T 無關、routed MoE（kq_sxmoe）每格只跟這格的輸入
     // 有關，任何 T 都逐位元相同（見 hc、moe）。
-    // QW_BATCH_SPLIT=1：dense 每列各算（除錯）
-    E->kq_split = split_on("kq") || (nq > 1 && getenv("QW_BATCH_SPLIT"));
+    // SALMON_BATCH_SPLIT=1：dense 每列各算（除錯）
+    E->kq_split = split_on("kq") || (nq > 1 && getenv("SALMON_BATCH_SPLIT"));
     // 多序列（E->nsq > 0，eng_fwd_async 已把表上傳到 E->sq_d）：每個 slot 1 個 token 的那些序列，狀態相關的 kernel 一次做全部（grid 帶序列維）；
     // 其他序列（一段 prefill）照舊每個 slot 各自算
     // 驗證的多序列（E->nvs > 0，表已上傳：段 E->sq_d、列 E->vq_d）：狀態相關的 kernel 一次做全部 slot，每個 slot 的結果與各自算逐位元相同
@@ -1037,7 +1037,7 @@ static void mkkey(gkey *k, const eng_seq *q, int nq, unsigned fl, int ns) {
 static bool ms_setup(eng *E, const eng_seq *q, int nq, unsigned fl, gkey *k) {
     E->nsq = E->nvs = 0;
     E->msv = false;
-    if (nq < 2 || (fl & (EF_VERIFY | EF_TRACE)) || getenv("QW_NO_MS")) return true;
+    if (nq < 2 || (fl & (EF_VERIFY | EF_TRACE)) || getenv("SALMON_NO_MS")) return true;
     int ns = 0;
     for (int i = 0; i < nq; i++) {
         if (q[i].n != 1) continue;
@@ -1061,7 +1061,7 @@ static bool ms_setup(eng *E, const eng_seq *q, int nq, unsigned fl, gkey *k) {
 static bool vms_setup(eng *E, const eng_seq *q, int nq, unsigned fl) {
     E->nvs = E->vnmax = 0;
     E->vmsv = false;
-    if (nq < 2 || !(fl & EF_VERIFY) || (fl & EF_TRACE) || getenv("QW_NO_MS") || getenv("QW_NO_VMS")) return true;
+    if (nq < 2 || !(fl & EF_VERIFY) || (fl & EF_TRACE) || getenv("SALMON_NO_MS") || getenv("SALMON_NO_VMS")) return true;
     int nr = 0;
     for (int i = 0; i < nq; i++) {
         const eng_slot *S = q[i].s;
@@ -1114,7 +1114,7 @@ static bool capture_fwd(eng *E, const eng_seq *q, int nq, unsigned fl, cudaGraph
 
 static bool use_graph(void) {
     static int v = -1;
-    if (v < 0) v = !(getenv("QW_NO_GRAPH") && atoi(getenv("QW_NO_GRAPH")));
+    if (v < 0) v = !(getenv("SALMON_NO_GRAPH") && atoi(getenv("SALMON_NO_GRAPH")));
     return v;
 }
 
@@ -1158,11 +1158,11 @@ static bool fwd_main(eng *E, const eng_seq *q, int nq, unsigned fl) {
     gkey k;
     mkkey(&k, q, nq, fl, ns);
     if (!ms_setup(E, q, nq, fl, &k) || !vms_setup(E, q, nq, fl)) return false;
-    // 並發時的 graph（W45）：列數 > QW_GRAPH_ROWS（預設不限）或有序列超過 1 個 token（並發 MTP 的驗證：每步各 slot 的列數組合都不同，capture 划不來；
-    // QW_GRAPH_MIX=1 照樣 capture）時直接送 kernel
+    // 並發時的 graph（W45）：列數 > SALMON_GRAPH_ROWS（預設不限）或有序列超過 1 個 token（並發 MTP 的驗證：每步各 slot 的列數組合都不同，capture 划不來；
+    // SALMON_GRAPH_MIX=1 照樣 capture）時直接送 kernel
     static int grows = -1, gmix = -1;
-    if (grows < 0) grows = getenv("QW_GRAPH_ROWS") ? atoi(getenv("QW_GRAPH_ROWS")) : E_BMAX;
-    if (gmix < 0) gmix = getenv("QW_GRAPH_MIX") ? atoi(getenv("QW_GRAPH_MIX")) : 0;
+    if (grows < 0) grows = getenv("SALMON_GRAPH_ROWS") ? atoi(getenv("SALMON_GRAPH_ROWS")) : E_BMAX;
+    if (gmix < 0) gmix = getenv("SALMON_GRAPH_MIX") ? atoi(getenv("SALMON_GRAPH_MIX")) : 0;
     bool mixq = false;
     for (int i = 0; nq > 1 && i < nq; i++) mixq |= q[i].n > 1;
     if (!use_graph() || (nq > 1 && (T > grows || (mixq && !gmix)))) return encode(E, q, nq, fl, true);
@@ -1214,7 +1214,7 @@ bool eng_sync(eng *E) {
 
 bool eng_fwd(eng *E, const eng_seq *q, int nq, unsigned fl) {
     cudaEvent_t a = NULL, b = NULL;
-    const bool tm = !getenv("QW_NO_TIMING");
+    const bool tm = !getenv("SALMON_NO_TIMING");
     if (tm) { cudaEventCreate(&a); cudaEventCreate(&b); cudaEventRecord(a, E->s); }
     bool ok = eng_fwd_async(E, q, nq, fl);
     if (tm) cudaEventRecord(b, E->s);
@@ -1322,10 +1322,10 @@ bool eng_loop_launch(eng *E, eng_slot *S, const kops_samp *sp) {
 bool eng_open(eng *E, const char *model_dir, int max_ctx, int nslots, char *err, size_t errlen) {
     E->max_ctx = max_ctx;
     E->kb_mask = KB_ALL;
-    // PDL 預設開（QW_PDL=0 關）。以 PDL launch 的 kernel 在讀前一個 kernel 的輸出之前要先 griddepcontrol.wait，wait 之前不寫全域記憶體。
+    // PDL 預設開（SALMON_PDL=0 關）。以 PDL launch 的 kernel 在讀前一個 kernel 的輸出之前要先 griddepcontrol.wait，wait 之前不寫全域記憶體。
     // 9a052aa 在 Qwen3.6 的 decode 看到 PDL＋第二條 stream 偶爾不逐位元相同，根因沒找到；那份 encode 與 kernel 在 f845cf9 換成 Qwen4。
     // Qwen4 重測：一般 decode 與 MTP 推測解碼在 PDL 開時每步 logits 每次都相同、也與 PDL 關相同；q4_vs_strata（含 batch == alone）通過
-    E->pdl = !(getenv("QW_PDL") && !atoi(getenv("QW_PDL")));
+    E->pdl = !(getenv("SALMON_PDL") && !atoi(getenv("SALMON_PDL")));
     kops_set_pdl(E->pdl);
     eng_set_pdl(E->pdl);
     E->g = sm_gpu_open();
@@ -1366,7 +1366,7 @@ bool eng_open(eng *E, const char *model_dir, int max_ctx, int nslots, char *err,
     E->slots = calloc((size_t)nslots, sizeof(eng_slot));
     for (int i = 0; i < nslots; i++) E->slots[i].id = i;
     plat_meminfo(&pm);
-    // slot 的記憶體上限由 serve 決定（SLOT_BUDGET：QW_SLOT_MEM_GB，再照 QW_MEM_LEVEL_MIN 調整）；engine 不另算
+    // slot 的記憶體上限由 serve 決定（SLOT_BUDGET：SALMON_SLOT_MEM_GB，再照 SALMON_MEM_LEVEL_MIN 調整）；engine 不另算
     fprintf(stderr, "[engine] 開好：%.1f 秒；MemAvailable %.1f GB\n", sm_now() - t0, pm.avail / 1e9);
     return true;
 }

@@ -102,7 +102,7 @@ int main(void) {
            t_graph[1] * 1e3 / NK);
     CHECK(t_graph[0] > 0 && t_graph[1] > 0, "graph 計時失敗");
 
-    // ---- 預算：超過 QW_GPU_MAX_GB 的配置要被拒絕（不真的配置）
+    // ---- 預算：超過 SALMON_GPU_MAX_GB 的配置要被拒絕（不真的配置）
     sm_dbuf big;
     CHECK(!sm_dbuf_new(g, sm_gpu_budget(g) + 1, &big), "超過預算的配置應該失敗");
     printf("超過預算的配置被拒絕：%s\n", sm_gpu_error());

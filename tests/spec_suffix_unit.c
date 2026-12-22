@@ -11,13 +11,13 @@ static int fails;
 static const sm_suf_cfg C = {.on = true, .m = 8, .lng = 20, .skip_on = true};
 
 static void test_env(void) {
-    const char *vars[] = {"QW_SUFFIX", "QW_SUF_M", "QW_SUF_LONG", "QW_DF_NOSKIP"};
+    const char *vars[] = {"SALMON_SUFFIX", "SALMON_SUF_M", "SALMON_SUF_LONG", "SALMON_DF_NOSKIP"};
     for (int i = 0; i < 4; i++) unsetenv(vars[i]);
     sm_suf_cfg c;
     sm_suf_cfg_env(&c);
     CHECK(c.on && c.m == 8 && c.lng == 20 && c.skip_on);
-    setenv("QW_SUFFIX", "0", 1);
-    setenv("QW_DF_NOSKIP", "1", 1);
+    setenv("SALMON_SUFFIX", "0", 1);
+    setenv("SALMON_DF_NOSKIP", "1", 1);
     sm_suf_cfg_env(&c);
     CHECK(!c.on && !c.skip_on);
     for (int i = 0; i < 4; i++) unsetenv(vars[i]);
@@ -72,7 +72,7 @@ static void test_short(void) {
     nd = 3;
     CHECK(!sm_suf_use(&C, &s, d3, &nd) && nd == 3 && d3[0] == 77);
     sm_suf_cfg c2 = C;
-    c2.m = 3; // 匹配 ≥ QW_SUF_M：後綴比 DFlash2 多就用
+    c2.m = 3; // 匹配 ≥ SALMON_SUF_M：後綴比 DFlash2 多就用
     nd = 3;
     CHECK(sm_suf_use(&c2, &s, d3, &nd) && nd == 7);
     int32_t d4[SM_SPEC_VBMAX] = {13, 14, 15, 50, 51, 10, 11};
@@ -107,7 +107,7 @@ static void test_recent(void) {
     CHECK(s.best_i == 20 && s.best_m == 10 && s.sf[0] == 70);
 }
 
-// 沒有匹配、ns < 4、QW_SUFFIX=0：沒有後綴
+// 沒有匹配、ns < 4、SALMON_SUFFIX=0：沒有後綴
 static void test_none(void) {
     const int32_t a[] = {1, 2, 3, 4, 5, 6, 7, 8};
     sm_suf s;

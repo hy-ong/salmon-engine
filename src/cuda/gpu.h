@@ -4,8 +4,8 @@
 // 依 docs/SPARK.md 的量測：
 //   - 權重、KV、activation 一律放 cudaMalloc（262 GB/s）；hostreg / malloc / managed / mmap 只有 163 GB/s
 //   - CPU 要碰的 buffer 用 cudaMallocHost（pinned，也是全速）
-//   - GB10 的 GPU 與 CPU 共用 121 GB：OOM 可能讓整台當掉，所以這裡記帳，超過 QW_GPU_MAX_GB（預設 100）或
-//     /proc/meminfo 的 MemAvailable − QW_GPU_HEADROOM_GB（預設 8）就拒絕配置
+//   - GB10 的 GPU 與 CPU 共用 121 GB：OOM 可能讓整台當掉，所以這裡記帳，超過 SALMON_GPU_MAX_GB（預設 100）或
+//     /proc/meminfo 的 MemAvailable − SALMON_GPU_HEADROOM_GB（預設 8）就拒絕配置
 //   - 一步 decode 一個 CUDA Graph（+ PDL）；kernel 依名稱從編進執行檔的表裡找（不用 NVRTC）
 #pragma once
 #include "gpu_api.h"
@@ -34,7 +34,7 @@ const char *sm_gpu_name(const sm_gpu *g);
 int sm_gpu_sm_count(const sm_gpu *g);
 void sm_gpu_mem_info(size_t *free_b, size_t *total_b); // cudaMemGetInfo
 size_t sm_gpu_allocated(const sm_gpu *g);              // 這個程序經由 sm_dbuf_new 配置的合計（bytes）
-size_t sm_gpu_budget(const sm_gpu *g);                 // 配置上限（QW_GPU_MAX_GB）
+size_t sm_gpu_budget(const sm_gpu *g);                 // 配置上限（SALMON_GPU_MAX_GB）
 bool sm_gpu_sync(sm_gpu *g);
 
 // ---- 裝置記憶體（cudaMalloc）

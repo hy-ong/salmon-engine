@@ -8,7 +8,7 @@
 #      M 一直在單獨推測解碼 / 一起 decode 之間切換，每次切換都在 M 的 slot 存一份跨請求接不上的快照（SW_FINISH / SW_PROMPT）
 #   3. M2 = M + M 的回答 + 一個 user 回合：看 usage.cache_read_input_tokens（= log 的「重用 R」）
 # 預期：M2 重用 ≥ len(M) − 64（prompt 結尾對齊 64 的檢查點還在）。舊版（只照 age 換）會被切換存的快照擠掉，重用很少或 0。
-# --snaps N = QW_PAR_SNAPS（每組 slot 的快照數；預設不設，照 snap_cap 算）。SSD 快取用每次新開的目錄（避免從 SSD 接上蓋掉問題）。
+# --snaps N = SALMON_PAR_SNAPS（每組 slot 的快照數；預設不設，照 snap_cap 算）。SSD 快取用每次新開的目錄（避免從 SSD 接上蓋掉問題）。
 # GPU 安全：server 用 flock ~/qwenark-gpu.lock 包住（qwenark: 原本 lockf build/gpu.lock）、port 8081、結束（含例外 / Ctrl-C）一定關掉。
 import argparse, http.client, json, os, re, signal, subprocess, sys, threading, time
 
@@ -21,7 +21,7 @@ ap.add_argument("--main", type=int, default=50000, help="主對話 prompt 的 to
 ap.add_argument("--gen", type=int, default=1500, help="主對話生成上限（要夠長，subagent 跑完前還在生成）")
 ap.add_argument("--rounds", type=int, default=3)
 ap.add_argument("--subs", type=int, default=3)
-ap.add_argument("--snaps", type=int, default=0, help="QW_PAR_SNAPS（0 = 不設）")
+ap.add_argument("--snaps", type=int, default=0, help="SALMON_PAR_SNAPS（0 = 不設）")
 ap.add_argument("--int8", action="store_true")
 ap.add_argument("--env", action="append", default=[], help="另外的環境變數 K=V")
 ap.add_argument("--out", default=None)
@@ -37,14 +37,14 @@ def log(*a): print(time.strftime("%H:%M:%S"), *a, flush=True)
 class Server:
     def __init__(self):
         self.logp = os.path.join(OUT, "server.log")
-        env = dict(os.environ, QW_CACHE_DBG="1")
-        if args.snaps: env["QW_PAR_SNAPS"] = str(args.snaps)
+        env = dict(os.environ, SALMON_CACHE_DBG="1")
+        if args.snaps: env["SALMON_PAR_SNAPS"] = str(args.snaps)
         for kv in args.env: k, v = kv.split("=", 1); env[k] = v
         cache = os.path.join(OUT, "cache")
         cmd = ["flock", LOCK,  # qwenark: Linux 用 flock（macOS 的 lockf 沒有）
                args.serve, "--gguf", args.model, "--port", str(args.port), "--ctx", "262144",
                "--cache-dir", cache, "--stats-file", ""] + (["--int8"] if args.int8 else [])
-        log("server:", " ".join(cmd), f"QW_PAR_SNAPS={args.snaps or '-'}")
+        log("server:", " ".join(cmd), f"SALMON_PAR_SNAPS={args.snaps or '-'}")
         self.f = open(self.logp, "w")
         self.p = subprocess.Popen(cmd, stdout=self.f, stderr=subprocess.STDOUT, env=env, cwd=ROOT, start_new_session=True)
         t0 = time.time()

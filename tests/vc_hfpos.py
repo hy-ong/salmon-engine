@@ -1,4 +1,4 @@
-# vision：引擎每列的 rope 位置（build/run 的 QW_VIS_TEST=pos 寫的 <名稱>.pos，int32 [n + 16][3]）對 HF transformers 的
+# vision：引擎每列的 rope 位置（build/run 的 SALMON_VIS_TEST=pos 寫的 <名稱>.pos，int32 [n + 16][3]）對 HF transformers 的
 # Qwen4MoeModel.get_rope_index / get_vision_position_ids（同一份 prompt 版面）逐值比，decode 的列對 HF 的 cache 位置 + rope_deltas，
 # 每對頻率用 (t, h, w) 的哪一個對 HF 的 Qwen4MoeTextRotaryEmbedding.recomposition_frequencies。
 # 用法：python vc_hfpos.py <案例檔> <pos 目錄>（要裝了 qwen4_moe 的 transformers，例如 VA 的 venv）

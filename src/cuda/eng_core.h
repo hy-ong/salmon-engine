@@ -206,7 +206,7 @@ typedef struct eng {
     eng_wq ple_key, ple_val; // PLE 的 key_proj [8192][2048]、value_proj [2048][2048]（S8_K）
     kops_w ple_nk, ple_nq, ple_nc, ple_cw;
     kops_ple_tab ple;
-    void *ple_dev;          // PLE 表（cudaMalloc；不經 sm_dbuf_new，同以前 pinned 時不算進 QW_GPU_MAX_GB 的計數）
+    void *ple_dev;          // PLE 表（cudaMalloc；不經 sm_dbuf_new，同以前 pinned 時不算進 SALMON_GPU_MAX_GB 的計數）
     void *sxdir;            // routed expert 的目錄（.strata S3 的複本，裝置；[SM_LAYERS][E_E] 筆 kq_sx_ent）
     // 工作區（裝置）
     sm_dbuf wsb;

@@ -29,7 +29,7 @@ struct sm_engine {
     eng E;
     int cur;            // 單一對話模式的 slot
     char cache_dir[1024];
-    bool trace;         // QW_TRACE：sm_engine_step 時記 trace
+    bool trace;         // SALMON_TRACE：sm_engine_step 時記 trace
     eng_trace *trace_h; // trace 的 host 複本
     // 前綴快取 / 並發
     bool par;           // 用過 par_* API（並發模式：存續接用的非 cross 快照）
@@ -57,9 +57,9 @@ struct sm_engine {
     int smr[E_BMAX];     // 各自的 logits 列（借用的位置）
     // 連續批次（sm_engine_par_pf_begin / sm_engine_par_pfstep）：各 slot 這次 prompt 的檢查點
     int cbck[SM_PAR_MAX][24], cbnck[SM_PAR_MAX];
-    eng_slot vslot; // QW_VERIFY_REUSE（eng_vr.c）：從頭重算用的 slot（編號 = slot 數，不與並發的 slot 共用）
+    eng_slot vslot; // SALMON_VERIFY_REUSE（eng_vr.c）：從頭重算用的 slot（編號 = slot 數，不與並發的 slot 共用）
     char fp_model[96]; // SSD 快取指紋的模型身分（GGUF：「|pf=<q8tc5|dec>|gguf=<主檔大小>-<檔頭雜湊>」；Ultra：空字串，指紋與以前相同）
-    bool pf_dec;       // GGUF 且 QW_GGUF_PF_DEC：prompt 逐 token 走 decode（測試用的參考路徑；指紋另記 pf=dec）
+    bool pf_dec;       // GGUF 且 SALMON_GGUF_PF_DEC：prompt 逐 token 走 decode（測試用的參考路徑；指紋另記 pf=dec）
     // vision：sm_engine_set_images 給的表，下一次以那個 slot 的 prompt 為輸入的呼叫（restore）取走。第 SM_PAR_MAX 格 = 單一對話模式（sid < 0）
     sm_img *pim[SM_PAR_MAX + 1];
     int pn[SM_PAR_MAX + 1];
@@ -78,7 +78,7 @@ static void note(const char *what) { // 每種呼叫第一次失敗時寫一行�
 }
 
 // GGUF 模型的身分（SSD 快取指紋用）：主檔大小 + 檔頭（metadata 與 tensor 表，[0, data0)）的 FNV-1a 64。
-// 狀態另由 prefill 的算法決定：kpf 的 Q8_0 / BF16 prefill 是 pf=q8tc5；QW_GGUF_PF_DEC（逐 token 走 decode）是 pf=dec。
+// 狀態另由 prefill 的算法決定：kpf 的 Q8_0 / BF16 prefill 是 pf=q8tc5；SALMON_GGUF_PF_DEC（逐 token 走 decode）是 pf=dec。
 // 以前（只有逐 token）寫的 pf=dec 檔不會被 kpf 路徑讀到。q8tc5（dsens，2026-12-17）：q8tc4 加上第 11–39 層 dense GEMM 的 activation 改單片 int8（eng_pf.c 的 PF_ONE_L），數值不同、舊檔不讀（失效一次）；
 // q8tc4：attention 的 qg 存 FP16、routed down 的 y 與殘差流 h 存區塊 int16，
 // 數值與 q8tc 不同，舊的 pf=q8tc 檔不讀（q8tc2、q8tc3 是沒上線的測試版，也不讀）
@@ -103,7 +103,7 @@ static bool fp_model_gguf(sm_engine *e, char *err, size_t errlen) {
 
 sm_engine *sm_engine_open(const char *model_dir, int max_ctx, char *err, size_t errlen) {
     sm_engine *e = calloc(1, sizeof *e);
-    int slots = getenv("QW_SLOTS") ? atoi(getenv("QW_SLOTS")) : 3;
+    int slots = getenv("SALMON_SLOTS") ? atoi(getenv("SALMON_SLOTS")) : 3;
     if (slots < 1) slots = 1;
     if (slots > SM_PAR_MAX) slots = SM_PAR_MAX;
     if (!eng_open(&e->E, model_dir, max_ctx, slots, err, errlen)) {
@@ -111,9 +111,9 @@ sm_engine *sm_engine_open(const char *model_dir, int max_ctx, char *err, size_t 
         free(e);
         return NULL;
     }
-    e->trace = getenv("QW_TRACE") != NULL;
-    e->pf_dec = e->E.gguf && getenv("QW_GGUF_PF_DEC");
-    if (e->pf_dec) fprintf(stderr, "[engine] QW_GGUF_PF_DEC：prompt 逐 token 走 decode（測試用）\n");
+    e->trace = getenv("SALMON_TRACE") != NULL;
+    e->pf_dec = e->E.gguf && getenv("SALMON_GGUF_PF_DEC");
+    if (e->pf_dec) fprintf(stderr, "[engine] SALMON_GGUF_PF_DEC：prompt 逐 token 走 decode（測試用）\n");
     if (e->E.gguf && !fp_model_gguf(e, err, errlen)) {
         eng_close(&e->E);
         free(e);
@@ -147,7 +147,7 @@ void sm_engine_close(sm_engine *e) {
 const char *sm_engine_backend_error(const sm_engine *e) { return e ? NULL : NOT_IMPL; } // NULL engine（單元測試）：照原本的訊息
 
 static eng_slot *cur(sm_engine *e) { return &e->E.slots[e->cur]; }
-// prefill 一段最多幾個 token（QW_GGUF_PF_DEC：pf_feed 逐 token 走 decode，一段不限）
+// prefill 一段最多幾個 token（SALMON_GGUF_PF_DEC：pf_feed 逐 token 走 decode，一段不限）
 static int pf_cap(const sm_engine *e) { return e->pf_dec ? INT_MAX / 2 : eng_pf_tmax(&e->E); }
 // sm_gen 的取樣設定 → kops_sample 的一列（top_k 的換算在 kops 裡，同 make_dist）
 static kops_samp ksamp(const sm_gen *g, unsigned long long rng) { return (kops_samp){{g->temperature, g->top_p, g->top_k}, rng}; }
@@ -210,7 +210,7 @@ static bool pf_feed(sm_engine *e, eng_slot *S, const int32_t *t, int n, bool lg,
                     unsigned long long *srng) {
     eng *E = &e->E;
     if (S->pos + n > E->max_ctx) return false;
-    if (e->pf_dec) { // QW_GGUF_PF_DEC（GGUF 的測試參考）：逐 token 走 decode（一次 1 個 token 的 forward；最後一個 token 的 logits 在第 0 列）
+    if (e->pf_dec) { // SALMON_GGUF_PF_DEC（GGUF 的測試參考）：逐 token 走 decode（一次 1 個 token 的 forward；最後一個 token 的 logits 在第 0 列）
         if (nmid) { eng_fail("GGUF：逐 token 的 prompt 沒有段中檢查點"); note("prefill"); return false; }
         if (S->nimg) { eng_fail("GGUF：逐 token 的 prompt 不支援圖片"); note("prefill"); return false; }
         double ms = 0;
@@ -388,7 +388,7 @@ static const int32_t *toks(const eng_slot *S) { return S->hist + 2; }
 
 static int snap_cap(sm_engine *e) {
     if (!e->par) return E_SNAP_MAX;
-    if (getenv("QW_PAR_SNAPS")) { int v = atoi(getenv("QW_PAR_SNAPS")); return v < 1 ? 1 : v > E_SNAP_MAX ? E_SNAP_MAX : v; }
+    if (getenv("SALMON_PAR_SNAPS")) { int v = atoi(getenv("SALMON_PAR_SNAPS")); return v < 1 ? 1 : v > E_SNAP_MAX ? E_SNAP_MAX : v; }
     int used = 0;
     for (int i = 0; i < e->E.nslots; i++) used += e->E.slots[i].live;
     int c = 24 / (used ? used : 1);
@@ -493,7 +493,7 @@ static uint32_t qwc_fp(const sm_engine *e) { // 狀態由模型與 prefill 的�
     char s[2048];
     // pf=tc：prefill 一律是 kpf（字串照舊，現有的檔還能讀；以前借 decode forward 算的 prefill 是 pf=dec，指紋不同、不會讀到）。
     // Ultra 的字串不變（e->fp_model 是空字串）；GGUF 另接模型身分（fp_model_gguf），Ultra 留下的檔不會被讀到
-    snprintf(s, sizeof s, "qwenark-cuda-1|%s|%s|pf=tc%s", getenv("QW_GGUF") ? getenv("QW_GGUF") : "", getenv("QW_GGUF_PARTS") ? getenv("QW_GGUF_PARTS") : "",
+    snprintf(s, sizeof s, "qwenark-cuda-1|%s|%s|pf=tc%s", getenv("SALMON_GGUF") ? getenv("SALMON_GGUF") : "", getenv("SALMON_GGUF_PARTS") ? getenv("SALMON_GGUF_PARTS") : "",
              e->fp_model);
     uint64_t h = 1469598103934665603ull;
     for (const char *c = s; *c; c++) h = (h ^ (uint8_t)*c) * 1099511628211ull;
@@ -503,8 +503,8 @@ static int last_eos_of(const eng_slot *S, int len) {
     for (int i = len - 1; i >= 0; i--) if (S->hist[2 + i] == E_EOS) return i + 1;
     return 1;
 }
-static double dc_lim(void) { return env_f("QW_CACHE_GB", 20) * 1e9; } // SSD 快取目錄的上限（位元組）
-static double evict_min(void) { return env_f("QW_EVICT_PERSIST_MIN", 4096); } // slot 釋放時至少這麼長的狀態才寫 SSD
+static double dc_lim(void) { return env_f("SALMON_CACHE_GB", 20) * 1e9; } // SSD 快取目錄的上限（位元組）
+static double evict_min(void) { return env_f("SALMON_EVICT_PERSIST_MIN", 4096); } // slot 釋放時至少這麼長的狀態才寫 SSD
 static void dc_add(sm_engine *e, int k, long long v) { __atomic_fetch_add(&e->dcs[k], v, __ATOMIC_RELAXED); }
 void sm_engine_dc_stats(sm_engine *e, long long out[SM_DC_NSTAT]) {
     for (int k = 0; k < SM_DC_NSTAT; k++) out[k] = e ? __atomic_load_n(&e->dcs[k], __ATOMIC_RELAXED) : 0;
@@ -741,7 +741,7 @@ static bool dc_write(sm_engine *e, eng_slot *S, int i, bool ev) {
     dc_add(e, SM_DC_WRITTEN, 1);
     dc_add(e, SM_DC_WRITE_BYTES, wb);
     fprintf(stderr, "[ssd] 寫入（%s slot %d）：%d 個 token，%.2f GB，%.0f ms\n", src, S->id, len, wb / 1e9, (sm_now() - t0) * 1e3);
-    if (getenv("QW_CACHE_DBG")) fprintf(stderr, "[cache] 寫 SSD：%d 個 token（%s）\n", len, path);
+    if (getenv("SALMON_CACHE_DBG")) fprintf(stderr, "[cache] 寫 SSD：%d 個 token（%s）\n", len, path);
     dc_trim_dir(e);
     return true;
 }
@@ -750,7 +750,7 @@ static int dc_find(sm_engine *e, const int32_t *prompt, int np, int min_len, cha
     DIR *d = opendir(e->cache_dir);
     if (!d) return 0;
     const uint32_t fp = qwc_fp(e);
-    if (dbg && getenv("QW_CACHE_DBG")) fprintf(stderr, "[cache] 找 SSD 檔：指紋 %08x\n", fp);
+    if (dbg && getenv("SALMON_CACHE_DBG")) fprintf(stderr, "[cache] 找 SSD 檔：指紋 %08x\n", fp);
     int best = 0;
     for (struct dirent *de; (de = readdir(d));) {
         unsigned long long h;
@@ -827,7 +827,7 @@ static int dc_load(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
     if (why) {
         dc_add(e, SM_DC_READ_FAILED, 1);
         fprintf(stderr, "[ssd] 讀回失敗（slot %d）：%s：%s\n", S->id, bn, why);
-        if (getenv("QW_CACHE_DBG")) fprintf(stderr, "[cache] SSD 檔讀取失敗：%s\n", bp);
+        if (getenv("SALMON_CACHE_DBG")) fprintf(stderr, "[cache] SSD 檔讀取失敗：%s\n", bp);
         snap_inval(e, S, 0);
         eng_slot_reset(E, S);
         S->kvlen = 0;
@@ -840,7 +840,7 @@ static int dc_load(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
     dc_add(e, SM_DC_READ_TOKENS, len);
     dc_add(e, SM_DC_READ_BYTES, rb);
     fprintf(stderr, "[ssd] 讀回（slot %d）：%d 個 token（原本已有 %d，prompt %d），%.2f GB，%.0f ms\n", S->id, len, min_len, np, rb / 1e9, (sm_now() - t0) * 1e3);
-    if (getenv("QW_CACHE_DBG")) fprintf(stderr, "[cache] 讀 SSD：%d 個 token\n", len);
+    if (getenv("SALMON_CACHE_DBG")) fprintf(stderr, "[cache] 讀 SSD：%d 個 token\n", len);
     return len;
 }
 
@@ -864,7 +864,7 @@ static int xs_copy(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
     S->exact = bl;
     S->kvlen = bl;
     snap_put(e, S);
-    if (getenv("QW_CACHE_DBG")) fprintf(stderr, "[cache] slot %d ← slot %d 的前綴 %d 個 token\n", S->id, bs, bl);
+    if (getenv("SALMON_CACHE_DBG")) fprintf(stderr, "[cache] slot %d ← slot %d 的前綴 %d 個 token\n", S->id, bs, bl);
     return bl;
 }
 
@@ -881,7 +881,7 @@ static void ck_save(sm_engine *e, eng_slot *S, const void *src, int pos, bool ex
 }
 static bool pf_range(sm_engine *e, eng_slot *S, const int32_t *prompt, int end, const int *ck, int nck, bool lg, unsigned lf, const sm_gen *sg,
                      unsigned long long *srng) {
-    const int cap = pf_cap(e), mmax = e->pf_dec ? 0 : E_PF_MID; // 逐 token（QW_GGUF_PF_DEC）：沒有段中檢查點，檢查點處切段（ck_save 存目前的狀態）
+    const int cap = pf_cap(e), mmax = e->pf_dec ? 0 : E_PF_MID; // 逐 token（SALMON_GGUF_PF_DEC）：沒有段中檢查點，檢查點處切段（ck_save 存目前的狀態）
     int ci = 0;
     while (ci < nck && ck[ci] <= S->pos) ci++;
     while (S->pos < end) {
@@ -980,7 +980,7 @@ static int restore(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
     eng *E = &e->E;
     *cont = false;
     e->xs_n = 0;
-    const bool no_reuse = getenv("QW_NO_REUSE") || getenv("QW_NO_CACHE");
+    const bool no_reuse = getenv("SALMON_NO_REUSE") || getenv("SALMON_NO_CACHE");
     if (!eng_slot_alloc(E, S)) return -1;
     const sm_img *im;
     int ni;
@@ -1050,7 +1050,7 @@ static int restore(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
 // restore 現在能直接還原到哪（同 restore 的選法：自己的快照 → 別的 slot（xs_copy）→ SSD），不動任何狀態。
 // serve 合併前綴（coal_plan）用：自己已經有的前綴比交接點長時，等別人算到那裡只是白等。圖片的對話（新舊）不估：回 0
 int sm_engine_par_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
-    if (!e || sid < 0 || sid >= e->E.nslots || np <= 1 || getenv("QW_NO_REUSE") || getenv("QW_NO_CACHE")) return 0;
+    if (!e || sid < 0 || sid >= e->E.nslots || np <= 1 || getenv("SALMON_NO_REUSE") || getenv("SALMON_NO_CACHE")) return 0;
     const eng_slot *S = &e->E.slots[sid];
     if (S->nimg) return 0;
     int have = 0;
@@ -1126,7 +1126,7 @@ static int gen_run1(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, co
     // 尾巴單獨一次 forward 也要讀一遍全部權重（6150 個 token 切成 6144 + 6 時，那 6 個要 ~0.1 秒），而讓出最多只晚這幾百個 token
     int ck[24];
     const int nck = pf_plan(e, start, start, np, ck);
-    const unsigned lf = e->par && eng_vr_on() ? EF_LOGITS | EF_LAST : 0; // 第一個 token 在裝置上取樣；QW_VERIFY_REUSE 要 host 的 logits
+    const unsigned lf = e->par && eng_vr_on() ? EF_LOGITS | EF_LAST : 0; // 第一個 token 在裝置上取樣；SALMON_VERIFY_REUSE 要 host 的 logits
     if (cont) {
         while (S->pos < np)
             if (!feed(e, S, prompt + S->pos, 1, lf, S->pos + 1 == np ? g : NULL, &rng)) { if (S->bad) poison(e, S); return SM_FIN_ERROR; }
@@ -1148,7 +1148,7 @@ static int gen_run1(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, co
     }
     S->kvlen = np;
     snap_put(e, S);
-    if (e->par && !S->nimg) eng_vr_capture(S->id, S->tag, prompt, np, E->lg_h); // QW_VERIFY_REUSE：並發模式單獨跑的 prompt（有圖的不驗：重算的 slot 沒有圖片表）
+    if (e->par && !S->nimg) eng_vr_capture(S->id, S->tag, prompt, np, E->lg_h); // SALMON_VERIFY_REUSE：並發模式單獨跑的 prompt（有圖的不驗：重算的 slot 沒有圖片表）
     st->prefill_ms = (sm_now() - t0) * 1e3;
     const double t1 = sm_now();
     int got = 0, fin = SM_FIN_LENGTH;
@@ -1280,7 +1280,7 @@ static eng_slot *par_slot(sm_engine *e, int sid) {
 
 int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, unsigned long long busy) {
     e->par = true;
-    const double now = sm_now(), age = env_f("QW_SLOT_AGE", 900);
+    const double now = sm_now(), age = env_f("SALMON_SLOT_AGE", 900);
     int best = -1, bc = -1, bloss = 0;
     for (int i = 0; i < e->E.nslots; i++) {
         eng_slot *S = &e->E.slots[i];
@@ -1338,7 +1338,7 @@ static bool par_prefill_to1(sm_engine *e, int sid, const int32_t *prompt, int np
                             unsigned long long *rng, int32_t *tok) {
     eng_slot *S = par_slot(e, sid);
     if (!S || np <= 0 || np + 2 >= e->E.max_ctx) return false;
-    const unsigned lf = !g || eng_vr_on() ? EF_LOGITS | EF_LAST : 0; // QW_VERIFY_REUSE 要 host 的 logits
+    const unsigned lf = !g || eng_vr_on() ? EF_LOGITS | EF_LAST : 0; // SALMON_VERIFY_REUSE 要 host 的 logits
     e->smn = 0;
     e->nf_bad &= ~(1ull << sid);
     S->used = ++e->clk;
@@ -1390,11 +1390,11 @@ const float *sm_engine_par_prefill(sm_engine *e, int sid, const int32_t *prompt,
     return sm_engine_par_prefill_to(e, sid, prompt, np, 0, &d, cached);
 }
 
-// B 個對話各一個 token；每組最多 E_BMAX 個一起算（一次 forward；QW_PAR_GROUP 可以改小）
+// B 個對話各一個 token；每組最多 E_BMAX 個一起算（一次 forward；SALMON_PAR_GROUP 可以改小）
 static int par_group(void) {
     static int g = 0;
     if (!g) {
-        g = getenv("QW_PAR_GROUP") ? atoi(getenv("QW_PAR_GROUP")) : E_BMAX;
+        g = getenv("SALMON_PAR_GROUP") ? atoi(getenv("SALMON_PAR_GROUP")) : E_BMAX;
         if (g < 1 || g > E_BMAX) g = E_BMAX;
     }
     return g;
@@ -1497,7 +1497,7 @@ int sm_engine_par_pf_begin(sm_engine *e, int sid, const int32_t *prompt, int np,
     if (cached) *cached = start;
     e->pf0[sid] = start;
     if (cont) { // 同 sm_engine_par_prefill_to：剩下的走 decode
-        const unsigned lf = eng_vr_on() ? EF_LOGITS : 0; // QW_VERIFY_REUSE 要 host 的 logits
+        const unsigned lf = eng_vr_on() ? EF_LOGITS : 0; // SALMON_VERIFY_REUSE 要 host 的 logits
         while (S->pos < np)
             if (!feed(e, S, prompt + S->pos, 1, lf, S->pos + 1 == np ? g : NULL, rng)) { if (S->bad) poison(e, S); return -1; }
         S->kvlen = np;
@@ -1549,7 +1549,7 @@ int sm_engine_par_pfstep(sm_engine *e, sm_pfseg *pf, int P, int budget, double *
         if (T >= budget || nq == E_BMAX) break;
     }
     if (!nq) return 0;
-    if (!eng_pf_fwd_ms(E, q, nq, EF_PF | (eng_vr_on() ? EF_LOGITS : 0))) { note("prefill（多序列）"); return -1; } // logits 拿回 host：只有 QW_VERIFY_REUSE 要
+    if (!eng_pf_fwd_ms(E, q, nq, EF_PF | (eng_vr_on() ? EF_LOGITS : 0))) { note("prefill（多序列）"); return -1; } // logits 拿回 host：只有 SALMON_VERIFY_REUSE 要
     if (gpu_ms) *gpu_ms = E->last_ms;
     // prompt 算完的序列：第一個 token 的取樣先排（這段延後寫的 MTP KV 在下一次用到之前才寫，eng_pf_mtp_flush），最後只等它
     int nf = 0, fr[E_BMAX];
@@ -1693,18 +1693,18 @@ size_t sm_engine_par_need(sm_engine *e, int ntok, int nlive) {
     const size_t pages = ((size_t)ntok + E_TMAX + ch - 1) / ch * ch / KOPS_KV_PAGE;
     int ns = E_SNAP_MAX; // 快照的份數上限：同 snap_cap（並發時依同時在用的 slot 數）
     if (e->par) {
-        if (getenv("QW_PAR_SNAPS")) ns = snap_cap(e);
+        if (getenv("SALMON_PAR_SNAPS")) ns = snap_cap(e);
         else { ns = 24 / (nlive > 0 ? nlive : 1); ns = ns < 4 ? 4 : ns > E_SNAP_MAX ? E_SNAP_MAX : ns; }
     }
     // 狀態 + 快照 + 待重放緩衝區（spb，小於一份狀態）
     return pages * eng_kv_page_bytes(&e->E) + eng_df_kv_bytes(e->df, (int)(pages * KOPS_KV_PAGE)) + (size_t)(2 + ns) * E_STATE_BYTES;
 }
 
-// 閒置 slot：快照只留最長的 QW_IDLE_SNAPS 份 cross（+ 最長的 pin）；KV 的頁只留到 max(kvlen, pos) + 餘量
+// 閒置 slot：快照只留最長的 SALMON_IDLE_SNAPS 份 cross（+ 最長的 pin）；KV 的頁只留到 max(kvlen, pos) + 餘量
 static size_t shrink1(sm_engine *e, eng_slot *S) {
     if (!S->live) return 0;
     const size_t b0 = eng_slot_bytes(S);
-    int keepn = (int)env_f("QW_IDLE_SNAPS", 2);
+    int keepn = (int)env_f("SALMON_IDLE_SNAPS", 2);
     keepn = keepn < 1 ? 1 : keepn > E_SNAP_MAX ? E_SNAP_MAX : keepn;
     for (int i = S->nsnap - 1; i >= 0; i--) if (!sn_cross(&S->snaps[i]) || S->snaps[i].pos > S->kvlen) eng_snap_drop(&e->E, S, i);
     while (S->nsnap > keepn) {
@@ -1728,7 +1728,7 @@ size_t sm_engine_par_shrink(sm_engine *e, unsigned long long busy) {
 }
 int sm_engine_par_trim(sm_engine *e, unsigned long long busy, size_t budget, bool one) {
     if (!e) return 0;
-    const double now = sm_now(), idle = env_f("QW_SHRINK_IDLE", 60), age = env_f("QW_SLOT_AGE", 900);
+    const double now = sm_now(), idle = env_f("SALMON_SHRINK_IDLE", 60), age = env_f("SALMON_SLOT_AGE", 900);
     if (one || sm_engine_par_mem(e) > budget) {
         const size_t f = eng_vis_trim(e->vis) + sm_engine_par_shrink(e, busy); // 先丟沒人用的圖片 embedding（重算比對話的狀態便宜）
         if (one && f >= 256u << 20) return 0;
@@ -1749,7 +1749,7 @@ int sm_engine_par_trim(sm_engine *e, unsigned long long busy, size_t budget, boo
         eng_slot *S = &e->E.slots[v];
         const int keep = snap_keep(S);
         if (e->cache_dir[0]) { // 最長的可接續狀態寫到 SSD；每次釋放都有一行 [ssd]（寫了、檔已經有了、寫失敗、沒寫的原因）
-            const bool off = getenv("QW_NO_EVICT_PERSIST"), shrt = keep < evict_min() || keep < 256;
+            const bool off = getenv("SALMON_NO_EVICT_PERSIST"), shrt = keep < evict_min() || keep < 256;
             bool saved = false;
             if (!off && !shrt)
                 for (int k = 0; k < S->nsnap; k++) if (S->snaps[k].pos == keep && sn_cross(&S->snaps[k])) saved |= dc_write(e, S, k, true);
@@ -1758,7 +1758,7 @@ int sm_engine_par_trim(sm_engine *e, unsigned long long busy, size_t budget, boo
                 if (keep >= 256) dc_lost_put(e, tok_hash(toks(S), keep), keep, off || shrt ? 'e' : 'f');
                 if (off || shrt)
                     fprintf(stderr, "[ssd] 不寫（釋放 slot %d）：最長的可接續狀態 %d 個 token（%s）\n", S->id, keep,
-                            off ? "QW_NO_EVICT_PERSIST" : "少於 QW_EVICT_PERSIST_MIN");
+                            off ? "SALMON_NO_EVICT_PERSIST" : "少於 SALMON_EVICT_PERSIST_MIN");
             }
         }
         if (e->df) eng_pf_mtp_flush(&e->E); // 延後寫的 MTP KV 可能是這個 slot 的：先寫完再放
@@ -1771,7 +1771,7 @@ int sm_engine_par_trim(sm_engine *e, unsigned long long busy, size_t budget, boo
     return freed;
 }
 
-// ---------------------------------------------------------------- 重用狀態的自我檢查（QW_VERIFY_REUSE；佇列與比對在 eng_vr.c）
+// ---------------------------------------------------------------- 重用狀態的自我檢查（SALMON_VERIFY_REUSE；佇列與比對在 eng_vr.c）
 int sm_engine_par_verify_pending(sm_engine *e) { (void)e; return eng_vr_pending(); }
 void sm_engine_par_verify_stats(sm_engine *e, int out[5]) { (void)e; eng_vr_stats(out); }
 // 跑一筆（serve 在 GPU 閒置時呼叫）：另一組 slot 從 0 一段段 prefill 同一段 token（一段 eng_pf_tmax 個，從 0 起 64 的倍數，
@@ -1815,7 +1815,7 @@ bool sm_engine_par_bad(sm_engine *e, int sid) {
     return sid < 64 && (e->nf_bad >> sid & 1);
 }
 
-// ---------------------------------------------------------------- 各段的時間（QW_KBENCH）：見 eng_bench.c
+// ---------------------------------------------------------------- 各段的時間（SALMON_KBENCH）：見 eng_bench.c
 void sm_engine_kbench(sm_engine *e, int reps) { eng_kbench(&e->E, reps); }
 
 // ---------------------------------------------------------------- vision：圖片 → embedding（eng_vis.c）

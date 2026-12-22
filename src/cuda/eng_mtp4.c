@@ -63,7 +63,7 @@ typedef struct {
 // hook 的一片：一段在一塊裡的部分（h 的這塊第 a 列起 n 列，位置 pos0 起，token tok[0 … n)）。
 // 輸出（寫 KV）m 列：Rm 的第 o0 列起，位置 pos0 − valid 起（valid：位置 pos0 − 1 的列留著，配 tok[0]）
 typedef struct {
-    int sid; // -1：不寫（slot 不在範圍內，例如 QW_VERIFY_REUSE 的 vslot）
+    int sid; // -1：不寫（slot 不在範圍內，例如 SALMON_VERIFY_REUSE 的 vslot）
     int a, n, pos0, valid, o0, m;
     const int32_t *tok;
     const eng_slot *S; // vision：位置 pos0 … 的圖片列（S->img）
@@ -95,7 +95,7 @@ struct eng_mtp4 {
     kops_hc_w ahc, mhc, fhc; // mixer（fhc）的 inject = NULL
     kq_sxmoe moe;
     void *dir_d;
-    eng_wq lm; // 主模型的 lm_head，只取前 QW_MTP_VOCAB 列
+    eng_wq lm; // 主模型的 lm_head，只取前 SALMON_MTP_VOCAB 列
     // slot
     int nsl;
     mslot *sl;
@@ -347,8 +347,8 @@ eng_mtp4 *eng_mtp4_open(eng *E, int K, char *err, size_t errlen) {
         }
         M->moe = (kq_sxmoe){dv(E, Mo->slab), (const kq_sx_ent *)M->dir_d, E_E, E_D, E_FF, E_TOPK, 0};
     }
-    M->lm = E->lm; // draft head：lm_head 的前 QW_MTP_VOCAB 列（預設 MTP4_VOCAB，同 Strata）
-    M->lm.N = getenv("QW_MTP_VOCAB") ? atoi(getenv("QW_MTP_VOCAB")) : MTP4_VOCAB;
+    M->lm = E->lm; // draft head：lm_head 的前 SALMON_MTP_VOCAB 列（預設 MTP4_VOCAB，同 Strata）
+    M->lm.N = getenv("SALMON_MTP_VOCAB") ? atoi(getenv("SALMON_MTP_VOCAB")) : MTP4_VOCAB;
     if (M->lm.N < 1024 || M->lm.N > E_V) M->lm.N = MTP4_VOCAB;
     M->capmax = (E->max_ctx + E_TMAX + E_KV_ALIGN - 1) / E_KV_ALIGN * E_KV_ALIGN; // 同 eng_core.c 的 kv_cap_max
     M->nsl = E->nslots;
@@ -913,7 +913,7 @@ bool eng_mtp4_round(eng_mtp4 *M, eng *E, int B, eng_slot *const *sv, const mtp4_
     }
     const int sid = sv[0]->id;
     static int ng = -1;
-    if (ng < 0) ng = !(getenv("QW_NO_GRAPH") && atoi(getenv("QW_NO_GRAPH")));
+    if (ng < 0) ng = !(getenv("SALMON_NO_GRAPH") && atoi(getenv("SALMON_NO_GRAPH")));
     if (!ng) return round_enc(M, E, 1, sv, NULL, M->K);
     const bool vis = sv[0]->nimg > 0;
     if (M->g1 && (M->g1_sid != sid || M->g1_gen != M->sl[sid].gen || M->g1_vis != vis)) { cudaGraphExecDestroy(M->g1); M->g1 = NULL; }

@@ -12,6 +12,6 @@ typedef struct {
     bool direct;
 } qv_load_stat;
 
-// 把映像讀進 GPU：一塊 sm_dbuf（大小 v->bytes）。O_DIRECT 讀（QW_LOAD_THREADS 個執行緒，預設 4；每段至多 QW_LOAD_CHUNK_MB，預設 8）進 pinned buffer，
+// 把映像讀進 GPU：一塊 sm_dbuf（大小 v->bytes）。O_DIRECT 讀（SALMON_LOAD_THREADS 個執行緒，預設 4；每段至多 SALMON_LOAD_CHUNK_MB，預設 8）進 pinned buffer，
 // 每個值檢查有限（BF16 / F32），F32 檢查低 16 位元是 0 後窄化，再 H2D。任何一個值不合格就失敗（不配置剩下的、釋放已配置的）
 bool sm_vis_load(sm_gpu *g, const sm_vis *v, sm_dbuf *out, qv_load_stat *st, char *err, size_t errlen);

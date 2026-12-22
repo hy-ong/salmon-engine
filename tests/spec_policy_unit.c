@@ -14,20 +14,20 @@ static const float mix[7] = {0.99f, 0.5f, 0.99f, 0.99f, 0.99f, 0.99f, 0.99f};
 static const float lo0[7] = {0.5f, 0.8f, 0.8f, 0.8f, 0.8f, 0.8f, 0.8f};
 
 static void test_env(void) {
-    const char *vars[] = {"QW_SPEC_POLICY", "QW_SW_LMAX", "QW_DF_CONF", "QW_SPEC_K"};
+    const char *vars[] = {"SALMON_SPEC_POLICY", "SALMON_SW_LMAX", "SALMON_DF_CONF", "SALMON_SPEC_K"};
     for (int i = 0; i < 4; i++) unsetenv(vars[i]);
     sm_spec_cfg c;
     sm_spec_cfg_env(&c);
     CHECK(c.policy == SM_SPEC_AUTO && c.lmax == 2.2 && c.dconf == 0.8f && c.kmax == 6 && !c.k_set);
-    setenv("QW_SPEC_POLICY", "cost", 1);
-    setenv("QW_SPEC_K", "12", 1);
+    setenv("SALMON_SPEC_POLICY", "cost", 1);
+    setenv("SALMON_SPEC_K", "12", 1);
     sm_spec_cfg_env(&c);
     CHECK(c.policy == SM_SPEC_COST && c.kmax == 8 && c.k_set);
-    setenv("QW_SPEC_POLICY", "conf", 1);
-    setenv("QW_SPEC_K", "1", 1);
+    setenv("SALMON_SPEC_POLICY", "conf", 1);
+    setenv("SALMON_SPEC_K", "1", 1);
     sm_spec_cfg_env(&c);
     CHECK(c.policy == SM_SPEC_CONF && c.kmax == 2);
-    setenv("QW_SPEC_POLICY", "", 1);
+    setenv("SALMON_SPEC_POLICY", "", 1);
     sm_spec_cfg_env(&c);
     CHECK(c.policy == SM_SPEC_AUTO);
     for (int i = 0; i < 4; i++) unsetenv(vars[i]);
@@ -48,7 +48,7 @@ static void test_conf(void) {
     const float p[7] = {0.1f, 0.9f, 0.8f, 0.5f, 0.99f, 0.99f, 0.99f}; // prob[0] 不看；0.8 剛好收
     CHECK(sm_spec_conf_nd(&c, p, 8) == 3);
     CHECK(sm_spec_conf_nd(&c, hi, 8) == 7 && sm_spec_conf_nd(&c, hi, 5) == 4);
-    c.k_set = true; // QW_SPEC_K=6：DFlash2 一輪最多 5 個
+    c.k_set = true; // SALMON_SPEC_K=6：DFlash2 一輪最多 5 個
     CHECK(sm_spec_conf_nd(&c, hi, 8) == 5);
     CHECK(sm_sw_bin(0.29f) == 0 && sm_sw_bin(0.3f) == 1 && sm_sw_bin(0.8f) == 5 && sm_sw_bin(0.99f) == 8);
 }

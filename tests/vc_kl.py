@@ -1,4 +1,4 @@
-# vision：qwenark（build/run QW_VIS，QW_VIS_OUT 的 <名稱>.lg、負對照 <名稱>.neg<m>.lg）對 llama.cpp（tests/vc_llcpp_logits.cpp 的 <名稱>.lg 第一列）
+# vision：qwenark（build/run SALMON_VIS，SALMON_VIS_OUT 的 <名稱>.lg、負對照 <名稱>.neg<m>.lg）對 llama.cpp（tests/vc_llcpp_logits.cpp 的 <名稱>.lg 第一列）
 # 的最後 logits 比 KL(llama.cpp ‖ qwenark)（float64 log-softmax）與 argmax；純文字案例當雜訊基準。
 # 用法：python3 vc_kl.py <llama.cpp 輸出目錄> <qwenark 輸出目錄> 名稱…
 import sys, os

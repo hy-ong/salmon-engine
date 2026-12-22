@@ -12,9 +12,9 @@
 
 typedef struct eng_df eng_df;
 
-// 載入 drafter。QW_DRAFT=mtp：MTP（eng_mtp.h；找不到就不推測）；沒設或 dflash2：DFlash2（GB10 上 MTP 每步要循序跑，量起來較慢）。
-// DFlash2：QW_DF_PACK，否則 $QW_GGUF/../dflash2/ 的 selq4 打包檔（沒有就一般版）與 draft_vocab.bin（同 qwental）。
-// QW_NO_DFLASH（= 不推測）或找不到：回傳 NULL 且 err 為空字串；載入失敗：NULL、err 是原因
+// 載入 drafter。SALMON_DRAFT=mtp：MTP（eng_mtp.h；找不到就不推測）；沒設或 dflash2：DFlash2（GB10 上 MTP 每步要循序跑，量起來較慢）。
+// DFlash2：SALMON_DF_PACK，否則 $SALMON_GGUF/../dflash2/ 的 selq4 打包檔（沒有就一般版）與 draft_vocab.bin（同 qwental）。
+// SALMON_NO_DFLASH（= 不推測）或找不到：回傳 NULL 且 err 為空字串；載入失敗：NULL、err 是原因
 eng_df *eng_df_open(eng *E, char *err, size_t errlen);
 void eng_df_close(eng_df *D);
 size_t eng_df_bytes(const eng_df *D); // 佔的裝置記憶體
@@ -52,5 +52,5 @@ bool eng_spec_par_keep(eng_df *D, eng *E, eng_slot *S, int keep);
 // 上一輪第 i 個 slot 的 out[i][t] 是 E->logits 的第幾列（驗證那列；t ≥ nout[i] 或 i ≥ B：−1）
 int eng_spec_par_row(const eng_df *D, int i, int t);
 
-// DFlash2 離線測試（run 的 QW_DF_TEST）：feats [n][5 × 2560]（QW_TAPS 的特徵），位置 npr 起每個位置猜一塊、對 toks 算平均猜中數
+// DFlash2 離線測試（run 的 SALMON_DF_TEST）：feats [n][5 × 2560]（SALMON_TAPS 的特徵），位置 npr 起每個位置猜一塊、對 toks 算平均猜中數
 int eng_df_test(eng_df *D, eng *E, const float *feats, const int32_t *toks, int n, int npr);

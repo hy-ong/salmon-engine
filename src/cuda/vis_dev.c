@@ -175,8 +175,8 @@ bool sm_vis_load(sm_gpu *g, const sm_vis *v, sm_dbuf *out, qv_load_stat *st, cha
     qv_load_stat dummy;
     if (!st) st = &dummy;
     memset(st, 0, sizeof *st);
-    st->threads = envi("QW_LOAD_THREADS", 4, 1, 32);
-    const int chunk_mb = envi("QW_LOAD_CHUNK_MB", 8, 4, 256); // PATCH 一段 3.5 MB 要能放進一段
+    st->threads = envi("SALMON_LOAD_THREADS", 4, 1, 32);
+    const int chunk_mb = envi("SALMON_LOAD_CHUNK_MB", 8, 4, 256); // PATCH 一段 3.5 MB 要能放進一段
     const double t0 = sm_now();
     if (!sm_dbuf_new(g, v->bytes, out)) { ferr(err, errlen, "vision 載入：%s", sm_gpu_error()); return false; }
     st->alloc_secs = sm_now() - t0;
@@ -188,7 +188,7 @@ bool sm_vis_load(sm_gpu *g, const sm_vis *v, sm_dbuf *out, qv_load_stat *st, cha
     }
     lctx c = {.v = v, .g = g, .dev = out->dev, .fd_d = -1, .fd_p = -1, .chunk = (size_t)chunk_mb << 20};
     pthread_mutex_init(&c.mu, NULL);
-    const bool want_direct = !getenv("QW_LOAD_NO_DIRECT");
+    const bool want_direct = !getenv("SALMON_LOAD_NO_DIRECT");
     bool ok = true;
     c.fd_p = open(v->path, O_RDONLY | O_CLOEXEC);
     if (want_direct) c.fd_d = open(v->path, O_RDONLY | O_DIRECT | O_CLOEXEC);

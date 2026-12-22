@@ -2,8 +2,8 @@
 //   1. kpf_gemm_act F16（prefill 的 FP16 activation）：範圍內的有限值與 (_Float16) 逐位元相同；超出範圍的夾到 ±65504（不是 inf）；
 //      印出 NaN 進去出來是什麼（同 qwental 的 hsat）
 //   2. eng_nf_scan（src/cuda/eng_nf.cu）：乾淨的列不設旗標；任一位置有 inf / −inf / NaN 的列設旗標
-//   3. kpf_gemm_act I8（QW_INT8 的 dense 輸入量化）：乾淨的輸入不設旗標；有 NaN / inf 的列設旗標（kpf_gemm_set_nf）。
-//      印出 NaN 列量化後的 scale 與值（是有限的：這就是 QW_INT8 時 NaN 在掃描看得到之前就消失的地方）
+//   3. kpf_gemm_act I8（SALMON_INT8 的 dense 輸入量化）：乾淨的輸入不設旗標；有 NaN / inf 的列設旗標（kpf_gemm_set_nf）。
+//      印出 NaN 列量化後的 scale 與值（是有限的：這就是 SALMON_INT8 時 NaN 在掃描看得到之前就消失的地方）
 // 用法：build/nfcheck（全部通過回傳 0）。只用幾 MB 的 GPU 記憶體
 #include <cuda_runtime.h>
 #include <math.h>
@@ -88,7 +88,7 @@ int main(void) {
         void *buf;
         int32_t *fl;
         for (int i = 0; i < RQ * K; i++) X[i] = (float)((i * 37) % 201 - 100) * 0.05f;
-        X[1 * K + 0] = NAN; // QW_FAULT_NAN 的位置：一列的第一個值
+        X[1 * K + 0] = NAN; // SALMON_FAULT_NAN 的位置：一列的第一個值
         X[2 * K + K - 1] = INFINITY;
         X[3 * K + 1000] = -INFINITY;
         CK(cudaMalloc((void **)&x, (size_t)RQ * K * 4));

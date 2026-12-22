@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 # qwenark: imported from qwental v1.8.0 (tools/spec_width_sim.py, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
 # qwenark: 策略的 C 實作在 src/core/spec_policy.c（sw_pick 等）與 src/core/spec_suffix.c（後綴、照抄、skip）；COST 預設仍是 qwental 的
-#   SC117（Metal）實測，GB10 請用 COST=… OVH=… 給實測值。下面的 build/run 指令、QW_SPEC_DUMP / QW_TAPS / QW_DF_TEST 是 qwental 的。
-# Offline trajectory simulator for the DFlash2 verify-width policy (src/engine.c sw_pick, QW_SPEC_POLICY).
+#   SC117（Metal）實測，GB10 請用 COST=… OVH=… 給實測值。下面的 build/run 指令、SALMON_SPEC_DUMP / SALMON_TAPS / SALMON_DF_TEST 是 qwental 的。
+# Offline trajectory simulator for the DFlash2 verify-width policy (src/engine.c sw_pick, SALMON_SPEC_POLICY).
 # Replays sm_engine_generate_ex's round loop (suffix lookup, copy / drafter skip, DFlash2 window) over a greedy
-# sequence, taking the drafter's path / confidence at every anchor from an offline QW_DF_TEST dump, and reports
+# sequence, taking the drafter's path / confidence at every anchor from an offline SALMON_DF_TEST dump, and reports
 # tokens per ms for conf vs cost. Rounds are not independent (a shorter window moves every later anchor), so
 # per-round "E[tokens] / cost" simulations over a recorded trajectory are biased; this one follows the trajectory.
 #
 # Per prompt P, in DIR:
 #   P_ids.txt   the prompt token ids (comma-separated, as build/run takes them)
-#   P.dump      QW_GEN=1 QW_TEMP=0 QW_SPEC_POLICY=conf QW_SPEC_DUMP=DIR/P.dump build/run @P_ids.txt 600
+#   P.dump      SALMON_GEN=1 SALMON_TEMP=0 SALMON_SPEC_POLICY=conf SALMON_SPEC_DUMP=DIR/P.dump build/run @P_ids.txt 600
 #               (only its last "S np tokens…" line is used: the greedy sequence)
 #   P.df        DFlash2 path / prob at every position along that sequence:
-#               QW_TAPS=t.bin build/run @<prompt + generated ids> 0, then
-#               QW_DF_TEST=t.bin QW_DF_DUMP=DIR/P.df build/run @P_ids.txt 0
+#               SALMON_TAPS=t.bin build/run @<prompt + generated ids> 0, then
+#               SALMON_DF_TEST=t.bin SALMON_DF_DUMP=DIR/P.df build/run @P_ids.txt 0
 # usage: tools/spec_width_sim.py DIR P [P …]   (CAL=DIR2:P,P,… calibrates the prior q table; default: the prompts themselves)
 # env: COST=ms for widths 2..8 (measured round GPU time incl. the drafter), OVH=ms per round outside the GPU
 import os, struct, sys

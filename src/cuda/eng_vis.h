@@ -3,14 +3,14 @@
 // 執行模型：
 //   - CPU（sm_vis_probe / sm_vis_prep）：vis_pre.c（解碼、EXIF、smart_resize、resize、SHA-256），任何執行緒。
 //   - GPU：一條自己的 stream（non-blocking），encoder 用 kvis_job 分段送出：sm_engine_vis_poll 每次最多讓 2 段在 GPU 上排著，
-//     一段估計 QW_VIS_SLICE_MS（預設見 eng_vis.c）。同一時間只編一張圖（一份 ws）；其他的依 submit 的順序排隊。
+//     一段估計 SALMON_VIS_SLICE_MS（預設見 eng_vis.c）。同一時間只編一張圖（一份 ws）；其他的依 submit 的順序排隊。
 //     所以別的 stream（decode / prefill）在 GPU 上碰到的 encoder 工作最多兩段，引擎自己的 cudaFree（會等整個裝置）也只等這麼多。
 //     實測（GB10，Ultra，4096 token 的圖，8 ms）：編碼期間 decode 每步約 +17 ms（B=1 61→30 tok/s、B=8 297→180、B=32 542→413），
 //     encoder 約拿到一半的 GPU（B=1 時 3.5 s，單獨 1.75 s）；不分段時 decode 一次卡 0.64–1.8 s（16384 token：3.2–17 s）。
 //     attention 的段以「剛好填滿整數個 wave」的 query 塊數為單位（attention_wave_qt），分段與一次送完逐位元相同、時間差 < 1%。
 //   - 輸入：resize 後的 uint8 RGB 留在主機記憶體（malloc），kernel 直接讀（GB10：pageableMemoryAccess = 1；不另外複製）。
 //   - 權重：第一張圖才載入（sm_vis_load，0.89 GB），之後常駐；不算進 slot 的記憶體（serve 的 mem_guard 看系統可用記憶體）。
-//   - embedding 快取：依完整 sha 共用（同一張圖不重算）；沒有人用的依 LRU 留著，合計超過 QW_VIS_CACHE_MB（預設 1024）就淘汰。
+//   - embedding 快取：依完整 sha 共用（同一張圖不重算）；沒有人用的依 LRU 留著，合計超過 SALMON_VIS_CACHE_MB（預設 1024）就淘汰。
 //     快取、ws 都算進 sm_engine_par_mem（slot 的記憶體），sm_engine_par_trim 超過預算時先丟沒人用的快取與閒置的 ws。
 #pragma once
 #include "eng_core.h"

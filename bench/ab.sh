@@ -1,7 +1,7 @@
 #!/bin/sh
 # qwenark: imported from qwental v1.8.0 (bench/ab.sh, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
 # 交錯 A/B：兩個 build 輪流跑 n 次，各取每輪 GPU 時間最小值（排除其他程式搶 GPU 的干擾）
-# 用法：bench/ab.sh build/run_A build/run_B "<ids>" <生成數> <次數>，環境變數照常傳（例如 QW_MTP=1 QW_SPEC_K=6）
+# 用法：bench/ab.sh build/run_A build/run_B "<ids>" <生成數> <次數>，環境變數照常傳（例如 SALMON_MTP=1 SALMON_SPEC_K=6）
 A=$1; B=$2; IDS=$3; N=${4:-300}; R=${5:-3}
 for i in $(seq "$R"); do
   for x in "$A" "$B"; do

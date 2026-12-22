@@ -1,5 +1,5 @@
 // qwenark vision 的旁證：llama.cpp（mtmd + qwen4exp）對帶圖 prompt 的 logits，與 qwenark 用「同一份 image embedding」比 KL。
-// llama.cpp 用自己的前處理與 mmproj 算出 image embedding，這裡把它寫出來（qwenark 的 build/run QW_VIS 用 file: 讀同一份），
+// llama.cpp 用自己的前處理與 mmproj 算出 image embedding，這裡把它寫出來（qwenark 的 build/run SALMON_VIS 用 file: 讀同一份），
 // 再用 mtmd_helper_decode_image_chunk 把這份 embedding 餵進文字模型（M-RoPE 位置、PLE 的圖片 token 由 llama.cpp 決定）。
 //
 // build（Spark）：L=~/qwenark-ref/llama.cpp
@@ -7,7 +7,7 @@
 //       -L$L/build/bin -lmtmd -lllama -lggml -lggml-base -Wl,-rpath,$L/build/bin -o <out>/vc_llcpp_logits
 // 用法：vc_llcpp_logits <main.gguf> <mmproj.gguf> <輸出前綴> <ngen> <prompt 檔> [圖 …]
 //   prompt 檔：UTF-8 文字（含 chat template 的特殊 token 字串），每個 <__media__> 換成下一張圖（llama.cpp 會自己包 vision_start / end）。
-//   寫出：<前綴>.ids（逗號分隔的 token；圖片位置填 248056）、<前綴>.case（給 QW_VIS 的一行：名稱 ids r0,gh,gw,file:… …）、
+//   寫出：<前綴>.ids（逗號分隔的 token；圖片位置填 248056）、<前綴>.case（給 SALMON_VIS 的一行：名稱 ids r0,gh,gw,file:… …）、
 //         <前綴>.img<i>.emb_f32（[n][2048]）、<前綴>.lg（prompt 最後的 logits，FP32 [V]，接著 ngen 步 greedy 的 logits）、<前綴>.gen
 #include "llama.h"
 #include "mtmd.h"

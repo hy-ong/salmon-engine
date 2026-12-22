@@ -2,9 +2,9 @@
 """vision 的引擎完整路徑（bytes → vis_pre → kvis → set_images → prefill）對 HF 傾印（VA 的 ~/qwenark-va/ref/<圖>/）的檢查。
 
   mk    REF IMGDIR OUT          每張有 HF input_ids 的圖：<OUT>/ids/<圖>.ids（HF input_ids 把 <|image_pad|> 的連續段縮成一個 = chat template 展開前），
-                                <OUT>/hf.cases（build/run QW_VIS 的案例：「圖 ids img:<IMGDIR>/<圖>」）
+                                <OUT>/hf.cases（build/run SALMON_VIS 的案例：「圖 ids img:<IMGDIR>/<圖>」）
   vb    REF RUN VIS IMG OUT     VB 單獨測試的路徑（kvis_run enc：HF 的 pixel_values → kvis_encode）的 merger 輸出 → <OUT>/<圖>.f32
-  check REF CASEDIR RUNOUT VBOUT   對 build/run（QW_VIS_TEST=alone,pos,emb、QW_VIS_OUT=RUNOUT）的輸出：
+  check REF CASEDIR RUNOUT VBOUT   對 build/run（SALMON_VIS_TEST=alone,pos,emb、SALMON_VIS_OUT=RUNOUT）的輸出：
         - 展開後的 ids（<圖>.ids）= HF input_ids（0 差異）
         - 每列 rope 位置（<圖>.pos 的前 n 列）= HF rope_pos_thw；之後 16 列（decode）= 列號 + rope_delta
         - embedding（<圖>.e0.f32）與 VB 路徑逐位元相同；對 HF merger_f64 的 rel_l2 與 HF f32 的比（VB 的門檻：≤ 10×）；

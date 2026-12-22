@@ -39,7 +39,7 @@ bool eng_mtp4_round(eng_mtp4 *M, eng *E, int B, eng_slot *const *sv, const mtp4_
 // 把 rep[0 … B) 讀回 pinned（送出就回傳；eng_sync 之後 eng_mtp4_rep 可讀）
 bool eng_mtp4_report(eng_mtp4 *M, eng *E, int B);
 const mtp4_rep *eng_mtp4_rep(const eng_mtp4 *M);
-int eng_mtp4_k(const eng_mtp4 *M); // 每輪連續猜幾個（QW_MTP_K，1…MTP4_KMAX）
-// 單一對話依機率截短的門檻（eng_spec.c 的 QW_MTP_CONF；> 0 時一輪的 graph 只猜會被驗證的：前 k 個的機率累乘 ≥ conf 才猜第 k + 1 個）
+int eng_mtp4_k(const eng_mtp4 *M); // 每輪連續猜幾個（SALMON_MTP_K，1…MTP4_KMAX）
+// 單一對話依機率截短的門檻（eng_spec.c 的 SALMON_MTP_CONF；> 0 時一輪的 graph 只猜會被驗證的：前 k 個的機率累乘 ≥ conf 才猜第 k + 1 個）
 void eng_mtp4_conf(eng_mtp4 *M, float conf);
 int eng_mtp4_vocab(const eng_mtp4 *M); // draft head 的列數：id 不小於它的 token 猜不到

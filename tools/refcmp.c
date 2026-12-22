@@ -10,13 +10,13 @@
 //            之後的 logits 也對 decode（top-1、KL）。驗證是 nb 列一起算，與 decode 只差捨入
 //            p1_zh 與 3000 個 token（> 2048，稀疏 QSA）兩種 context
 //   long     長 context（refs/long 的 8K–47K，code / en / zh）：L − 64 個 token 一次 prefill、之後 decode 63 個，64 列 logits 對
-//            qwental 的 def 參考：top-1、KL、PPL（要 QW_CTX ≥ 48192）。long=code_8192,en_32768 只跑指定的
+//            qwental 的 def 參考：top-1、KL、PPL（要 SALMON_CTX ≥ 48192）。long=code_8192,en_32768 只跑指定的
 //   spec     DFlash2 推測解碼：refs/spec 的 p1_zh、p2_en、p3_code、long_code greedy 生成 SPEC_N（512）個 token，推測 == 不推測（逐 token）；
 //            另印與 qwental 輸出（<p>.auto.dump 的 S 行）第一個不同的位置、每輪平均 token 數、tok/s（SPEC_REP 次）。
-//            spec=p2_en,p3_code 只跑指定的；long_code 要 QW_CTX ≥ 33000
+//            spec=p2_en,p3_code 只跑指定的；long_code 要 SALMON_CTX ≥ 33000
 //   pfdet=N  4096 個 token prefill + decode 32 步跑 N 次，logits 逐位元與多數結果相同（決定性）
 //            加 pfdet_steps=K 改 decode 步數；K=0 只做 prefill，比最後一個位置的 logits
-// 沒給模式 = 全部。需要 QW_GGUF（或 --gguf DIR）= 模型目錄（Ultra 或 GGUF 都可以；GGUF 模型這個階段只有單路 decode，
+// 沒給模式 = 全部。需要 SALMON_GGUF（或 --gguf DIR）= 模型目錄（Ultra 或 GGUF 都可以；GGUF 模型這個階段只有單路 decode，
 // prefill / batch / verify 等模式會明確失敗）。結束碼：有任何一項超出門檻 = 1
 #include <math.h>
 #include <stdarg.h>
@@ -229,7 +229,7 @@ static void mode_ppl(sm_engine *e) {
     if (!(fabs(ppl / ref - 1) < 0.005)) FAILS++;
 }
 
-// ---------------------------------------------------------------- prefill（kpf；QW_PF_FMT 選格式）
+// ---------------------------------------------------------------- prefill（kpf；SALMON_PF_FMT 選格式）
 //   refs：prompt 一次 prefill，之後 decode 參考的 greedy token，logits 對 dec 參考（top-1、KL < 0.01）
 //   分段：同一段 token 一次 prefill 與在 64 的倍數處分段 prefill，最後的 logits 與之後 decode 4 步逐位元相同
 //   ppl ：q300 每個計分位置 i 各從頭一次 prefill ids[0 … i]，對 qwenark 的 decode 版 PPL（門檻 0.5%；另列 qwental 參考 1.3207）
@@ -453,8 +453,8 @@ static void mode_spec(sm_engine *e, const char *only) {
         if (p < 3) snprintf(path, sizeof path, "%s/%s.ids", PROM, P[p]);
         else snprintf(path, sizeof path, "%s/spec/%s.ids", REFS, P[p]);
         const int np = rdids(path, ids, MAXP);
-        const int ctx = getenv("QW_CTX") ? atoi(getenv("QW_CTX")) : 8192;
-        if (np + N + 16 > ctx) { printf("%s：prompt %d 個 token，QW_CTX 不夠，跳過\n", P[p], np); continue; }
+        const int ctx = getenv("SALMON_CTX") ? atoi(getenv("SALMON_CTX")) : 8192;
+        if (np + N + 16 > ctx) { printf("%s：prompt %d 個 token，SALMON_CTX 不夠，跳過\n", P[p], np); continue; }
         for (int r = 0; r < REP; r++) {
             sm_gen g = {.temperature = 0, .max_tokens = N, .stop = stops, .nstop = 2, .spec = false};
             sm_gen_stats s0, s1;
@@ -519,7 +519,7 @@ static void mode_union(sm_engine *e) {
 
 // ---------------------------------------------------------------- 並發 decode 的速度：B 個 slot（各自 prefill 一段 prompt）一起 decode
 static void mode_bstep(sm_engine *e) {
-    if (sm_engine_par_slots(e) < 8) { printf("  需要 QW_SLOTS ≥ 8，跳過\n"); return; }
+    if (sm_engine_par_slots(e) < 8) { printf("  需要 SALMON_SLOTS ≥ 8，跳過\n"); return; }
     int32_t ids[3][4096], gen[3][8];
     int n[3];
     for (int p = 0; p < 3; p++) n[p] = load_prompt(p, ids[p], gen[p]);
@@ -743,7 +743,7 @@ static void mode_long(sm_engine *e, const char *only) {
 // ---------------------------------------------------------------- batch == alone
 static void mode_batch(sm_engine *e) {
     printf("## 並發 decode（3 個 slot 一起）與單獨跑\n");
-    if (sm_engine_par_slots(e) < 3) { printf("  需要 QW_SLOTS ≥ 3，跳過\n"); return; }
+    if (sm_engine_par_slots(e) < 3) { printf("  需要 SALMON_SLOTS ≥ 3，跳過\n"); return; }
     int32_t ids[3][4096], gen[3][8];
     int n[3];
     for (int p = 0; p < 3; p++) n[p] = load_prompt(p, ids[p], gen[p]);
@@ -782,15 +782,15 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--refs") && i + 1 < argc) REFS = argv[++i];
         else if (!strcmp(argv[i], "--prompts") && i + 1 < argc) PROM = argv[++i];
         else if (!strncmp(argv[i], "pfdet_steps=", 12)) PFDET_ND = atoi(argv[i] + 12);
-        else if (!strcmp(argv[i], "--gguf") && i + 1 < argc) { setenv("QW_GGUF", argv[++i], 1); setenv("QW_GGUF_PARTS", "all", 0); }
+        else if (!strcmp(argv[i], "--gguf") && i + 1 < argc) { setenv("SALMON_GGUF", argv[++i], 1); setenv("SALMON_GGUF_PARTS", "all", 0); }
         else if (nm < 8) modes[nm++] = argv[i];
     }
-    if (!getenv("QW_GGUF")) { fprintf(stderr, "需要 --gguf DIR 或 QW_GGUF\n"); return 2; }
-    if (!getenv("QW_GGUF_PARTS")) setenv("QW_GGUF_PARTS", "all", 1);
-    if (!getenv("QW_SLOTS")) setenv("QW_SLOTS", "8", 1);
+    if (!getenv("SALMON_GGUF")) { fprintf(stderr, "需要 --gguf DIR 或 SALMON_GGUF\n"); return 2; }
+    if (!getenv("SALMON_GGUF_PARTS")) setenv("SALMON_GGUF_PARTS", "all", 1);
+    if (!getenv("SALMON_SLOTS")) setenv("SALMON_SLOTS", "8", 1);
     if (!nm) { static const char *all[] = {"trace", "logits", "ppl", "repeat", "prefill", "batch"}; memcpy(modes, all, sizeof all); nm = 6; }
     char err[1024];
-    sm_engine *e = sm_engine_open(getenv("QW_GGUF"), getenv("QW_CTX") ? atoi(getenv("QW_CTX")) : 8192, err, sizeof err);
+    sm_engine *e = sm_engine_open(getenv("SALMON_GGUF"), getenv("SALMON_CTX") ? atoi(getenv("SALMON_CTX")) : 8192, err, sizeof err);
     if (!e) { fprintf(stderr, "❌ %s\n", err); return 1; }
     for (int i = 0; i < nm; i++) {
         if (!strcmp(modes[i], "trace")) mode_trace(e);

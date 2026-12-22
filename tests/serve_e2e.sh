@@ -3,26 +3,26 @@
 #
 # 兩種用法：
 #   1. 用已經在跑的 server（不載入模型）：
-#        QW_URL=http://127.0.0.1:8081 tests/serve_e2e.sh      或   tests/serve_e2e.sh --url http://127.0.0.1:8081
+#        SALMON_URL=http://127.0.0.1:8081 tests/serve_e2e.sh      或   tests/serve_e2e.sh --url http://127.0.0.1:8081
 #        tests/serve_e2e.sh 8081                               （舊用法：127.0.0.1 上的 port）
 #   2. 沒給 URL：自己開一個 build/qwenark-serve --model models/qwen4-ultra（隨機的空 port、暫存的 cache 目錄），
 #      用 flock $HOME/qwenark/build/gpu.lock 包住（同一時間只載入一個模型），等 /health，結束時（trap）停掉。
 #
 # 環境變數：
-#   QW_URL            已經在跑的 server（設了就不自己開）
-#   QW_MODEL_DIR      自己開時的模型目錄（--model；官方 Ultra 或 GGUF 目錄都可以；預設 models/qwen4-ultra；worktree 沒有 models/ 時用主 checkout 的）。
-#                     舊名 QW_GGUF_DIR 照舊可用
-#   QW_SERVE          server 執行檔（預設 build/qwenark-serve）
-#   QW_SERVE_ARGS     自己開時另外加的參數（例如 "--int8"）
-#   QW_GPU_LOCK       GPU 鎖檔（預設 $HOME/qwenark/build/gpu.lock）
-#   QW_LOAD_TIMEOUT   等 server 起來的秒數（含等鎖；預設 900）
-#   QW_E2E_LONG=0     跳過約 60K token 的長 prompt 項目（5 keepalive、6 取消）
-#   QW_E2E_CONC=N     第 9 項同時送幾個（預設 20，> --parallel 的 16）
-#   QW_E2E_VISION=0   跳過第 11 項（圖片；細項在 tests/serve_vis/e2e.py）
+#   SALMON_URL            已經在跑的 server（設了就不自己開）
+#   SALMON_MODEL_DIR      自己開時的模型目錄（--model；官方 Ultra 或 GGUF 目錄都可以；預設 models/qwen4-ultra；worktree 沒有 models/ 時用主 checkout 的）。
+#                     舊名 SALMON_GGUF_DIR 照舊可用
+#   SALMON_SERVE          server 執行檔（預設 build/qwenark-serve）
+#   SALMON_SERVE_ARGS     自己開時另外加的參數（例如 "--int8"）
+#   SALMON_GPU_LOCK       GPU 鎖檔（預設 $HOME/qwenark/build/gpu.lock）
+#   SALMON_LOAD_TIMEOUT   等 server 起來的秒數（含等鎖；預設 900）
+#   SALMON_E2E_LONG=0     跳過約 60K token 的長 prompt 項目（5 keepalive、6 取消）
+#   SALMON_E2E_CONC=N     第 9 項同時送幾個（預設 20，> --parallel 的 16）
+#   SALMON_E2E_VISION=0   跳過第 11 項（圖片；細項在 tests/serve_vis/e2e.py）
 # 每一項印 ok / FAIL / skip；最後印 FAIL 數，有 FAIL 時 exit 1。
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-URL=${QW_URL:-}
+URL=${SALMON_URL:-}
 while [ $# -gt 0 ]; do
     case $1 in
         --url) URL=$2; shift 2 ;;
@@ -50,9 +50,9 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 if [ -z "$URL" ]; then
-    SERVE=${QW_SERVE:-$ROOT/build/qwenark-serve}
-    [ -x "$SERVE" ] || { echo "no $SERVE (run make first), or set QW_URL to a running server"; exit 1; }
-    GGUF=${QW_MODEL_DIR:-${QW_GGUF_DIR:-models/qwen4-ultra}}
+    SERVE=${SALMON_SERVE:-$ROOT/build/qwenark-serve}
+    [ -x "$SERVE" ] || { echo "no $SERVE (run make first), or set SALMON_URL to a running server"; exit 1; }
+    GGUF=${SALMON_MODEL_DIR:-${SALMON_GGUF_DIR:-models/qwen4-ultra}}
     case $GGUF in /*) ;; *)
         if [ -d "$ROOT/$GGUF" ]; then GGUF=$ROOT/$GGUF
         else # worktree 裡沒有 models/：用主 checkout 的
@@ -61,24 +61,24 @@ if [ -z "$URL" ]; then
             GGUF=$(cd "$(dirname "$common")" 2>/dev/null && pwd)/$GGUF
         fi ;;
     esac
-    [ -d "$GGUF" ] || { echo "model dir $GGUF not found (set QW_MODEL_DIR)"; exit 1; }
-    LOCK=${QW_GPU_LOCK:-$HOME/qwenark/build/gpu.lock}
+    [ -d "$GGUF" ] || { echo "model dir $GGUF not found (set SALMON_MODEL_DIR)"; exit 1; }
+    LOCK=${SALMON_GPU_LOCK:-$HOME/qwenark/build/gpu.lock}
     command -v flock >/dev/null || { echo "flock not found (util-linux)"; exit 1; }
     PORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
     URL=http://127.0.0.1:$PORT
     mkdir -p "$T/cache"
-    echo "starting: flock $LOCK $SERVE --model $GGUF --port $PORT --cache-dir $T/cache --stats-file '' ${QW_SERVE_ARGS:-}"
+    echo "starting: flock $LOCK $SERVE --model $GGUF --port $PORT --cache-dir $T/cache --stats-file '' ${SALMON_SERVE_ARGS:-}"
     echo "server log: $ROOT/build/serve_e2e.log"
     mkdir -p "$ROOT/build"
     # setsid：server 自成一個 process group（flock 與它 fork 出來的 server 一起），結束時整組停掉
     # shellcheck disable=SC2086
-    setsid flock "$LOCK" "$SERVE" --model "$GGUF" --port "$PORT" --cache-dir "$T/cache" --stats-file "" ${QW_SERVE_ARGS:-} \
+    setsid flock "$LOCK" "$SERVE" --model "$GGUF" --port "$PORT" --cache-dir "$T/cache" --stats-file "" ${SALMON_SERVE_ARGS:-} \
         >"$ROOT/build/serve_e2e.log" 2>&1 &
     SRV_PID=$!
     t0=$(date +%s)
     until curl -sf "$URL/health" >/dev/null 2>&1; do
         kill -0 -- "-$SRV_PID" 2>/dev/null || { echo "server exited; tail of log:"; tail -20 "$ROOT/build/serve_e2e.log"; exit 1; }
-        [ $(($(date +%s) - t0)) -gt "${QW_LOAD_TIMEOUT:-900}" ] && { echo "server not up after ${QW_LOAD_TIMEOUT:-900} s"; exit 1; }
+        [ $(($(date +%s) - t0)) -gt "${SALMON_LOAD_TIMEOUT:-900}" ] && { echo "server not up after ${SALMON_LOAD_TIMEOUT:-900} s"; exit 1; }
         sleep 1
     done
     echo "server up ($(($(date +%s) - t0)) s)"
@@ -139,7 +139,7 @@ check "prompt too long wording" "python3 -c \"import json;print(json.dumps({'mod
 check "dashboard served" "curl -s $U/dashboard | grep -qi '<html'"
 check "/v1/models lists a model" "curl -s $U/v1/models | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get(\"data\") else 1)'"
 
-if [ "${QW_E2E_LONG:-1}" != 0 ]; then
+if [ "${SALMON_E2E_LONG:-1}" != 0 ]; then
     # 5. keepalive：長 prompt（約 60K token）prefill 期間每 10 秒有 ping。
     #    Spark 的 prefill 若在 10 秒內做完就沒有 ping 可看：那時記 skip，不算 FAIL
     python3 -c "import json;print(json.dumps({'model':'m','max_tokens':16,'stream':True,'messages':[{'role':'user','content':' '.join(f'word{i}' for i in range(12000))+' Summarize in one word.'}]}))" >"$T/long.json"
@@ -160,7 +160,7 @@ if [ "${QW_E2E_LONG:-1}" != 0 ]; then
     check "no active conversation after cancel" "[ \"\$(status | field 'len(d.get(\"active\",[]))')\" = 0 ]"
     # 重試同一個 prompt：應該從取消時的位置接續（log 的「重用」接近取消前算到的地方；看 server 的 log）
 else
-    skip "5/6 long-prompt keepalive and cancel (QW_E2E_LONG=0)"
+    skip "5/6 long-prompt keepalive and cancel (SALMON_E2E_LONG=0)"
 fi
 
 # 7. 卡住的用戶端（Ctrl-Z）不影響別人：A 被 SIGSTOP，B 照常完成
@@ -180,7 +180,7 @@ msg "$T/8" '{"model":"m","max_tokens":1024,"stream":true,"thinking":{"type":"ada
 check "answer room leaves a text block" "grep -q '\"type\":\"text_delta\"' $T/8"
 
 # 9. 並發：20 個同時（> 16）都要完成；排隊的有 ping 或直接完成
-NC=${QW_E2E_CONC:-20}
+NC=${SALMON_E2E_CONC:-20}
 pids=()
 for i in $(seq "$NC"); do msg "$T/9.$i" "{\"model\":\"m\",\"max_tokens\":64,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Say the number $i\"}]}" & pids+=($!); done
 wait "${pids[@]}" # 只等這些 curl（不是 wait 全部：自己開的 server 也是背景 job）
@@ -275,13 +275,13 @@ else
 fi
 
 # 11. 圖片（qwenark：tests/serve_vis/e2e.py）：模型目錄有 vision 權重時測單圖、多圖、圖文交錯、兩種 API、串流／非串流、token 數、
-#     多輪對話的快取、錯誤輸入的狀態碼、純文字與帶圖並發；沒有時測帶圖請求回 400。QW_E2E_VISION=0 跳過
-if [ "${QW_E2E_VISION:-1}" != 0 ]; then
+#     多輪對話的快取、錯誤輸入的狀態碼、純文字與帶圖並發；沒有時測帶圖請求回 400。SALMON_E2E_VISION=0 跳過
+if [ "${SALMON_E2E_VISION:-1}" != 0 ]; then
     if python3 "$ROOT/tests/serve_vis/e2e.py" "$U" >"$T/11" 2>&1; then vrc=0; else vrc=1; fi
     sed 's/^/     /' "$T/11"
     check "images ($(grep -c '^ok' "$T/11") ok, $(grep -c '^FAIL' "$T/11") FAIL in tests/serve_vis/e2e.py)" "[ $vrc = 0 ]"
 else
-    skip "11 images (QW_E2E_VISION=0)"
+    skip "11 images (SALMON_E2E_VISION=0)"
 fi
 
 status | python3 -m json.tool | head -40

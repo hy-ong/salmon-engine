@@ -77,12 +77,12 @@ void sm_engine_kbench(sm_engine *e, int reps);
 void sm_engine_hctest(sm_engine *e, const char *dir); // hyper-connection 的 kernel 測試（輸入輸出寫到 dir）
 int sm_engine_df_test(sm_engine *e, const float *feats, const int32_t *toks, int n, int npr); // DFlash2 離線測試 // prefill 各部分的微基準（在最後一段的資料上）
 
-// 除錯（QW_TRACE）：驗證與 decode 逐層比對
+// 除錯（SALMON_TRACE）：驗證與 decode 逐層比對
 const void *sm_engine_trace_vb(sm_engine *e, const int32_t *toks, int k);
 const void *sm_engine_trace_buf(sm_engine *e, int tok); // 最近一次記的 trace（版面由後端定義；CUDA：eng_core.h 的 eng_trace）
 size_t sm_engine_trace_bytes(void);                     // 一份 trace 的位元組
 
-// ---- 並發（--parallel N）：每個對話一個 slot（QW_SLOTS ≥ 並發數）。GGUF 與單獨跑逐位元相同；MLX 只在 QW_EXACT_SPEC 時相同（否則捨入略有不同）
+// ---- 並發（--parallel N）：每個對話一個 slot（SALMON_SLOTS ≥ 並發數）。GGUF 與單獨跑逐位元相同；MLX 只在 SALMON_EXACT_SPEC 時相同（否則捨入略有不同）
 int sm_engine_par_slots(sm_engine *e);
 enum { SM_PAR_MAX = 64 }; // 最多幾個對話同時進行（每步超過 8 個時分組算）
 int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, unsigned long long busy); // 選沒在用的 slot（busy 位元 = 正在用；不為了共用前綴蓋掉長對話），-1 = 沒有
@@ -115,9 +115,9 @@ double sm_engine_par_cost(sm_engine *e, int B); // B 個對話一起 decode 一�
 size_t sm_engine_par_mem(sm_engine *e); // 各 slot 佔的記憶體合計（位元組）
 size_t sm_engine_par_need(sm_engine *e, int ntok, int nlive); // nlive 個 slot 同時在用時，一個 slot 放 ntok 個 token 最多佔多少（KV 照 chunk 取整 + 狀態、快照（snap_cap）、待重放緩衝區；位元組）
 int sm_engine_par_trim(sm_engine *e, unsigned long long busy, size_t budget, bool one); // 超過 budget 就釋放閒置 slot（重算成本 × 近期度最小的先放；one：只放一組）；回傳放了幾組
-// 縮小閒置的 slot（busy 位元 = 正在用，不動）：KV 容量縮到 max(kvlen, pos) + 餘量、對齊 4096；快照只留最長的 QW_IDLE_SNAPS 份（預設 2）。
+// 縮小閒置的 slot（busy 位元 = 正在用，不動）：KV 容量縮到 max(kvlen, pos) + 餘量、對齊 4096；快照只留最長的 SALMON_IDLE_SNAPS 份（預設 2）。
 // 要在 GPU 閒置時呼叫（引擎執行緒、兩步之間）。回傳省下的位元組。par_trim 在超過 budget / one 模式時會先呼叫它，
-// 平常也會縮閒置超過 QW_SHRINK_IDLE 秒（預設 60）的；serve 一般不必自己叫
+// 平常也會縮閒置超過 SALMON_SHRINK_IDLE 秒（預設 60）的；serve 一般不必自己叫
 size_t sm_engine_par_shrink(sm_engine *e, unsigned long long busy);
 // 分段 prefill（par_prefill_to）中途停下時（客戶端取消、逾時）呼叫：slot sid 停在段尾（pos == kvlen）就把狀態記成快照，
 // 同一個 prompt 重送時 par_pick 會選回這組、par_prefill_to（*done = 0）從這裡接續，結果與一次算完逐位元相同。
@@ -134,7 +134,7 @@ int sm_engine_par_vaccept(sm_engine *e, const int *acc, const int32_t *nx); // �
 int sm_engine_par_vdraft(sm_engine *e, const int *sids, const int32_t *anchors, int B); // 各對話從目前位置、anchor 猜一塊
 void sm_engine_par_keepdf(sm_engine *e, bool on); // 一起 decode 時也維持各對話的 DFlash2 上下文（之後要換成一起推測解碼時用）
 int sm_engine_par_draft(sm_engine *e, int sid, int32_t *dr, float *pr); // 這個對話最近一次的猜測（回傳個數；pr = 各位置的信心）
-// 重用狀態的自我檢查（QW_VERIFY_REUSE=N，除錯；沒設時這些都不做事）：用到快照 / xs_copy / SSD 的 prompt 每 N 個記一個，
+// 重用狀態的自我檢查（SALMON_VERIFY_REUSE=N，除錯；沒設時這些都不做事）：用到快照 / xs_copy / SSD 的 prompt 每 N 個記一個，
 // 閒置時 sm_engine_par_verify 在空的 slot 從頭重算、比對最後位置的 logits，結果寫到 stderr（[verify] OK / TIE / MISMATCH）
 void sm_engine_par_tag(sm_engine *e, int sid, int id); // 請求 id（紀錄用）：選好 slot 後呼叫
 int sm_engine_par_verify_pending(sm_engine *e);      // 等著檢查的筆數
@@ -144,7 +144,7 @@ void sm_engine_par_verify_stats(sm_engine *e, int out[5]); // OK、TIE、MISMATC
 enum {
     SM_DC_WRITTEN,       // 寫了幾個檔（slot 釋放前、persist 點）
     SM_DC_WRITE_BYTES,   // 寫的位元組
-    SM_DC_WRITE_FAILED,  // 寫失敗（含非有限值、檔超過 QW_CACHE_GB）
+    SM_DC_WRITE_FAILED,  // 寫失敗（含非有限值、檔超過 SALMON_CACHE_GB）
     SM_DC_EVICT_UNSAVED, // slot 釋放時狀態沒留在 SSD（太短、寫失敗；檔已經有了不算）
     SM_DC_READ_HITS,     // 從 SSD 讀回幾次
     SM_DC_READ_TOKENS,   // 讀回的 token
@@ -152,8 +152,8 @@ enum {
     SM_DC_READ_FAILED,   // 找到檔但讀回失敗
     SM_DC_READ_MISSES,   // 查了 SSD、沒有可用的檔
     SM_DC_NOT_READ,      // SSD 有更長的檔，但已有的前綴 ≥ prompt 的一半，沒查 SSD
-    SM_DC_DELETED,       // 超過 QW_CACHE_GB 刪掉的檔
-    SM_DC_TAKEOVER_LOST, // slot 換 prompt 時丟掉、SSD 也沒有的狀態（≥ QW_EVICT_PERSIST_MIN 個 token）
+    SM_DC_DELETED,       // 超過 SALMON_CACHE_GB 刪掉的檔
+    SM_DC_TAKEOVER_LOST, // slot 換 prompt 時丟掉、SSD 也沒有的狀態（≥ SALMON_EVICT_PERSIST_MIN 個 token）
     SM_DC_NSTAT
 };
 void sm_engine_dc_stats(sm_engine *e, long long out[SM_DC_NSTAT]);
@@ -181,13 +181,13 @@ int sm_engine_par_pf_max(sm_engine *e); // 一次 sm_engine_par_pfstep 最多幾
 // out[i][0 … n[i]) = 這輪對話 i 產生的 token（接受的猜測 + 下一個，1 … 8 個；n[i] = 0：logits 有 NaN / inf，狀態已丟掉，同 sm_engine_par_bad）。
 // 每步的對話組合可以不同（B ≤ SM_PAR_MAX）。≤ 8 個對話時 greedy 的輸出與單獨跑（也與 par_step 一起 decode）逐位元相同；
 // 更多時驗證走 tensor core（同 par_step 超過 8 列），不保證與單獨跑相同。
-// 回傳 0 = 成功、−1 = 失敗或不支援（沒有 MTP / QW_NO_MTP）。B = 0：只載入 drafter，回傳能不能用
+// 回傳 0 = 成功、−1 = 失敗或不支援（沒有 MTP / SALMON_NO_MTP）。B = 0：只載入 drafter，回傳能不能用
 int sm_engine_par_mtp(sm_engine *e, const int *sids, const int32_t *toks, int B, const sm_gen *const *g, unsigned long long *const *rng,
                       int32_t (*out)[8], int *n, double *gpu_ms);
 // 上一次 sm_engine_par_mtp 之後，對話 sid 在 out[sid][keep − 1] 停下（那個是停止 token、或送出的最後一個：max_tokens、思考上限等）：
 // 狀態退回到同 decode 停在那裡（last 與 out 的前 keep − 1 個算過，第 keep − 1 個不算）。keep ≥ 這輪的 n 時不做事
 bool sm_engine_par_mtp_keep(sm_engine *e, int sid, int keep);
-// 測試用（build/run 的 QW_PARM + QW_PAR_KL）：上一次 sm_engine_par_mtp 第 i 個對話產生 out[i][t] 的那列 logits（驗證的那列，複製到主機；
+// 測試用（build/run 的 SALMON_PARM + SALMON_PAR_KL）：上一次 sm_engine_par_mtp 第 i 個對話產生 out[i][t] 的那列 logits（驗證的那列，複製到主機；
 // 下一次呼叫 engine 之前有效）。沒有那列時 NULL
 const float *sm_engine_par_mtp_logits(sm_engine *e, int i, int t);
 int32_t sm_engine_sample(const float *logits, const sm_gen *g, unsigned long long *rng);

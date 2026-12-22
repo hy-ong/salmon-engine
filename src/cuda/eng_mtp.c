@@ -1,5 +1,5 @@
 // qwenark engine：MTP drafter（說明見 eng_mtp.h）。一輪的流程同 eng_spec.c 的 DFlash2（驗證、裝置上的接受判定、後綴猜測、成本策略），
-// 猜測改由 MTP 層：驗證之後 nb 列一起跑（寫 KV、取第 j 列猜第一個），之後在裝置上的迴圈連續猜（QW_MTP_K 個為止，信心連乘 < QW_MTP_MINP 就停）。
+// 猜測改由 MTP 層：驗證之後 nb 列一起跑（寫 KV、取第 j 列猜第一個），之後在裝置上的迴圈連續猜（SALMON_MTP_K 個為止，信心連乘 < SALMON_MTP_MINP 就停）。
 #include "eng_mtp.h"
 #include "eng_mtp_k.h"
 #include "ggml_dq.h"
@@ -387,17 +387,17 @@ static void q_iq4nl(const float *x, uint8_t *o, int K) {
 
 static int cmp_i32(const void *a, const void *b) { return *(const int32_t *)a < *(const int32_t *)b ? -1 : *(const int32_t *)a > *(const int32_t *)b; }
 
-// lm_head：主模型的，只取 draft vocab 的列（同 DFlash2 的 draft_vocab.bin；QW_MTP_VOCAB=0 用整個 vocab）
+// lm_head：主模型的，只取 draft vocab 的列（同 DFlash2 的 draft_vocab.bin；SALMON_MTP_VOCAB=0 用整個 vocab）
 static bool load_head(ld *c, eng *E) {
     eng_mtp *M = c->M;
     M->lmw = E->lm;
     M->nv = E_V;
     M->vocab_d = NULL;
-    const char *ve = getenv("QW_MTP_VOCAB");
+    const char *ve = getenv("SALMON_MTP_VOCAB");
     if (ve && !strcmp(ve, "0")) return true;
     char vp[4200];
     if (ve) snprintf(vp, sizeof vp, "%s", ve);
-    else snprintf(vp, sizeof vp, "%s/../dflash2/draft_vocab.bin", getenv("QW_GGUF") ? getenv("QW_GGUF") : ".");
+    else snprintf(vp, sizeof vp, "%s/../dflash2/draft_vocab.bin", getenv("SALMON_GGUF") ? getenv("SALMON_GGUF") : ".");
     FILE *f = fopen(vp, "rb");
     if (!f) return true;
     fseek(f, 0, SEEK_END);
@@ -412,15 +412,15 @@ static bool load_head(ld *c, eng *E) {
     bool ok = okr && lm->w && lm->w->data && rb;
     for (int i = 0; ok && i < nv; i++) ok = ids[i] >= 0 && ids[i] < E_V;
     if (!ok) { free(ids); return fail("MTP：%s 不能用", vp); }
-    // QW_MTP_NV：只留 id 最小的 N 個（BPE 的 id 依合併順序，越小越常見）。預設不砍：65536 個時中文的接受數掉（p1_zh 0.94 → 0.82）
-    const int keep = getenv("QW_MTP_NV") ? atoi(getenv("QW_MTP_NV")) : 0;
+    // SALMON_MTP_NV：只留 id 最小的 N 個（BPE 的 id 依合併順序，越小越常見）。預設不砍：65536 個時中文的接受數掉（p1_zh 0.94 → 0.82）
+    const int keep = getenv("SALMON_MTP_NV") ? atoi(getenv("SALMON_MTP_NV")) : 0;
     if (keep > TOPK && keep < nv) {
         qsort(ids, (size_t)nv, 4, cmp_i32);
         nv = keep;
     }
-    // 這些列再量化成 IQ4_NL（QW_MTP_HEAD4=0 不轉）：Q6_K 的 lm_head 是猜一步的一半時間（GB10：0.96 / 1.94 ms），
+    // 這些列再量化成 IQ4_NL（SALMON_MTP_HEAD4=0 不轉）：Q6_K 的 lm_head 是猜一步的一半時間（GB10：0.96 / 1.94 ms），
     // IQ4_NL 小 30%；猜錯只是少接受，輸出由驗證決定（refcmp spec：接受數不變、p3_code 81.8 → 85.3 tok/s）
-    const bool h4 = !(getenv("QW_MTP_HEAD4") && !atoi(getenv("QW_MTP_HEAD4"))) && sm_ggml_dq_ok(E->lm.t) && E_D % 32 == 0;
+    const bool h4 = !(getenv("SALMON_MTP_HEAD4") && !atoi(getenv("SALMON_MTP_HEAD4"))) && sm_ggml_dq_ok(E->lm.t) && E_D % 32 == 0;
     const int ty = h4 ? KQ_IQ4_NL : E->lm.t;
     const size_t ob = h4 ? (size_t)E_D / 32 * 18 : rb;
     uint8_t *h = malloc(ob * (size_t)nv);
@@ -508,21 +508,21 @@ eng_mtp *eng_mtp_open(eng *E, char *err, size_t errlen) {
     err[0] = 0;
     if (!E->m->lm_head.w || !E->embed) { snprintf(err, errlen, "MTP：需要 GGUF 的 lm_head / embed"); return NULL; }
     eng_mtp *M = calloc(1, sizeof *M);
-    M->win = getenv("QW_MTP_WIN") ? atoi(getenv("QW_MTP_WIN")) : 2048;
+    M->win = getenv("SALMON_MTP_WIN") ? atoi(getenv("SALMON_MTP_WIN")) : 2048;
     if (M->win <= 0) M->win = 1 << 30; // 0：整個 prompt
     if (M->win < 8) M->win = 8;
     M->taprows = M->win < eng_pf_tmax(E) ? M->win : eng_pf_tmax(E); // kpf 的一段裡位置 ≥ tap_from 的列
-    M->kmax = getenv("QW_MTP_K") ? atoi(getenv("QW_MTP_K")) : 7;
+    M->kmax = getenv("SALMON_MTP_K") ? atoi(getenv("SALMON_MTP_K")) : 7;
     if (M->kmax < 1) M->kmax = 1;
     if (M->kmax > SM_SPEC_VBMAX - 1) M->kmax = SM_SPEC_VBMAX - 1;
-    M->minp = getenv("QW_MTP_MINP") ? (float)atof(getenv("QW_MTP_MINP")) : 0.5f;
+    M->minp = getenv("SALMON_MTP_MINP") ? (float)atof(getenv("SALMON_MTP_MINP")) : 0.5f;
     M->slot = -1;
     M->pend_pos = -1;
     bool ok = false;
-    const char *qp = getenv("QW_MTP");
+    const char *qp = getenv("SALMON_MTP");
     if (qp) ok = try_open(M, E, qp, err, errlen);
     else { // GGUF 目錄裡、或同層的 *-mtp/ 目錄裡的 mtp-*.gguf（格式不合的跳過，例如 Strata 自己的 qwen4exp-mtp）
-        const char *gd = getenv("QW_GGUF") ? getenv("QW_GGUF") : ".";
+        const char *gd = getenv("SALMON_GGUF") ? getenv("SALMON_GGUF") : ".";
         char pat[2][4200];
         snprintf(pat[0], sizeof pat[0], "%s/mtp-*.gguf", gd);
         snprintf(pat[1], sizeof pat[1], "%s/../*-mtp/mtp-*.gguf", gd);
@@ -532,7 +532,7 @@ eng_mtp *eng_mtp_open(eng *E, char *err, size_t errlen) {
             for (size_t i = 0; i < gl.gl_pathc && !ok; i++) ok = try_open(M, E, gl.gl_pathv[i], err, errlen);
             globfree(&gl);
         }
-        if (!ok && getenv("QW_MTP_DBG") && err[0]) fprintf(stderr, "[engine] MTP：%s\n", err);
+        if (!ok && getenv("SALMON_MTP_DBG") && err[0]) fprintf(stderr, "[engine] MTP：%s\n", err);
         if (!ok) err[0] = 0; // 沒有能用的檔案 = 沒有 MTP
     }
     if (ok && !ws_alloc(M, E)) { snprintf(err, errlen, "%s", eng_err()); ok = false; }
@@ -813,18 +813,18 @@ int eng_mtp_gen(eng_mtp *M, eng *E, eng_slot *S, int np, const int32_t *prompt, 
     const kops_gen kg = {g->temperature, g->top_p, g->top_k};
     sm_spec_cfg cfg;
     sm_spec_cfg_env(&cfg);
-    if (!getenv("QW_DF_CONF")) cfg.dconf = M->minp; // conf 的門檻 = 連續猜的門檻
+    if (!getenv("SALMON_DF_CONF")) cfg.dconf = M->minp; // conf 的門檻 = 連續猜的門檻
     sm_suf_cfg sc;
     sm_suf_cfg_env(&sc);
     const bool swc = sm_sw_cost_on(&cfg, greedy, true);
     sm_sw_state sws;
-    const bool nb8 = getenv("QW_KQ_NB8") && atoi(getenv("QW_KQ_NB8"));
+    const bool nb8 = getenv("SALMON_KQ_NB8") && atoi(getenv("SALMON_KQ_NB8"));
     sm_sw_init(&sws, nb8 ? &sm_sw_cost_gb10_nb8 : &sm_sw_cost_gb10, cfg.lmax);
-    // QW_SPEC_STATS：接受統計（0 = MTP、1 = 後綴）、各 NB 的每輪 GPU 時間、連續猜的步數與時間
-    const bool sstat = getenv("QW_SPEC_STATS") != NULL;
+    // SALMON_SPEC_STATS：接受統計（0 = MTP、1 = 後綴）、各 NB 的每輪 GPU 時間、連續猜的步數與時間
+    const bool sstat = getenv("SALMON_SPEC_STATS") != NULL;
     int ss_j[2][VB] = {{0}}, ss_n[2] = {0}, ss_acc[2] = {0}, ss_nd[2] = {0}, ss_skip = 0, ss_lazy = 0, ss_chain = 0, sp_nb[VB + 1] = {0};
     double ss_gnb[VB + 1] = {0};
-    FILE *spdump = getenv("QW_SPEC_DUMP") ? fopen(getenv("QW_SPEC_DUMP"), "a") : NULL;
+    FILE *spdump = getenv("SALMON_SPEC_DUMP") ? fopen(getenv("SALMON_SPEC_DUMP"), "a") : NULL;
     const int n = g->max_tokens;
     int32_t *seq = malloc(sizeof(int32_t) * (size_t)(np + n + 16));
     memcpy(seq, prompt, sizeof(int32_t) * (size_t)np);
@@ -914,7 +914,7 @@ int eng_mtp_gen(eng_mtp *M, eng *E, eng_slot *S, int np, const int32_t *prompt, 
             if (dfr && src == 0) sm_sw_note_df(&sws, dprob, nd, j);
             sm_sw_note_round(&sws, nd, j, skip, lazy);
         }
-        if (spdump) { // QW_SPEC_DUMP：同 eng_spec.c（path / prob 只有前 KMAX 個）
+        if (spdump) { // SALMON_SPEC_DUMP：同 eng_spec.c（path / prob 只有前 KMAX 個）
             fprintf(spdump, "R %d %d %d %d %d", ns, src, nd, j, (int)have_r);
             for (int i = 0; i < 7; i++) fprintf(spdump, " %d", i < dn ? dpath[i] : 0);
             for (int i = 0; i < 7; i++) fprintf(spdump, " %.4f", i < dn ? dprob[i] : 0.0f);

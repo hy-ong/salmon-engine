@@ -55,10 +55,10 @@ Each stage was checked bit-exactly against an independent reference where one ex
 | speculative = greedy | single path with MTP vs without: same text | 24 of 24 | c890e69, 1872cf5 |
 | batch == alone | `tests/gguf_verify.sh` part 1: plain concurrent decode, logits hash per step | nb 2 / 4 / 8 bit-exact; nb 16 / 32 / 64 bit-exact too | 1872cf5 |
 | concurrent MTP | `tests/gguf_verify.sh` part 2: tokens, KL, and the logits hash of every verified row against running alone; prompts differ per conversation, plus a mix of short and long prompts (each verify packs sequences with different numbers of accepted drafts) | nb 2 / 4 / 8 / 16 / 32 / 64 and the nb 4 mix: every conversation's 64 rows bit-exact | 1872cf5 + a046bca (run.c LG lines, see below) |
-| server | `tests/serve_e2e.sh` with `--model` pointing at the GGUF directory | 23 ok / 0 FAILED with MTP and with `QW_NO_MTP=1`; Ultra 23 ok / 0 FAILED | a046bca |
+| server | `tests/serve_e2e.sh` with `--model` pointing at the GGUF directory | 23 ok / 0 FAILED with MTP and with `SALMON_NO_MTP=1`; Ultra 23 ok / 0 FAILED | a046bca |
 | server stop conditions | requests that end by themselves (OpenAI, streaming and not, and Anthropic) | `finish_reason` stop / `stop_reason` end_turn, `max_tokens` → length, no special-token text in the output; replies identical to the previous server build for both models | a046bca |
 
-The row-hash check of concurrent MTP prints "LG" lines from `src/core/run.c` (`QW_PARM` with `QW_PAR_KL`: the row returned by `sm_engine_par_mtp_logits` hashed against the alone run at that step). That `run.c` change was made in the test tree only; `tests/gguf_verify.sh` says so and falls back to the token / KL check when the lines are missing.
+The row-hash check of concurrent MTP prints "LG" lines from `src/core/run.c` (`SALMON_PARM` with `SALMON_PAR_KL`: the row returned by `sm_engine_par_mtp_logits` hashed against the alone run at that step). That `run.c` change was made in the test tree only; `tests/gguf_verify.sh` says so and falls back to the token / KL check when the lines are missing.
 
 ## Performance
 
@@ -93,10 +93,10 @@ Measured on 2026-12-13 with the tree at 1872cf5 + a046bca (serve change only), t
 | system used, N = 1 / N = 64 (peak) | 69,809 / 89,135 MiB | 59,988 / 79,368 MiB |
 | GPU process, N = 1 / N = 64 (peak) | 44,334 / 62,766 MiB | 34,546 / 53,224 MiB |
 | slot memory at N = 64 (peak) | 20.32 GB | 20.32 GB |
-| engine slot budget (`QW_SLOT_GB` default = MemAvailable after load − 8 GB; printed only, never used, removed 2026-12-15) | 53.6-53.8 GB | 63.8-63.9 GB |
+| engine slot budget (`SALMON_SLOT_GB` default = MemAvailable after load − 8 GB; printed only, never used, removed 2026-12-15) | 53.6-53.8 GB | 63.8-63.9 GB |
 | server slot limit (`SLOT_BUDGET`) | 45 GB | 107 GB (56 GB since the fix below) |
 
-- The engine's slot budget was only printed at startup; no code read it. The server's `SLOT_BUDGET` is the only slot limit, so the engine value and `QW_SLOT_GB` were removed (2026-12-15). With this workload 64 slots use 20.3 GB for both models and the GGUF peak leaves 35 GB free. Filling 64 slots to the budget with long contexts was not tested.
+- The engine's slot budget was only printed at startup; no code read it. The server's `SLOT_BUDGET` is the only slot limit, so the engine value and `SALMON_SLOT_GB` were removed (2026-12-15). With this workload 64 slots use 20.3 GB for both models and the GGUF peak leaves 35 GB free. Filling 64 slots to the budget with long contexts was not tested.
 - The server's limit is "MemTotal − weight files − 24 GB". For the GGUF the weight files are the main file + the MTP sidecar (61.4 GB) → 45 GB. For Ultra the formula used to count `*.safetensors` in the model directory (the qwental rule for MLX directories), of which there are none, so the limit was 107 GB, more than the free memory. It now counts the files the engine opened, `*Ultra.strata` + `*MTP.strata` + `*PLE-Q8_0.gguf` → 56 GB on the same Spark; the GGUF limit and all replies are unchanged (same replies bit for bit before and after for both models, `tests/serve_e2e.sh` 24 ok for both).
 
 **Single stream** (`--cases short,long,prefix --long-lens 4096,16384`, then `--cases long --long-lens 32768 --long-repeats 1 --no-warmup`, seed q4cmp20261208; fresh server with an emptied SSD cache directory; 2 sessions per model in the order GGUF, Ultra, Ultra, GGUF; medians over all runs, n = runs):
@@ -124,7 +124,7 @@ The prefill and TTFT figures belong to the build at 1872cf5: the GGUF prefill nu
 - HC is the part with room left: the BF16 HC is latency-bound, not bandwidth-bound (ncu: occupancy 33 %, L2 hit 99.9 %, stalls on shared-memory stores / loads and weight loads; every block does only 4 rounds). Variants tried and not kept (cp.async pipeline, 3 blocks/SM, broadcast layout, 4 tokens per thread group): all within noise or slower. An FP32 CUDA-core HC has an instruction floor of ≈ 40-47 µs at nb 72; a large further cut needs tensor cores (BF16 hi/lo), which changes the numbers and would have to change nb 1 too.
 - MTP: one draft step 1.1175 ms (byte floor 1.004 ms, 90 %); a K = 4 round 4.44 ms (c890e69). Verify rounds cost 1.20 / 1.42 / 1.56 × a plain step for 1 / 2 / 3 drafts, the same ratios the speculative-depth policy was tuned with for Ultra (1.22 / 1.44 / 1.56), so the policy constants were not retuned.
 
-### Concurrent decode (GPU time per step, no CPU, 64 tokens, `QW_PAR_NOREF`, 1872cf5)
+### Concurrent decode (GPU time per step, no CPU, 64 tokens, `SALMON_PAR_NOREF`, 1872cf5)
 
 | nb | 1 | 2 | 4 | 8 | 16 | 32 | 64 |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -139,7 +139,7 @@ The prefill and TTFT figures belong to the build at 1872cf5: the GGUF prefill nu
 | 16588 tokens | 3556 / 3824 | 3983 / 3972 | 4605-4654 / 198-200 / 263-264 | 4522-4562 / 174 / 239-240 |
 | 33102 tokens | 3761 / 3763 | 3841 / 3870 | - | - |
 
-Two alternating runs each (GGUF and Ultra interleaved). Prefill tok/s: `QW_PREFILL=1 QW_PF_REP=3` at a91e635; TTFT: `QW_TTFT` at 1872cf5 ("RAM hit" resumes from a snapshot near the end of the prompt, "SSD hit" from the SSD file). The prefill numeric path may still change (see Known limitations).
+Two alternating runs each (GGUF and Ultra interleaved). Prefill tok/s: `SALMON_PREFILL=1 SALMON_PF_REP=3` at a91e635; TTFT: `SALMON_TTFT` at 1872cf5 ("RAM hit" resumes from a snapshot near the end of the prompt, "SSD hit" from the SSD file). The prefill numeric path may still change (see Known limitations).
 
 ## Known limitations
 

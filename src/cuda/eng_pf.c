@@ -21,7 +21,7 @@
 //   shared down 的輸入：kpf_q8_qa_silu；routed：kpf_q8_moe；PLE：kops_ple_gather_raw_pf；embed：KOPS_Q8_0；結尾 eng_mixer_lm 走 kops_hcb。
 // 每列只跟該列有關的性質不變（切段、多序列與單獨跑逐位元相同）；prefill 與 decode 不逐位元相同（官方也一樣）。
 //
-// QW_PF_CHUNK：一段最多幾個 token（預設 8192，64 的倍數）。
+// SALMON_PF_CHUNK：一段最多幾個 token（預設 8192，64 的倍數）。
 // 段中檢查點（nmid 個）：同一次 forward 裡由 kpf_gdn（DeltaNet 的 S / conv）與 PLE 那組之後的複製寫到 eng_pf_mid（切開各自 forward 時每段都要多讀一次權重）。
 // exact（「分段 prefill == 一次 prefill」）：DeltaNet 的 chunk 與 kops 的 8 個一組都從段首算，段首是 64 的倍數時才維持
 // （GEMM、router、MoE 每列的結果跟 T 無關）。
@@ -111,7 +111,7 @@ static size_t al(size_t n) { return (n + 255) / 256 * 256; }
 
 // ---------------------------------------------------------------- 設定
 static int cfg_tmax(void) {
-    int t = getenv("QW_PF_CHUNK") ? atoi(getenv("QW_PF_CHUNK")) : 8192;
+    int t = getenv("SALMON_PF_CHUNK") ? atoi(getenv("SALMON_PF_CHUNK")) : 8192;
     t = t / PF_ALIGN * PF_ALIGN;
     if (t < PF_ALIGN) t = PF_ALIGN;
     if (t > KPF_TMAX) t = KPF_TMAX;
@@ -750,7 +750,7 @@ bool eng_pf_fwd_ms(eng *E, const eng_pfseq *in, int nq, unsigned fl) {
     const double t1 = sm_now();
     if (!fwd_end(E, nq, lg, ok)) return false;
     for (int i = 0; i < nq; i++) seq_done(E, q[i].S, q[i].tok, pos0[i], q[i].n, fl, i);
-    if (getenv("QW_PF_PROF"))
+    if (getenv("SALMON_PF_PROF"))
         fprintf(stderr, "[pf] %d 個序列 T %d：GPU %.1f ms，送 kernel %.1f ms，牆鐘 %.1f ms（%.0f tok/s）\n", nq, T, E->last_ms, (t1 - t0) * 1e3,
                 (sm_now() - t0) * 1e3, T / (sm_now() - t0));
     return true;

@@ -81,9 +81,9 @@ struct sm_batch {
 
 // ---- GPU keep-alive（sm_gpu_keepalive_start；想法來自 Strata #6078，MIT）
 // macOS 在約 1 秒沒有 command buffer 之後放掉這個 process 的 GPU 配置，下一個 command buffer 要先等它們回來：
-// M5 Max、SC117、21 token 的短請求，間隔 ≤ 1 秒 150 ms，間隔 2–4 秒 650 ms。閒置時每 QW_GPU_KEEPALIVE_MS 送一個
+// M5 Max、SC117、21 token 的短請求，間隔 ≤ 1 秒 150 ms，間隔 2–4 秒 650 ms。閒置時每 SALMON_GPU_KEEPALIVE_MS 送一個
 // 1 thread 的 kernel，useResource 列出所有登記的 buffer（sm_buf_new / sm_buf_wrap），配置就一直留著。
-// 只在沒有工作在跑、距上次工作至少一個週期、且不超過 QW_GPU_KEEPALIVE_WINDOW_S 時送；系統記憶體吃緊時暫停（wired 的記憶體還給系統）。
+// 只在沒有工作在跑、距上次工作至少一個週期、且不超過 SALMON_GPU_KEEPALIVE_WINDOW_S 時送；系統記憶體吃緊時暫停（wired 的記憶體還給系統）。
 // 用自己的 command queue：不排在真正的工作前面，也不碰 event 鏈；kernel 只寫自己的 16 bytes，數值完全不受影響。
 // 只用 MTLResidencySet（requestResidency、addResidencySet 到兩條 queue）實測沒用：間隔 2–4 秒仍是 470–1090 ms（同 Strata 的結果）
 static pthread_mutex_t reg_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -213,7 +213,7 @@ bool sm_buf_new(sm_gpu *g, size_t size, sm_buf *out) {
     if (!b) return false;
     static size_t tot;
     tot += size;
-    if (getenv("QW_ALLOC_DBG") && size >= (64u << 20)) fprintf(stderr, "[alloc] %.2f GB（累計 %.2f GB）\n", size / 1e9, tot / 1e9);
+    if (getenv("SALMON_ALLOC_DBG") && size >= (64u << 20)) fprintf(stderr, "[alloc] %.2f GB（累計 %.2f GB）\n", size / 1e9, tot / 1e9);
     out->handle = (__bridge_retained void *)b;
     reg_add(out->handle);
     out->ptr = b.contents;
@@ -504,7 +504,7 @@ static void *ka_loop(void *arg) {
     static mach_timebase_info_data_t tb;
     mach_timebase_info(&tb);
     const useconds_t us = (useconds_t)(g->ka_ms * 1e3);
-    const bool dbg = getenv("QW_GPU_KEEPALIVE_DBG") != NULL;
+    const bool dbg = getenv("SALMON_GPU_KEEPALIVE_DBG") != NULL;
     bool live = false; // 目前在送（除錯 log 只印狀態變化）
     long ticks = 0;
     uint64_t held = 0; // 因為記憶體吃緊停下時的 ka_last：直到它變了（有新的工作）才再送
@@ -548,11 +548,11 @@ static void *ka_loop(void *arg) {
 
 int sm_gpu_keepalive_start(sm_gpu *g) {
     if (g->ka_on) return 1;
-    const char *e = getenv("QW_GPU_KEEPALIVE_MS");
+    const char *e = getenv("SALMON_GPU_KEEPALIVE_MS");
     g->ka_ms = e && *e ? atof(e) : 250;
-    e = getenv("QW_GPU_KEEPALIVE_WINDOW_S");
+    e = getenv("SALMON_GPU_KEEPALIVE_WINDOW_S");
     g->ka_win = e && *e ? atof(e) : 120;
-    e = getenv("QW_MEM_LEVEL_MIN");
+    e = getenv("SALMON_MEM_LEVEL_MIN");
     g->ka_lvl_min = e && *e ? atoi(e) : 20;
     if (!(g->ka_ms > 0) || !(g->ka_win > 0)) return 0;
     if (g->ka_ms < 10) g->ka_ms = 10; // 再短沒有意義，只是忙等

@@ -6,7 +6,7 @@
 # 流程（temperature 0、不思考）：
 #   1. --subs 個同時送的請求：tools + system + 同一段 user 文件（共約 --shared 個 token），後面各接不同的任務文字（max_tokens 32）
 #      → 同時在 prefill，合併（log「共用前綴 … 等 #x 算到那裡再複製」），領頭的在交接點記快照
-#   2. 閒置超過 QW_SHRINK_IDLE（--idle 秒）後送一個無關的短請求（縮減只在排程迴圈跑）：log 出現縮小閒置的 slot
+#   2. 閒置超過 SALMON_SHRINK_IDLE（--idle 秒）後送一個無關的短請求（縮減只在排程迴圈跑）：log 出現縮小閒置的 slot
 #      （snap_prune 只留每組最長的幾份快照）
 #   3. 再送一個同前綴、新任務文字的請求：看 usage.cache_read_input_tokens（= log 的「重用 R」）
 # 預期：重用 ≥ 共用前綴（往下對齊 64）− 64。舊版的閒置縮減會丟掉交接點的快照，只剩 SSD 的持久化點（system 結尾等）能接。
@@ -20,7 +20,7 @@ ap.add_argument("--model", default=os.path.join(ROOT, "models", "sc117-gguf"))
 ap.add_argument("--port", type=int, default=8081)
 ap.add_argument("--shared", type=int, default=15000, help="共用前綴的 token 數（tools + system + 共用的 user 文件）")
 ap.add_argument("--subs", type=int, default=3)
-ap.add_argument("--idle", type=float, default=5, help="QW_SHRINK_IDLE（秒）")
+ap.add_argument("--idle", type=float, default=5, help="SALMON_SHRINK_IDLE（秒）")
 ap.add_argument("--wait", type=float, default=20, help="無關請求之後最多等幾秒看到縮小閒置 slot")
 ap.add_argument("--int8", action="store_true")
 ap.add_argument("--env", action="append", default=[], help="另外的環境變數 K=V")
@@ -37,12 +37,12 @@ def log(*a): print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 class Server:
     def __init__(self):
-        env = dict(os.environ, QW_CACHE_DBG="1", QW_SHRINK_IDLE=str(args.idle))
+        env = dict(os.environ, SALMON_CACHE_DBG="1", SALMON_SHRINK_IDLE=str(args.idle))
         for kv in args.env: k, v = kv.split("=", 1); env[k] = v
         cmd = ["flock", LOCK,  # qwenark: Linux 用 flock（macOS 的 lockf 沒有）
                args.serve, "--gguf", args.model, "--port", str(args.port), "--ctx", "262144",
                "--cache-dir", os.path.join(OUT, "cache"), "--stats-file", ""] + (["--int8"] if args.int8 else [])
-        log("server:", " ".join(cmd), f"QW_SHRINK_IDLE={args.idle}")
+        log("server:", " ".join(cmd), f"SALMON_SHRINK_IDLE={args.idle}")
         self.f = open(LOGP, "w")
         self.p = subprocess.Popen(cmd, stdout=self.f, stderr=subprocess.STDOUT, env=env, cwd=ROOT, start_new_session=True)
         t0 = time.time()

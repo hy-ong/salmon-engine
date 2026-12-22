@@ -1,5 +1,5 @@
-// qwenark: vision（圖片輸入）的引擎測試，src/core/run.c 的 QW_VIS 模式（run.h 的 run_vis_main）（engine.h 的 sm_img / sm_engine_set_images）。
-// QW_VIS=<案例檔>：每行一個案例「名稱 ids 檔 [圖 …]」，# 起頭是註解。ids 檔是逗號分隔的 token（圖片的位置放什麼都可以，這裡換成虛擬 id）。
+// qwenark: vision（圖片輸入）的引擎測試，src/core/run.c 的 SALMON_VIS 模式（run.h 的 run_vis_main）（engine.h 的 sm_img / sm_engine_set_images）。
+// SALMON_VIS=<案例檔>：每行一個案例「名稱 ids 檔 [圖 …]」，# 起頭是註解。ids 檔是逗號分隔的 token（圖片的位置放什麼都可以，這裡換成虛擬 id）。
 // 圖：「r0,gh,gw,來源[,選項…]」，來源：
 //   rand:種子     固定種子的隨機 embedding [gh·gw][2048]（大小照 prompt 文字 token 的 embedding 的 RMS）
 //   file:路徑     FP32 [gh·gw][2048] 的原始檔（VA / VB 產出的真實 embedding）
@@ -8,28 +8,28 @@
 //   degen:a:b     同上，位置 a … b − 1 每個 token 一張 1×1 的圖（r0、gh、gw 不用寫，整個欄位就是 degen:a:b）
 //   img:路徑[@上限] 真實的圖檔（整個欄位就是 img:…）：走引擎的完整路徑（sm_vis_probe → sm_vis_prep → sm_engine_vis_submit / poll → get）。
 //                 ids 檔裡下一個單獨的 <|image_pad|>（248056，chat template 展開前的樣子）換成 N 個虛擬 id（N 由 probe 決定），
-//                 純文字版（text 測試、.ids）是 N 個 248056 = HF processor 的 input_ids。上限 = 每張圖的 token 上限（預設 QW_VIS_MAXTOK，再預設 16384）
+//                 純文字版（text 測試、.ids）是 N 個 248056 = HF processor 的 input_ids。上限 = 每張圖的 token 上限（預設 SALMON_VIS_MAXTOK，再預設 16384）
 // 選項：sha=<64 個 16 進位>（覆寫）、coll=<k>（sha 前 4 位元組不變、最後一個位元組 xor k：虛擬 id 相同、完整 sha 不同）、ple=<token>
-// QW_VIS_TEST=逗號分隔（預設 alone）：
+// SALMON_VIS_TEST=逗號分隔（預設 alone）：
 //   alone   每個案例單獨（放掉所有 slot、從頭）：prefill + 生成數量 − 1 步 greedy decode；印每步 logits 的雜湊。之後的測試都跟它比
 //   text    案例的 ids 檔原樣當純文字跑，與 alone 比（退化案例要逐位元相同）
-//   chunk   QW_VIS_CHUNK=c1,c2,…：par_prefill_to 每段 c 個（段尾照引擎的規則對齊）與 alone 比
-//   batch   所有案例一起：par_pf_begin + par_pfstep（QW_VIS_BUDGET，預設 kpf 一段）多序列 prefill，再一起 decode（par_step）
+//   chunk   SALMON_VIS_CHUNK=c1,c2,…：par_prefill_to 每段 c 個（段尾照引擎的規則對齊）與 alone 比
+//   batch   所有案例一起：par_pf_begin + par_pfstep（SALMON_VIS_BUDGET，預設 kpf 一段）多序列 prefill，再一起 decode（par_step）
 //   seq     所有案例各自 prefill 再一起 decode（par_step）
 //   mtp     並發 MTP（par_mtp，greedy）：所有案例一起、再各自單獨（B = 1）；token 與驗證列的 logits 雜湊與 alone 比
 //   cache   不放掉 slot 再跑一次（要命中、逐位元）；換圖（種子 + 1000）與強制碰撞（coll=1）的變體不能命中圖片之後，結果與變體單獨跑相同
-//   ssd     QW_VIS_SSD=<空目錄>：在最後一個 64 的倍數寫 SSD、放掉 slot 後讀回（要命中、逐位元）；碰撞變體不能讀到
+//   ssd     SALMON_VIS_SSD=<空目錄>：在最後一個 64 的倍數寫 SSD、放掉 slot 後讀回（要命中、逐位元）；碰撞變體不能讀到
 //   neg     負對照（kops_set_vis_neg：1 = 1D rope、2 = 區塊 key 用列號、3 = 不扣 Δ、5 = 圖片的 h / w 對調；4 = PLE 用別的 token）：
-//           最後 logits 對正確結果的 KL（QW_VIS_NEG=1,3,…：只跑這幾種）
-//   speed   帶圖 prefill 與同長度純文字（ids 檔原樣）交替 QW_VIS_REP 次的牆鐘中位數
-//   pos     各案例每列的 rope 位置 (t, h, w) 寫到 QW_VIS_OUT/<名稱>.pos（int32 [n + 16][3]：prompt 之後 16 列是 decode 的位置），
+//           最後 logits 對正確結果的 KL（SALMON_VIS_NEG=1,3,…：只跑這幾種）
+//   speed   帶圖 prefill 與同長度純文字（ids 檔原樣）交替 SALMON_VIS_REP 次的牆鐘中位數
+//   pos     各案例每列的 rope 位置 (t, h, w) 寫到 SALMON_VIS_OUT/<名稱>.pos（int32 [n + 16][3]：prompt 之後 16 列是 decode 的位置），
 //           給 tests/vc_hfpos.py 對 HF get_rope_index 比
-//   emb     img: 的圖：embedding 寫到 QW_VIS_OUT/<名稱>.e<k>.f32（FP32 [N][2048]，對 kvis_run / HF 比）；再放掉、不分段重編一次，必須逐位元相同
-//   errs    QW_VIS_ERRS=檔:預期錯誤碼,…（0 = 要成功）：sm_vis_probe 與 sm_vis_prep 的錯誤碼（QW_VIS_MAXPIX=n：先 sm_vis_set_max_pixels(n)）
+//   emb     img: 的圖：embedding 寫到 SALMON_VIS_OUT/<名稱>.e<k>.f32（FP32 [N][2048]，對 kvis_run / HF 比）；再放掉、不分段重編一次，必須逐位元相同
+//   errs    SALMON_VIS_ERRS=檔:預期錯誤碼,…（0 = 要成功）：sm_vis_probe 與 sm_vis_prep 的錯誤碼（SALMON_VIS_MAXPIX=n：先 sm_vis_set_max_pixels(n)）
 //   vtime   img: 的圖：從位元組到第一個 token 的時間拆解（probe、解碼、方向、resize、SHA、encode、prefill），與 embedding 快取命中時
-//   interf  編碼一張大圖時其他對話 decode 的影響：QW_VIS_IFILE=圖[@上限],…、QW_VIS_IB=對話數,…（預設 1,8）、QW_VIS_ISLICE=分段 ms,…（預設 8；0 = 不分段）
-// QW_VIS_OUT=目錄：alone 的最後 logits 寫到 <名稱>.lg（FP32 [V]），生成的 token 寫到 <名稱>.gen，展開後的純文字 ids 寫到 <名稱>.ids
-// QW_VIS_TOK=1：alone 另印生成的文字（tokenizer：QW_MODEL）
+//   interf  編碼一張大圖時其他對話 decode 的影響：SALMON_VIS_IFILE=圖[@上限],…、SALMON_VIS_IB=對話數,…（預設 1,8）、SALMON_VIS_ISLICE=分段 ms,…（預設 8；0 = 不分段）
+// SALMON_VIS_OUT=目錄：alone 的最後 logits 寫到 <名稱>.lg（FP32 [V]），生成的 token 寫到 <名稱>.gen，展開後的純文字 ids 寫到 <名稱>.ids
+// SALMON_VIS_TOK=1：alone 另印生成的文字（tokenizer：SALMON_MODEL）
 #include "eng_vis.h"
 #include "plat.h"
 #include "run.h"
@@ -133,7 +133,7 @@ static int vc_vis_wait(sm_engine *e, int h) {
 // img:路徑[@上限]：ids 的下一個單獨 <|image_pad|> 換成 N 個虛擬 id，embedding 走引擎的完整路徑
 static bool vc_img_file(sm_engine *e, vcase *C, char *spec) {
     char *path = spec + 4, *at = strrchr(path, '@');
-    int mt = getenv("QW_VIS_MAXTOK") ? atoi(getenv("QW_VIS_MAXTOK")) : 0;
+    int mt = getenv("SALMON_VIS_MAXTOK") ? atoi(getenv("SALMON_VIS_MAXTOK")) : 0;
     if (at) { *at = 0; mt = atoi(at + 1); }
     if (C->ni == VI_MAX) return false;
     size_t len;
@@ -354,17 +354,17 @@ int run_vis_main(sm_engine *e, int N) {
     static vres ra[VC_MAX], rb[VC_MAX];
     if (N < 1) N = 1;
     if (N > 4096) N = 4096;
-    const int nc = vc_load(e, getenv("QW_VIS"), cs);
-    if (nc <= 0) { fprintf(stderr, "QW_VIS：案例檔讀不了或沒有案例\n"); return 1; }
-    const char *tests = getenv("QW_VIS_TEST") ? getenv("QW_VIS_TEST") : "alone";
-    const char *od = getenv("QW_VIS_OUT");
+    const int nc = vc_load(e, getenv("SALMON_VIS"), cs);
+    if (nc <= 0) { fprintf(stderr, "SALMON_VIS：案例檔讀不了或沒有案例\n"); return 1; }
+    const char *tests = getenv("SALMON_VIS_TEST") ? getenv("SALMON_VIS_TEST") : "alone";
+    const char *od = getenv("SALMON_VIS_OUT");
     float *la = malloc(sizeof(float) * E_V * VC_MAX), *lb = malloc(sizeof(float) * E_V);
     int fails = 0;
     sm_tok *tk = NULL;
-    if (getenv("QW_VIS_TOK")) {
+    if (getenv("SALMON_VIS_TOK")) {
         char err[512];
         const sm_model *mm = sm_engine_eng(e)->m;
-        tk = sm_tok_open_any(getenv("QW_MODEL") ? getenv("QW_MODEL") : "models/qwen4-ultra", mm->src == SM_SRC_GGUF ? mm->gguf_path : NULL, err, sizeof err);
+        tk = sm_tok_open_any(getenv("SALMON_MODEL") ? getenv("SALMON_MODEL") : "models/qwen4-ultra", mm->src == SM_SRC_GGUF ? mm->gguf_path : NULL, err, sizeof err);
         if (!tk) fprintf(stderr, "tokenizer：%s\n", err);
     }
 #define HAS(t) (strstr(tests, t) != NULL)
@@ -425,8 +425,8 @@ int run_vis_main(sm_engine *e, int N) {
             printf("text %s：純文字 vs 帶圖：%s（KL 最後 logits %.3e）\n", cs[c].name, d < 0 ? "逐位元相同" : "不同", vc_kl(lb, la + (size_t)c * E_V));
             if (d >= 0) printf("  第一個不同的步 %d\n", d);
         }
-    if (HAS("chunk") && getenv("QW_VIS_CHUNK"))
-        for (const char *q = getenv("QW_VIS_CHUNK"); *q;) {
+    if (HAS("chunk") && getenv("SALMON_VIS_CHUNK"))
+        for (const char *q = getenv("SALMON_VIS_CHUNK"); *q;) {
             char *end;
             const int ch = (int)strtol(q, &end, 10);
             q = *end ? end + 1 : end;
@@ -466,7 +466,7 @@ int run_vis_main(sm_engine *e, int N) {
                 }
             }
             if (mode) {
-                const int bud = getenv("QW_VIS_BUDGET") ? atoi(getenv("QW_VIS_BUDGET")) : sm_engine_par_pf_max(e);
+                const int bud = getenv("SALMON_VIS_BUDGET") ? atoi(getenv("SALMON_VIS_BUDGET")) : sm_engine_par_pf_max(e);
                 for (;;) {
                     int left = 0;
                     sm_pfseg q[VC_MAX];
@@ -584,8 +584,8 @@ int run_vis_main(sm_engine *e, int N) {
                        r.cached, r0, d < 0 ? "逐位元" : "不同", ok ? "PASS" : "FAIL");
             }
         }
-    if (HAS("ssd") && getenv("QW_VIS_SSD")) {
-        sm_engine_set_cache_dir(e, getenv("QW_VIS_SSD"));
+    if (HAS("ssd") && getenv("SALMON_VIS_SSD")) {
+        sm_engine_set_cache_dir(e, getenv("SALMON_VIS_SSD"));
         for (int c = 0; c < nc; c++) {
             const int p = (cs[c].n - 1) / 64 * 64;
             if (p < 256) { printf("ssd %s：prompt 太短（%d），跳過\n", cs[c].name, cs[c].n); continue; }
@@ -620,8 +620,8 @@ int run_vis_main(sm_engine *e, int N) {
         for (int c = 0; c < nc; c++) {
             if (!cs[c].ni) continue;
             static const char *nm[] = {"", "圖片用 1D rope", "區塊 key 用列號旋轉", "不扣 Δ", "PLE 用別的 token（151643）", "圖片的 h、w 對調"};
-            for (int m = 1; m <= 5; m++) { // QW_VIS_NEG=逗號分隔：只跑這幾種
-                if (getenv("QW_VIS_NEG")) { char k[8]; snprintf(k, sizeof k, "%d", m); if (!strstr(getenv("QW_VIS_NEG"), k)) continue; }
+            for (int m = 1; m <= 5; m++) { // SALMON_VIS_NEG=逗號分隔：只跑這幾種
+                if (getenv("SALMON_VIS_NEG")) { char k[8]; snprintf(k, sizeof k, "%d", m); if (!strstr(getenv("SALMON_VIS_NEG"), k)) continue; }
                 vcase V = cs[c];
                 if (m == 4) for (int i = 0; i < V.ni; i++) V.im[i].ple = 151643;
                 else kops_set_vis_neg(m == 5 ? KOPS_VNEG_SWAPHW : m);
@@ -647,15 +647,15 @@ int run_vis_main(sm_engine *e, int N) {
                 }
             }
         }
-    if (HAS("speed")) { // 帶圖 prefill vs 同長度的純文字（ids 檔原樣：圖片位置是 <|image_pad|> 等文字 token）：交替 QW_VIS_REP 次（預設 5），牆鐘的中位數
-        const int R = getenv("QW_VIS_REP") ? atoi(getenv("QW_VIS_REP")) : 5;
+    if (HAS("speed")) { // 帶圖 prefill vs 同長度的純文字（ids 檔原樣：圖片位置是 <|image_pad|> 等文字 token）：交替 SALMON_VIS_REP 次（預設 5），牆鐘的中位數
+        const int R = getenv("SALMON_VIS_REP") ? atoi(getenv("SALMON_VIS_REP")) : 5;
         for (int c = 0; c < nc; c++) {
             double tv[32], tt[32];
             for (int r = 0; r < R && r < 32; r++)
                 for (int mm = 0; mm < 2; mm++) {
                     const int m = mm ^ (r & 1); // 先後順序每輪交換
                     vc_free_all(e);
-                    const bool aa = getenv("QW_VIS_SPEED_AA") != NULL; // 對照：兩邊都跑純文字（看量法本身的偏差）
+                    const bool aa = getenv("SALMON_VIS_SPEED_AA") != NULL; // 對照：兩邊都跑純文字（看量法本身的偏差）
                     const int32_t *ids = m || aa ? cs[c].txt : cs[c].ids;
                     const int sid = sm_engine_par_pick(e, ids, cs[c].n, 0);
                     if (!m && !aa && cs[c].ni && !sm_engine_set_images(e, sid, cs[c].im, cs[c].ni)) return 1;
@@ -700,7 +700,7 @@ int run_vis_main(sm_engine *e, int N) {
                 const double t0 = sm_now();
                 if (h < 0 || vc_vis_wait(e, h) != 1 || !sm_engine_vis_get(e, h, g->r0, g)) return 1;
                 const double tw = (sm_now() - t0) * 1e3;
-                eng_vis_set_slice(V, getenv("QW_VIS_SLICE_MS") ? atof(getenv("QW_VIS_SLICE_MS")) : 8);
+                eng_vis_set_slice(V, getenv("SALMON_VIS_SLICE_MS") ? atof(getenv("SALMON_VIS_SLICE_MS")) : 8);
                 cs[c].hd[k] = h;
                 cudaMemcpy(b, g->emb, nb, cudaMemcpyDeviceToHost);
                 const bool same = !memcmp(a, b, nb);
@@ -710,8 +710,8 @@ int run_vis_main(sm_engine *e, int N) {
                 free(a);
                 free(b);
             }
-    if (HAS("errs") && getenv("QW_VIS_ERRS")) // QW_VIS_ERRS=檔:預期錯誤碼,…：probe 與 prep 都要回那個錯誤碼（0 = 要成功）；QW_VIS_MAXPIX：sm_vis_set_max_pixels
-        for (char *it = (sm_vis_set_max_pixels(getenv("QW_VIS_MAXPIX") ? atoll(getenv("QW_VIS_MAXPIX")) : 0), strtok(strdup(getenv("QW_VIS_ERRS")), ",")); it;
+    if (HAS("errs") && getenv("SALMON_VIS_ERRS")) // SALMON_VIS_ERRS=檔:預期錯誤碼,…：probe 與 prep 都要回那個錯誤碼（0 = 要成功）；SALMON_VIS_MAXPIX：sm_vis_set_max_pixels
+        for (char *it = (sm_vis_set_max_pixels(getenv("SALMON_VIS_MAXPIX") ? atoll(getenv("SALMON_VIS_MAXPIX")) : 0), strtok(strdup(getenv("SALMON_VIS_ERRS")), ",")); it;
              it = strtok(NULL, ",")) {
             char *col = strrchr(it, ':');
             if (!col) continue;
@@ -757,11 +757,11 @@ int run_vis_main(sm_engine *e, int N) {
                    " 合計 %.1f ms | 快取命中：prep %.1f + submit→好了 %.3f ms\n",
                    cs[c].name, N, cs[c].n, t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], tpf, t[5] + t[7] + tpf, (t2 - t1) * 1e3, (t3 - t2) * 1e3);
         }
-    if (HAS("interf") && getenv("QW_VIS_IFILE")) { // 編碼期間其他對話的 decode：每步牆鐘（par_decode，greedy）
+    if (HAS("interf") && getenv("SALMON_VIS_IFILE")) { // 編碼期間其他對話的 decode：每步牆鐘（par_decode，greedy）
         eng_vis *V = sm_engine_vis_ctx(e);
-        const char *ib = getenv("QW_VIS_IB") ? getenv("QW_VIS_IB") : "1,8", *isl = getenv("QW_VIS_ISLICE") ? getenv("QW_VIS_ISLICE") : "8";
+        const char *ib = getenv("SALMON_VIS_IB") ? getenv("SALMON_VIS_IB") : "1,8", *isl = getenv("SALMON_VIS_ISLICE") ? getenv("SALMON_VIS_ISLICE") : "8";
         const int np = cs[0].n < 512 ? cs[0].n : 512;
-        char *files = strdup(getenv("QW_VIS_IFILE"));
+        char *files = strdup(getenv("SALMON_VIS_IFILE"));
         for (char *fs = strtok(files, ","); fs; fs = strtok(NULL, ",")) {
             char path[1024];
             snprintf(path, sizeof path, "%s", fs);
@@ -844,11 +844,11 @@ int run_vis_main(sm_engine *e, int N) {
             free(buf);
         }
         free(files);
-        eng_vis_set_slice(V, getenv("QW_VIS_SLICE_MS") ? atof(getenv("QW_VIS_SLICE_MS")) : 8);
+        eng_vis_set_slice(V, getenv("SALMON_VIS_SLICE_MS") ? atof(getenv("SALMON_VIS_SLICE_MS")) : 8);
     }
 #undef HAS
     if (tk) sm_tok_close(tk);
     vc_free_all(e);
-    printf("QW_VIS：%s（失敗 %d）\n", fails ? "FAIL" : "PASS", fails);
+    printf("SALMON_VIS：%s（失敗 %d）\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;
 }

@@ -116,8 +116,8 @@ bool sm_wload_model(sm_gpu *g, const sm_model *m, sm_wload *out, char *err, size
     memset(out, 0, sizeof *out);
     out->g = g;
     const st_model *st = m->st;
-    out->threads = envi("QW_LOAD_THREADS", 4, 1, 32);
-    out->chunk_mb = envi("QW_LOAD_CHUNK_MB", 8, 1, 256);
+    out->threads = envi("SALMON_LOAD_THREADS", 4, 1, 32);
+    out->chunk_mb = envi("SALMON_LOAD_CHUNK_MB", 8, 1, 256);
     // 先算總量、檢查預算（不要配置到一半才失敗）
     size_t need = 0;
     for (int i = 0; i < st->nfiles; i++) need += st->files[i]->size;
@@ -126,7 +126,7 @@ bool sm_wload_model(sm_gpu *g, const sm_model *m, sm_wload *out, char *err, size
     plat_mem pm;
     plat_meminfo(&pm);
     if (sm_gpu_allocated(g) + need > sm_gpu_budget(g)) {
-        snprintf(err, errlen, "載入：權重 %.2f GB 超過 GPU 預算 %.0f GB（QW_GPU_MAX_GB）", need / 1e9, sm_gpu_budget(g) / 1e9);
+        snprintf(err, errlen, "載入：權重 %.2f GB 超過 GPU 預算 %.0f GB（SALMON_GPU_MAX_GB）", need / 1e9, sm_gpu_budget(g) / 1e9);
         return false;
     }
     fprintf(stderr, "[load] 權重 %.2f GB（%d 個區域）；載入前 MemAvailable %.1f GB、cudaMemGetInfo free %.1f / %.1f GB\n", need / 1e9, st->nfiles,
@@ -148,7 +148,7 @@ bool sm_wload_model(sm_gpu *g, const sm_model *m, sm_wload *out, char *err, size
     pthread_mutex_init(&c.mu, NULL);
     c.fd_d = malloc(sizeof(int) * (size_t)st->nfiles);
     c.fd_p = malloc(sizeof(int) * (size_t)st->nfiles);
-    const bool want_direct = !getenv("QW_LOAD_NO_DIRECT");
+    const bool want_direct = !getenv("SALMON_LOAD_NO_DIRECT");
     int cap = 0;
     sm_stream *ms = sm_stream_new(g);
     for (int i = 0; i < st->nfiles; i++) {
@@ -500,15 +500,15 @@ bool sm_wload_plan(sm_gpu *g, const sm_model *m, sm_wload *out, char *err, size_
     out->g = g;
     const sm_gplan *pl = m->plan;
     if (!pl || !m->mem) { snprintf(err, errlen, "載入：不是 GGUF 模型（沒有擺放計畫）"); return false; }
-    out->threads = envi("QW_LOAD_THREADS", 4, 1, 32);
-    out->chunk_mb = envi("QW_LOAD_CHUNK_MB", 8, 1, 256);
+    out->threads = envi("SALMON_LOAD_THREADS", 4, 1, 32);
+    out->chunk_mb = envi("SALMON_LOAD_CHUNK_MB", 8, 1, 256);
     const size_t need = pl->region->size + m->mem->size;
     size_t gfree = 0, gtot = 0;
     sm_gpu_mem_info(&gfree, &gtot);
     plat_mem pm;
     plat_meminfo(&pm);
     if (sm_gpu_allocated(g) + need > sm_gpu_budget(g)) {
-        snprintf(err, errlen, "載入：權重 %.2f GB 超過 GPU 預算 %.0f GB（QW_GPU_MAX_GB）", need / 1e9, sm_gpu_budget(g) / 1e9);
+        snprintf(err, errlen, "載入：權重 %.2f GB 超過 GPU 預算 %.0f GB（SALMON_GPU_MAX_GB）", need / 1e9, sm_gpu_budget(g) / 1e9);
         return false;
     }
     fprintf(stderr, "[load] GGUF 權重 %.2f GB（裝置映像 %.2f GB + 前處理 %.3f GB，%d 段）；載入前 MemAvailable %.1f GB、cudaMemGetInfo free %.1f / %.1f GB\n",
@@ -527,7 +527,7 @@ bool sm_wload_plan(sm_gpu *g, const sm_model *m, sm_wload *out, char *err, size_
     pthread_mutex_init(&c.mu, NULL);
     const size_t chunk = (size_t)out->chunk_mb << 20;
     c.cap = chunk + 2 * DIO_ALIGN;
-    const bool want_direct = !getenv("QW_LOAD_NO_DIRECT");
+    const bool want_direct = !getenv("SALMON_LOAD_NO_DIRECT");
     sm_stream *ms = sm_stream_new(g);
     bool ok = ms && sm_memcpy_h2d(ms, out->r[1].d.dev, m->mem->map, m->mem->size);
     if (!ok) snprintf(err, errlen, "載入：%s", sm_gpu_error());

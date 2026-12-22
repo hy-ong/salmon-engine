@@ -37,7 +37,7 @@ typedef struct {
     double cmp_secs;        // 比對 CMP 段的牆鐘時間
 } sm_wload;
 
-// 把 m->st 的所有檔案載進 GPU。QW_LOAD_THREADS（預設 4）、QW_LOAD_CHUNK_MB（預設 8）、QW_LOAD_NO_DIRECT=1（不用 O_DIRECT）。
+// 把 m->st 的所有檔案載進 GPU。SALMON_LOAD_THREADS（預設 4）、SALMON_LOAD_CHUNK_MB（預設 8）、SALMON_LOAD_NO_DIRECT=1（不用 O_DIRECT）。
 // 先檢查合計會不會超過 GPU 預算與 MemAvailable（gpu.h），不夠就不配置、直接失敗
 bool sm_wload_model(sm_gpu *g, const sm_model *m, sm_wload *out, char *err, size_t errlen);
 void sm_wload_free(sm_wload *w);
@@ -46,7 +46,7 @@ void *sm_wload_dev(const sm_wload *w, const st_tensor *t);
 // 抽查：每個區域隨機取 nsample 段（各 len 位元組），比對裝置上的內容與檔案（一般 pread）/ 記憶體。回傳不符的段數（< 0 = 讀取失敗）
 int sm_wload_verify(const sm_wload *w, int nsample, size_t len, unsigned seed);
 
-// qwenark: GGUF 模式（m->plan）：照擺放計畫載入。裝置映像一塊 cudaMalloc；計畫的段依檔案位置排序、合併成至多 QW_LOAD_CHUNK_MB 的讀取段，
+// qwenark: GGUF 模式（m->plan）：照擺放計畫載入。裝置映像一塊 cudaMalloc；計畫的段依檔案位置排序、合併成至多 SALMON_LOAD_CHUNK_MB 的讀取段，
 // O_DIRECT 讀（開頭不對齊時讀對齊的超集）進 pinned buffer，再依各段的目的位置 H2D（C2D 段用 cudaMemcpy2DAsync）；同時檢查 Q8_0 的 d、
 // BF16、F32 都是有限值。CMP 段在全部載入之後比對（讀 MTP 檔、裝置上主檔的那段拷回來 memcmp），不同就失敗。記憶體區域直接複製。
 // 官方 Ultra 用 sm_wload_model（這個函式不碰）；sm_wload_open 依 m->src 選一個

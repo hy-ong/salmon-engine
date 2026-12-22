@@ -62,9 +62,9 @@ eng_vis *eng_vis_new(eng *E) {
     if (!V) return NULL;
     V->E = E;
     V->run = -1;
-    V->slice_ms = envd("QW_VIS_SLICE_MS", 8);
-    V->cache_cap = (size_t)(envd("QW_VIS_CACHE_MB", 1024) * 1048576.0);
-    V->ws_keep = (size_t)(envd("QW_VIS_WS_KEEP_MB", 256) * 1048576.0);
+    V->slice_ms = envd("SALMON_VIS_SLICE_MS", 8);
+    V->cache_cap = (size_t)(envd("SALMON_VIS_CACHE_MB", 1024) * 1048576.0);
+    V->ws_keep = (size_t)(envd("SALMON_VIS_WS_KEEP_MB", 256) * 1048576.0);
     // 優先序：最低（= 引擎 stream 的預設）；排程靠分段，不靠優先序（實測：引擎 stream 改最高優先序時，分段的結果不變、
     // 不分段時 decode 一步仍要 73–144 ms：decode 是一長串相依的小 kernel，每個都要等 encoder 的 block 讓出 SM）
     int lo = 0, hi = 0;

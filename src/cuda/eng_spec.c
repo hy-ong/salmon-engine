@@ -53,8 +53,8 @@ static int tap_fn(void *ctx, cudaStream_t s, int nb, const float *h, int ldh, in
 
 eng_df *eng_df_open(eng *E, char *err, size_t errlen) {
     err[0] = 0;
-    if (getenv("QW_NO_DFLASH")) return NULL;
-    const char *dm = getenv("QW_DRAFT");
+    if (getenv("SALMON_NO_DFLASH")) return NULL;
+    const char *dm = getenv("SALMON_DRAFT");
     if (dm && !strcmp(dm, "mtp")) {
         eng_mtp *M = eng_mtp_open(E, err, errlen);
         if (M) {
@@ -62,12 +62,12 @@ eng_df *eng_df_open(eng *E, char *err, size_t errlen) {
             D->mtp = M;
             return D;
         }
-        return NULL; // QW_DRAFT=mtp 但沒有或載入失敗：不推測（不悄悄換成 DFlash2）
+        return NULL; // SALMON_DRAFT=mtp 但沒有或載入失敗：不推測（不悄悄換成 DFlash2）
     }
-    // dflash2/ 與 GGUF 目錄同層（同 qwental）；QW_DF_PACK 指定打包檔
-    const char *gd = getenv("QW_GGUF") ? getenv("QW_GGUF") : ".";
+    // dflash2/ 與 GGUF 目錄同層（同 qwental）；SALMON_DF_PACK 指定打包檔
+    const char *gd = getenv("SALMON_GGUF") ? getenv("SALMON_GGUF") : ".";
     char dp[4200], vp[4200];
-    if (getenv("QW_DF_PACK")) snprintf(dp, sizeof dp, "%s", getenv("QW_DF_PACK"));
+    if (getenv("SALMON_DF_PACK")) snprintf(dp, sizeof dp, "%s", getenv("SALMON_DF_PACK"));
     else {
         snprintf(dp, sizeof dp, "%s/../dflash2/qwen3.8-flash-next-dflash2.q4_0-selq4.pack", gd);
         if (access(dp, R_OK)) snprintf(dp, sizeof dp, "%s/../dflash2/qwen3.8-flash-next-dflash2.q4_0.pack", gd);
@@ -220,11 +220,11 @@ int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, 
     sm_sw_state sws;
     // 成本表：GB10 實測（spec_policy.c）
     sm_sw_init(&sws, &sm_sw_cost_gb10, cfg.lmax);
-    // QW_SPEC_STATS：接受統計（依猜測來源：0 = DFlash2、1 = 後綴）與各 NB 的每輪 GPU 時間（含下一塊的猜測）
-    const bool sstat = getenv("QW_SPEC_STATS") != NULL;
+    // SALMON_SPEC_STATS：接受統計（依猜測來源：0 = DFlash2、1 = 後綴）與各 NB 的每輪 GPU 時間（含下一塊的猜測）
+    const bool sstat = getenv("SALMON_SPEC_STATS") != NULL;
     int ss_j[2][VB] = {{0}}, ss_n[2] = {0}, ss_acc[2] = {0}, ss_nd[2] = {0}, ss_skip = 0, ss_lazy = 0, sp_nb[VB + 1] = {0};
     double ss_gnb[VB + 1] = {0}, ss_lazy_ms = 0;
-    FILE *spdump = getenv("QW_SPEC_DUMP") ? fopen(getenv("QW_SPEC_DUMP"), "a") : NULL;
+    FILE *spdump = getenv("SALMON_SPEC_DUMP") ? fopen(getenv("SALMON_SPEC_DUMP"), "a") : NULL;
     const int n = g->max_tokens;
     int32_t *seq = malloc(sizeof(int32_t) * (size_t)(np + n + 16));
     memcpy(seq, prompt, sizeof(int32_t) * (size_t)np);
@@ -256,7 +256,7 @@ int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, 
         memcpy(dprob, D->hst->prob, sizeof dprob);
         int nd = 0;
         bool dfr = false;
-        if (df_have) { // DFlash2 的路徑：信心低於 QW_DF_CONF 截斷，成本策略再重選
+        if (df_have) { // DFlash2 的路徑：信心低於 SALMON_DF_CONF 截斷，成本策略再重選
             nd = sm_spec_conf_nd(&cfg, dprob, KDRAFT_BLOCK);
             if (swc) { nd = sm_sw_pick(&sws, dprob, sm_spec_df_max(&cfg, KDRAFT_BLOCK), nd); dfr = true; }
             for (int i = 0; i < nd; i++) dr[i] = dpath[i];
@@ -286,7 +286,7 @@ int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, 
             if (dfr && src == 0) sm_sw_note_df(&sws, dprob, nd, j);
             sm_sw_note_round(&sws, nd, j, skip, lazy);
         }
-        if (spdump) { // QW_SPEC_DUMP：每輪「R ns src nd j df_have path×7 prob×7 gpu_ms skip wall_ms」，結束時「S np 生成的 token」（同 qwental）
+        if (spdump) { // SALMON_SPEC_DUMP：每輪「R ns src nd j df_have path×7 prob×7 gpu_ms skip wall_ms」，結束時「S np 生成的 token」（同 qwental）
             fprintf(spdump, "R %d %d %d %d %d", ns, src, nd, j, (int)df_have_r);
             for (int i = 0; i < ND; i++) fprintf(spdump, " %d", df_have_r ? dpath[i] : 0);
             for (int i = 0; i < ND; i++) fprintf(spdump, " %.4f", df_have_r ? dprob[i] : 0.0f);
@@ -294,7 +294,7 @@ int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, 
         }
         if (sstat) { ss_j[src][j]++; ss_n[src]++; ss_acc[src] += j; ss_nd[src] += nd; ss_gnb[nd + 1] += E->last_ms; ss_skip += skip; }
         sp_nb[nd + 1]++;
-        if (getenv("QW_DF_DBG")) {
+        if (getenv("SALMON_DF_DBG")) {
             fprintf(stderr, "[r] p0=%d nd=%d j=%d dr=", p0, nd, j);
             for (int i = 0; i < nd; i++) fprintf(stderr, "%d,", dr[i]);
             fprintf(stderr, " nx=%d\n", nx);
@@ -350,11 +350,11 @@ static uint16_t f2h(float f) { // FP32 → FP16（就近捨入）
 }
 
 int eng_df_test(eng_df *D, eng *E, const float *feats, const int32_t *toks, int n, int npr) {
-    if (D->mtp) { fprintf(stderr, "df_test：drafter 是 MTP（QW_DRAFT=dflash2 才是 DFlash2）\n"); return 1; }
+    if (D->mtp) { fprintf(stderr, "df_test：drafter 是 MTP（SALMON_DRAFT=dflash2 才是 DFlash2）\n"); return 1; }
     enum { W = KDRAFT_TAPW, R = KDRAFT_BLOCK };
     uint16_t *tp = malloc((size_t)R * W * 2);
     uint16_t *tb = kdraft_tap_buf(D->kd);
-    FILE *dumpf = getenv("QW_DF_DUMP") ? fopen(getenv("QW_DF_DUMP"), "wb") : NULL; // 每塊寫 path、prob（逐位元比對用）
+    FILE *dumpf = getenv("SALMON_DF_DUMP") ? fopen(getenv("SALMON_DF_DUMP"), "wb") : NULL; // 每塊寫 path、prob（逐位元比對用）
     kdraft_set(D->kd, E->s, 0, 0, 0);
     int done = 0;
     long acc = 0, cnt = 0;
@@ -385,7 +385,7 @@ int eng_df_test(eng_df *D, eng *E, const float *feats, const int32_t *toks, int 
         while (k < KDRAFT_ND && D->hst->path[k] == toks[s + 1 + k]) k++;
         acc += k;
         cnt++;
-        if (getenv("QW_DF_N") && cnt >= atoi(getenv("QW_DF_N"))) break;
+        if (getenv("SALMON_DF_N") && cnt >= atoi(getenv("SALMON_DF_N"))) break;
     }
     if (dumpf) fclose(dumpf);
     free(tp);
@@ -399,13 +399,13 @@ int eng_df_test(eng_df *D, eng *E, const float *feats, const int32_t *toks, int 
 //   eng_fwd_async（驗證 [last, d1 … dn]：遞迴狀態不寫回，開頭重放上一輪接受的步數；之後的 hook 把這幾列寫進 MTP 的 KV）
 //   → kops_spec_accept（greedy = 逐一比 argmax）→ eng_mtp4_round（取驗證的第 j 列猜下一輪的 d1，再連續猜到 dK；一個 graph）
 //   → 讀回 [j, 下一個 token, 猜測, 機率]
-// 每輪最多猜幾個：QW_MTP_K（預設 3，上限 MTP4_KMAX）；QW_MTP_CONF（預設 0.4；0 = 固定猜 K 個）：依 draft head 的 top-1 機率累乘，
+// 每輪最多猜幾個：SALMON_MTP_K（預設 3，上限 MTP4_KMAX）；SALMON_MTP_CONF（預設 0.4；0 = 固定猜 K 個）：依 draft head 的 top-1 機率累乘，
 // 低於它就截短（至少 1 個）。GB10 實測（bench.py short，decode tok/s，code / prose）：K=2 固定 98.3 / 74.2（Strata 官方 --spec 2 是 88.0 / 68.4）、
 // K=3 固定 103.4 / 75.7、K=3 + 0.4 103.1 / 77.0、K=4 + 0.4 106.7 / 72.4。
-// 接受太少時自動退回一般 decode（adapt_*；QW_MTP_ADAPT=0 一直開）。bench.py short + 中文（zh：中文筆記與問題；zhq：英文筆記、中文問題），
+// 接受太少時自動退回一般 decode（adapt_*；SALMON_MTP_ADAPT=0 一直開）。bench.py short + 中文（zh：中文筆記與問題；zhq：英文筆記、中文問題），
 // decode tok/s，code / prose / zh / zhq：不推測 55.4 / 54.2 / 55.8 / 55.6、一直開 102.1 / 76.2 / 44.9 / 51.3、自動退回 102.2 / 76.8 / 55.4 / 55.3
 // （zh、zhq 與不推測交替各量兩次：不推測 55.7 / 55.5，輸出全部相同）。
-// QW_NO_MTP：不推測。greedy 的接受判定本身無損，驗證的 attention 又逐列算（n 列一起算時 kops_attn 的段數 nch 依 MT = ⌈8n / 16⌉ 各自取、
+// SALMON_NO_MTP：不推測。greedy 的接受判定本身無損，驗證的 attention 又逐列算（n 列一起算時 kops_attn 的段數 nch 依 MT = ⌈8n / 16⌉ 各自取、
 // 每段長 ⌈U / nch⌉ 個區塊，U 是 n 個 token 的區塊聯集，捨入與逐 token decode 不同，near-tie 處 argmax 會翻轉），一直開時 bench code、
 // prose、zh、zhq 的輸出與不推測逐字相同。
 #include "eng_spec.h"
@@ -450,7 +450,7 @@ static int hit_bin(float p) {
 struct eng_df {
     eng_mtp4 *m;
     float conf;
-    bool ad;    // 自動退回（QW_MTP_ADAPT，預設開）
+    bool ad;    // 自動退回（SALMON_MTP_ADAPT，預設開）
     float cov0; // prompt 最後 ADAPT_COVN 個 token 的覆蓋率（eng_df_begin；不退回時 1）
     // 這次生成（單一對話）：slot、prompt
     int sid, np;
@@ -471,7 +471,7 @@ struct eng_df {
 // 後回到 ADAPT_W0。起點：prompt 最後 ADAPT_COVN 個 token 的覆蓋率 < ADAPT_COV 就從暫停開始（wait = 0：輸出轉成英文 / 程式碼就試探）。
 // MTP 的 KV 由主模型 forward 之後的 hook 寫（eng_mtp4_feed）。從暫停開始時 prefill 照樣寫：試探時的猜測要看最近的 prompt（GB10：中文提問、
 // 回答轉成程式碼的那一輪，不寫時多 11% 的輪數、decode 慢 3%）。暫停的那幾輪不寫（EF_NOMTP；寫的話接受數不變，bench short zh decode 慢 ~1%）。
-// GB10 實測（QW_SPEC_STATS 的每輪 GPU 時間，以暫停時每個 token 的 18.0 ms 為 1）：驗證 1 … 5 列 18.4、22.0、26.0、28.1、30.5 ms；
+// GB10 實測（SALMON_SPEC_STATS 的每輪 GPU 時間，以暫停時每個 token 的 18.0 ms 為 1）：驗證 1 … 5 列 18.4、22.0、26.0、28.1、30.5 ms；
 // MTP 連猜 K = 2 … 5 個 2.8、4.05、5.4、6.7 ms。bench（decode tok/s）見檔頭的說明。
 static const float ADAPT_V[MTP4_KMAX + 1] = {1.02f, 1.22f, 1.44f, 1.56f, 1.69f, 1.83f, 1.97f}; // 驗證 nd + 1 列
 static float adapt_be(int nd, int K) { return ADAPT_V[nd] + 0.01f + 0.072f * (float)K; }
@@ -513,16 +513,16 @@ static void adapt_round(adapt *A, int nd, int j, int K) {
 
 eng_df *eng_df_open(eng *E, char *err, size_t errlen) {
     if (errlen) err[0] = 0;
-    if (getenv("QW_NO_MTP")) return NULL;
-    const int K = getenv("QW_MTP_K") ? atoi(getenv("QW_MTP_K")) : 3;
+    if (getenv("SALMON_NO_MTP")) return NULL;
+    const int K = getenv("SALMON_MTP_K") ? atoi(getenv("SALMON_MTP_K")) : 3;
     const double t0 = sm_now();
     eng_mtp4 *M = eng_mtp4_open(E, K, err, errlen);
     if (!M) return NULL;
     eng_df *D = calloc(1, sizeof *D);
     D->m = M;
-    D->conf = getenv("QW_MTP_CONF") ? (float)atof(getenv("QW_MTP_CONF")) : 0.4f;
+    D->conf = getenv("SALMON_MTP_CONF") ? (float)atof(getenv("SALMON_MTP_CONF")) : 0.4f;
     eng_mtp4_conf(M, D->conf);
-    D->ad = !getenv("QW_MTP_ADAPT") || atoi(getenv("QW_MTP_ADAPT"));
+    D->ad = !getenv("SALMON_MTP_ADAPT") || atoi(getenv("SALMON_MTP_ADAPT"));
     D->ps = calloc((size_t)E->nslots, sizeof(pslot));
     for (int t = 0; t < 2; t++)
         for (int g = 0; g < HIT_NB; g++) D->hn[t][g] = HIT_N0, D->ha[t][g] = HIT_N0 * HIT0[t][g];
@@ -595,9 +595,9 @@ int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, 
     const int K = eng_mtp4_k(M);
     const mtp4_rep *R = eng_mtp4_rep(M);
     const kops_gen kg = {g->temperature, g->top_p, g->top_k};
-    const bool sstat = getenv("QW_SPEC_STATS") != NULL;
+    const bool sstat = getenv("SALMON_SPEC_STATS") != NULL;
     int ss_j[MTP4_KMAX + 1] = {0}, ss_nd[MTP4_KMAX + 1] = {0};
-    double ss_vms[MTP4_KMAX + 1] = {0}, ss_mms[MTP4_KMAX + 1] = {0}, ss_pms = 0; // 依猜測數分的驗證、MTP GPU 時間；暫停時每輪（QW_SPEC_STATS）
+    double ss_vms[MTP4_KMAX + 1] = {0}, ss_mms[MTP4_KMAX + 1] = {0}, ss_pms = 0; // 依猜測數分的驗證、MTP GPU 時間；暫停時每輪（SALMON_SPEC_STATS）
     cudaEvent_t ev[3] = {0};
     if (sstat) for (int i = 0; i < 3; i++) cudaEventCreate(&ev[i]);
     int32_t last = first, dr[MTP4_KMAX] = {0};
@@ -673,7 +673,7 @@ int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, 
         for (int t = 0; t < j; t++) adapt_tok(&A, win[t], V);
         adapt_tok(&A, nx, V);
         if (ad) adapt_round(&A, nd, j, K);
-        if (getenv("QW_DF_DBG")) fprintf(stderr, "[r] p0=%d nd=%d j=%d nx=%d%s gain=%.2f cov=%.2f\n", p0, nd, j, nx, mtp ? "" : " (暫停)", A.gain, A.cov);
+        if (getenv("SALMON_DF_DBG")) fprintf(stderr, "[r] p0=%d nd=%d j=%d nx=%d%s gain=%.2f cov=%.2f\n", p0, nd, j, nx, mtp ? "" : " (暫停)", A.gain, A.cov);
         // 送出 win[0 … j − 1]、nx。在第 i 個停下：模型只該處理 last 與前 i 個（停止 token 不餵、送出的最後一個不餵）
         for (int i = 0; i <= j && fin < 0; i++) {
             const int32_t t = i < j ? win[i] : nx;
@@ -716,7 +716,7 @@ done:
 // （B = 32 … 64），49 點兩輪平均，誤差 mean 1.1%、max 4.8%（B = 2、R = 2））。B 個 slot、驗證 R 列 + MTP 吃 R 列並連續猜：
 // 固定 + 每 slot + 讀到的 expert 數 + 每列。expert 數用 256 (1 − (1 − 16/256)^Rx)：16/256 與 Rx = B + 0.55 (R − B)（draft 列多半跟本列
 // 選同一批 expert）是擬合出來的形狀參數。所有列數走同一個 int8 定義（941f19e、1d09deb、fd4ade2），不再分 ≤ 8 / > 8 兩段。
-// 驗證改走多序列的 kernel 之後，這組係數在新路徑上平均高估 9.9%（max 17.9%）；照新路徑重擬合（49 點 mean 1.2%）在 QW_PARM 量起來
+// 驗證改走多序列的 kernel 之後，這組係數在新路徑上平均高估 9.9%（max 17.9%）；照新路徑重擬合（49 點 mean 1.2%）在 SALMON_PARM 量起來
 // B ≤ 48 持平（±0.7%）、B = 64 慢 1.7%（B = 64 落在推測與一起 decode 打平的邊緣，改成反覆重新開始推測），所以沿用
 static float par_cost(int B, int R) {
     const float rx = (float)B + 0.55f * (float)(R - B);
@@ -724,13 +724,13 @@ static float par_cost(int B, int R) {
 }
 
 // 不推測的一輪：一起 decode 一步（sm_engine_par_decode：多序列的 kernel、graph；hook 照寫 MTP 的 KV）的 GPU 時間（ms，GB10 實測擬合：dcec8b9 的
-// QW_PAR，tests/par_prompts.sh 的前 B 個 prompt 各 128 個 token，B = 1 … 64 共 11 點，誤差 max 1.6%；形狀同 par_cost）。
+// SALMON_PAR，tests/par_prompts.sh 的前 B 個 prompt 各 128 個 token，B = 1 … 64 共 11 點，誤差 max 1.6%；形狀同 par_cost）。
 // 並發 MTP 深度 0 的一輪（par_cost(B, B)）比它多：draft head（B = 8 … 64：6.1 … 10.8 ms）與驗證的 forward 本身（驗證走多序列的 kernel
 // 之後剩 hook、待重放緩衝區、沒有 graph：1.0 … 2.1 ms；之前每個 slot 各自 launch 時 3.6 … 23.2 ms）
 static float par_plain(int B) { return 11.81f + 1.427f * B + 0.1883f * (float)E_E * (1.f - powf(1.f - 16.f / E_E, (float)B)); }
 
 // 深度：讓整體吞吐最大。slot i 猜 n 個時期望產生 1 + Σ_{k≤n} Π_{m≤k} q[m] 個（q = 這格的實際猜中率，見 hit_bin），所以先猜整體期望增加最多的
-// （每個 slot 依序；最多 K 個，QW_MTP_K），猜 X 個（X = 0 … E_BMAX − B）裡選「期望 token 數 × λ − 成本」最大的：多驗的列只要每個期望 token
+// （每個 slot 依序；最多 K 個，SALMON_MTP_K），猜 X 個（X = 0 … E_BMAX − B）裡選「期望 token 數 × λ − 成本」最大的：多驗的列只要每個期望 token
 // 的邊際成本低於目前整體的每 token 成本 λ（同樣 B 的最近幾輪，lc / lt）就划算（每輪各自取「token ÷ 成本」最大，門檻是這輪自己的比值，
 // 不是整體的）。同樣 B 還沒跑過時用這輪的比值。成本見 par_cost
 static float par_depth(const eng_df *D, int K, const pslot *const *ps, int B, eng_slot *const *sv, int *nd) {

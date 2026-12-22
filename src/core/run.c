@@ -19,7 +19,7 @@ static bool print_cb(void *ctx, int32_t t) {
     return true;
 }
 
-// QW_PAR_KL=1：大 batch（不要求逐位元）的檢查。單獨跑的每步記下前 PKL 個 token 的 log 機率與 top-2 差；並發的每步（token 還與單獨相同時）
+// SALMON_PAR_KL=1：大 batch（不要求逐位元）的檢查。單獨跑的每步記下前 PKL 個 token 的 log 機率與 top-2 差；並發的每步（token 還與單獨相同時）
 // 算 KL(單獨‖並發)（只在單獨的前 PKL 個 token 上），並記下第一個不同 token 的位置與那步單獨的 top-2 差
 enum { PKL = 256 };
 typedef struct { float l; int32_t id; } kl_e;
@@ -58,8 +58,8 @@ static double kl_div(const int32_t *id, const float *lp, const float *q) {
     return s;
 }
 
-enum { PM = 64 }; // QW_PAR 最多幾個對話
-// QW_PAR 計時的迴圈裡的 greedy：與 serve 相同，B 列平行呼叫 sm_engine_sample（原本單執行緒逐列掃每列約 0.7 ms，
+enum { PM = 64 }; // SALMON_PAR 最多幾個對話
+// SALMON_PAR 計時的迴圈裡的 greedy：與 serve 相同，B 列平行呼叫 sm_engine_sample（原本單執行緒逐列掃每列約 0.7 ms，
 // 整段算進牆鐘：nb=64 每步多 43 ms）。B ≤ 8 逐列呼叫：每列約 0.07 ms，比叫醒 OpenMP 的執行緒（約 1.1 ms）快
 static void par_greedy(const float *bl, int B, int32_t *out) {
     static const sm_gen g = {.temperature = 0};
@@ -72,7 +72,7 @@ static void par_greedy(const float *bl, int B, int32_t *out) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "用法：%s token,token,...|@檔案 [生成數量] [dump 目錄]（QW_CTX=最大 context，預設 4096）\n", argv[0]);
+        fprintf(stderr, "用法：%s token,token,...|@檔案 [生成數量] [dump 目錄]（SALMON_CTX=最大 context，預設 4096）\n", argv[0]);
         return 2;
     }
     int ngen = argc > 2 ? atoi(argv[2]) : 16;
@@ -99,30 +99,30 @@ int main(int argc, char **argv) {
         ids[n++] = (int32_t)v;
         if (*s == ',') s++;
     }
-    const int ctx = getenv("QW_CTX") ? atoi(getenv("QW_CTX")) : (n + ngen + 64 > 4096 ? n + ngen + 64 : 4096);
+    const int ctx = getenv("SALMON_CTX") ? atoi(getenv("SALMON_CTX")) : (n + ngen + 64 > 4096 ? n + ngen + 64 : 4096);
     char err[1024];
     double t0 = sm_now();
-    sm_engine *e = sm_engine_open(getenv("QW_MODEL") ? getenv("QW_MODEL") : "models/qwen4-ultra", ctx, err, sizeof err);
+    sm_engine *e = sm_engine_open(getenv("SALMON_MODEL") ? getenv("SALMON_MODEL") : "models/qwen4-ultra", ctx, err, sizeof err);
     if (!e) {
         fprintf(stderr, "❌ %s\n", err);
         return 1;
     }
     printf("載入 %.1f 秒\n", sm_now() - t0);
-    if (getenv("QW_VIS")) { const int rc = run_vis_main(e, ngen); sm_engine_close(e); return rc; } // qwenark: vision（run.h；argv[1] 不用）
+    if (getenv("SALMON_VIS")) { const int rc = run_vis_main(e, ngen); sm_engine_close(e); return rc; } // qwenark: vision（run.h；argv[1] 不用）
     static float layers[40 * 8192];
     const float *lg = NULL;
-    if (getenv("QW_GEN")) { // 一般生成：取樣參數由環境變數設定，印出解碼後的文字
+    if (getenv("SALMON_GEN")) { // 一般生成：取樣參數由環境變數設定，印出解碼後的文字
         // 模型目錄可以是 Ultra 或 GGUF：GGUF 模型沒有 tokenizer.json 時用分類好的主檔的 tokenizer（不是依檔名順序找）
         const sm_model *mm = sm_engine_model(e);
-        const char *tg = getenv("QW_GGUF") ? getenv("QW_GGUF") : mm->src == SM_SRC_GGUF ? mm->gguf_path : NULL;
-        sm_tok *tk = sm_tok_open_any(getenv("QW_MODEL") ? getenv("QW_MODEL") : "models/qwen4-ultra", tg, err, sizeof err);
+        const char *tg = getenv("SALMON_GGUF") ? getenv("SALMON_GGUF") : mm->src == SM_SRC_GGUF ? mm->gguf_path : NULL;
+        sm_tok *tk = sm_tok_open_any(getenv("SALMON_MODEL") ? getenv("SALMON_MODEL") : "models/qwen4-ultra", tg, err, sizeof err);
         if (!tk) { fprintf(stderr, "%s\n", err); return 1; }
         const int32_t stops[2] = {248046, 248044};
-        sm_gen g = {.temperature = getenv("QW_TEMP") ? (float)atof(getenv("QW_TEMP")) : 0.7f, .top_k = 20, .top_p = 0.95f,
-                    .seed = getenv("QW_SEED") ? strtoull(getenv("QW_SEED"), NULL, 10) : 1, .max_tokens = ngen, .stop = stops, .nstop = 2,
-                    .spec = !getenv("QW_NO_SPEC")};
+        sm_gen g = {.temperature = getenv("SALMON_TEMP") ? (float)atof(getenv("SALMON_TEMP")) : 0.7f, .top_k = 20, .top_p = 0.95f,
+                    .seed = getenv("SALMON_SEED") ? strtoull(getenv("SALMON_SEED"), NULL, 10) : 1, .max_tokens = ngen, .stop = stops, .nstop = 2,
+                    .spec = !getenv("SALMON_NO_SPEC")};
         sm_gen_stats st;
-        if (getenv("QW_CACHE_DIR")) sm_engine_set_cache_dir(e, getenv("QW_CACHE_DIR")); // SSD 快取（tests/gguf_cache_fp.sh：Ultra 寫的檔 GGUF 不能讀）
+        if (getenv("SALMON_CACHE_DIR")) sm_engine_set_cache_dir(e, getenv("SALMON_CACHE_DIR")); // SSD 快取（tests/gguf_cache_fp.sh：Ultra 寫的檔 GGUF 不能讀）
         printf("----\n");
         int fin = sm_engine_generate_ex(e, ids, n, &g, print_cb, tk, &st);
         printf("\n----\n結束原因 %d；prompt %d（%.0f ms）；生成 %d 個 token %.0f ms（%.1f tok/s）；%d 輪、接受 %d 個猜測\n", fin, st.prompt,
@@ -131,7 +131,7 @@ int main(int argc, char **argv) {
         sm_engine_close(e);
         return 0;
     }
-    if (getenv("QW_MTP")) {
+    if (getenv("SALMON_MTP")) {
         int32_t out[4096];
         int st[2] = {0, 0};
         double tm[3] = {0};
@@ -145,7 +145,7 @@ int main(int argc, char **argv) {
         sm_engine_close(e);
         return 0;
     }
-    if (getenv("QW_PF_SPLIT")) { // 從中間接續的 prefill 與一次 prefill 的最後 logits 差多少：QW_PF_SPLIT=k1,k2,…（先 prefill [0,k)，再 [k,n)）；
+    if (getenv("SALMON_PF_SPLIT")) { // 從中間接續的 prefill 與一次 prefill 的最後 logits 差多少：SALMON_PF_SPLIT=k1,k2,…（先 prefill [0,k)，再 [k,n)）；
                                  // k 後面加 +s：先 prefill [0,k)、decode 一步一步餵到 k+s（像生成結束的快照），再 prefill 其餘
         double pm = 0;
         sm_engine_reset(e);
@@ -153,7 +153,7 @@ int main(int argc, char **argv) {
         if (!a) return 1;
         float *ac = malloc(248320 * 4);
         memcpy(ac, a, 248320 * 4);
-        if (getenv("QW_PF_SPLIT_REF")) { // 基準改成逐 token decode（慢；短 prompt 用），並先印一次 prefill 與它的差
+        if (getenv("SALMON_PF_SPLIT_REF")) { // 基準改成逐 token decode（慢；短 prompt 用），並先印一次 prefill 與它的差
             float *full = malloc(248320 * 4);
             memcpy(full, ac, 248320 * 4);
             sm_engine_reset(e);
@@ -171,7 +171,7 @@ int main(int argc, char **argv) {
             printf("一次 prefill vs 逐 token decode：argmax %d/%d、KL %.2e、rel %.2e\n", ar, an, kl, sqrt(num / den));
             free(full);
         }
-        for (const char *q = getenv("QW_PF_SPLIT"); *q;) {
+        for (const char *q = getenv("SALMON_PF_SPLIT"); *q;) {
             char *end;
             const int k = (int)strtol(q, &end, 10);
             int sd = 0;
@@ -197,8 +197,8 @@ int main(int argc, char **argv) {
         sm_engine_close(e);
         return 0;
     }
-    if (getenv("QW_PF_CHUNK")) { // 分段 prefill（每段 QW_PF_CHUNK 個 token，接著上一段）與一次 prefill 的最後 logits 比
-        const int C = atoi(getenv("QW_PF_CHUNK"));
+    if (getenv("SALMON_PF_CHUNK")) { // 分段 prefill（每段 SALMON_PF_CHUNK 個 token，接著上一段）與一次 prefill 的最後 logits 比
+        const int C = atoi(getenv("SALMON_PF_CHUNK"));
         double pm = 0;
         sm_engine_reset(e);
         const float *a = sm_engine_prefill(e, ids, n, NULL, &pm);
@@ -217,7 +217,7 @@ int main(int argc, char **argv) {
         sm_engine_close(e);
         return 0;
     }
-    if (getenv("QW_PAR_TR")) { // 逐層比：一般 decode 一步 vs 並發（B = 1）一步（prompt 的最後一個 token；QW_TRACE 要設）
+    if (getenv("SALMON_PAR_TR")) { // 逐層比：一般 decode 一步 vs 並發（B = 1）一步（prompt 的最後一個 token；SALMON_TRACE 要設）
         enum { REC = 10240 * 4 + 2560 * 2 };
         double pm = 0;
         sm_engine_reset(e);
@@ -228,8 +228,8 @@ int main(int argc, char **argv) {
         memcpy(dlc, dl, 248320 * 4);
         uint8_t *a = malloc((size_t)48 * 2 * REC);
         memcpy(a, sm_engine_trace_buf(e, 0), (size_t)48 * 2 * REC);
-        setenv("QW_SLOTS", "3", 1);
-        const int TB = atoi(getenv("QW_PAR_TR")) > 1 ? atoi(getenv("QW_PAR_TR")) : 1; // QW_PAR_TR=k：同一個 prompt k 份一起，各欄都與 decode 比
+        setenv("SALMON_SLOTS", "3", 1);
+        const int TB = atoi(getenv("SALMON_PAR_TR")) > 1 ? atoi(getenv("SALMON_PAR_TR")) : 1; // SALMON_PAR_TR=k：同一個 prompt k 份一起，各欄都與 decode 比
         int sidv[8];
         int32_t tkv[8];
         unsigned long long busy = 0;
@@ -257,7 +257,7 @@ int main(int argc, char **argv) {
         sm_engine_close(e);
         return 0;
     }
-    if (getenv("QW_PAR_LG")) { // 一個 prompt：一般 decode（prefill + sm_engine_step）與並發路徑（B = 1）逐步比 logits，印出第一個不同的步
+    if (getenv("SALMON_PAR_LG")) { // 一個 prompt：一般 decode（prefill + sm_engine_step）與並發路徑（B = 1）逐步比 logits，印出第一個不同的步
         const int N = ngen;
         float *ref = malloc((size_t)N * 248320 * 4);
         int32_t *rt = malloc(sizeof(int32_t) * (size_t)N);
@@ -271,7 +271,7 @@ int main(int argc, char **argv) {
             rt[k] = bst;
             l0 = sm_engine_step(e, bst, NULL);
         }
-        setenv("QW_SLOTS", "3", 1);
+        setenv("SALMON_SLOTS", "3", 1);
         const int sid = sm_engine_par_pick(e, ids, n, 0);
         const float *pl = sm_engine_par_prefill(e, sid, ids, n, NULL);
         int first = -1; double mx = 0;
@@ -290,10 +290,10 @@ int main(int argc, char **argv) {
         sm_engine_close(e);
         return 0;
     }
-    if (getenv("QW_TTFT")) { // 首 token 時間（並發 API：prefill + 裝置上取樣第一個 token 的牆鐘）。QW_TTFT=<SSD 快取目錄（空的）>：
+    if (getenv("SALMON_TTFT")) { // 首 token 時間（並發 API：prefill + 裝置上取樣第一個 token 的牆鐘）。SALMON_TTFT=<SSD 快取目錄（空的）>：
         // 冷（整個 prompt，m = n − 256 往下對齊 64 處寫 SSD；SSD 檔只在 prompt 中途經過 m 時寫）→ 放掉所有 slot → 冷（前 m 個）
         // → RAM 快照命中（同一個 slot 接著算整個 prompt）→ 放掉所有 slot → SSD 命中（讀回前 m 個再算其餘）。每種的第一個 token 都要相同
-        sm_engine_set_cache_dir(e, getenv("QW_TTFT"));
+        sm_engine_set_cache_dir(e, getenv("SALMON_TTFT"));
         const int m = (n - 256) / 64 * 64;
         if (m < 256) { fprintf(stderr, "prompt 太短\n"); return 1; }
         const sm_gen g = {.temperature = 0, .top_k = 1, .top_p = 1, .max_tokens = 1};
@@ -314,13 +314,13 @@ int main(int argc, char **argv) {
         sm_engine_close(e);
         return 0;
     }
-    if (getenv("QW_SSD_RT")) { // SSD 快取讀回 == 從頭算：QW_SSD_RT=<空的目錄>（寫 SSD 快取檔），prompt = argv[1]（tests/q4_vs_strata.sh；
-        // prompt ≥ 4096 個 token 時要 QW_NO_EVICT_PERSIST=1，不然放掉 slot 時另寫的檔比 p 長、之後都讀那個）。
+    if (getenv("SALMON_SSD_RT")) { // SSD 快取讀回 == 從頭算：SALMON_SSD_RT=<空的目錄>（寫 SSD 快取檔），prompt = argv[1]（tests/q4_vs_strata.sh；
+        // prompt ≥ 4096 個 token 時要 SALMON_NO_EVICT_PERSIST=1，不然放掉 slot 時另寫的檔比 p 長、之後都讀那個）。
         // 同 serve 走並發路徑，先載入 MTP drafter（prefill 順便餵它的 KV）。第 0 輪從頭 prefill 當基準；每輪在 p（⌊np / 2⌋ 起 64 的倍數，
         // 每輪往後 64）寫 SSD、放掉所有 slot，下一輪從 SSD 讀回最長的那個檔接著算：最後的 logits 都要與基準逐位元相同（從 64 的倍數接續的
         // prefill 是 exact）。寫檔若沒照 stream 的順序讀快照，檔裡的狀態有時是舊的（看時機），所以寫好幾個檔
         enum { RT = 6 };
-        sm_engine_set_cache_dir(e, getenv("QW_SSD_RT"));
+        sm_engine_set_cache_dir(e, getenv("SALMON_SSD_RT"));
         if (sm_engine_par_mtp(e, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL)) printf("（沒有 MTP drafter）\n");
         float *ref = malloc(sizeof(float) * 248320);
         int bad = 0, prev = 0;
@@ -345,11 +345,11 @@ int main(int argc, char **argv) {
         sm_engine_close(e);
         return bad ? 1 : 0;
     }
-    if (getenv("QW_PAR")) { // QW_PAR=檔案,檔案,…（各一個 prompt 的 token id）：先各自單獨 greedy（原本的路徑），再一起並發 greedy，逐 token 比較。
+    if (getenv("SALMON_PAR")) { // SALMON_PAR=檔案,檔案,…（各一個 prompt 的 token id）：先各自單獨 greedy（原本的路徑），再一起並發 greedy，逐 token 比較。
         // 量並發速度時每個對話要用不同的 prompt（tests/par_prompts.sh）：同一個 prompt 的幾份每步 token 都一樣，
         // MoE 每層用到的 expert 少很多，每步 GPU 時間會低估
         int32_t *pid[PM]; int pn[PM], B = 0;
-        char *lst = strdup(getenv("QW_PAR"));
+        char *lst = strdup(getenv("SALMON_PAR"));
         for (char *f = strtok(lst, ","); f && B < PM; f = strtok(NULL, ",")) {
             FILE *fp = fopen(f, "rb");
             if (!fp) { fprintf(stderr, "開不了 %s\n", f); return 1; }
@@ -362,9 +362,9 @@ int main(int argc, char **argv) {
         const int N = ngen;
         static int32_t ref[PM][4096], got[PM][4096];
         static uint64_t rh[PM][4096];
-        static float rgap[PM][4096]; // QW_PARM：單獨跑每步的 top-2 差
-        const bool skip_ref = getenv("QW_PAR_NOREF") != NULL;
-        const bool kl = getenv("QW_PAR_KL") && !skip_ref; // 每列 [B][N][PKL]：單獨跑的前 PKL 個 token 與 log 機率；kgap：單獨每步的 top-2 差
+        static float rgap[PM][4096]; // SALMON_PARM：單獨跑每步的 top-2 差
+        const bool skip_ref = getenv("SALMON_PAR_NOREF") != NULL;
+        const bool kl = getenv("SALMON_PAR_KL") && !skip_ref; // 每列 [B][N][PKL]：單獨跑的前 PKL 個 token 與 log 機率；kgap：單獨每步的 top-2 差
         int32_t *kid = kl ? malloc(sizeof(int32_t) * B * N * PKL) : NULL;
         float *klp = kl ? malloc(sizeof(float) * B * N * PKL) : NULL, *kgap = kl ? malloc(sizeof(float) * B * N) : NULL;
         double *kv = kl ? malloc(sizeof(double) * B * N) : NULL; // 每步的 KL（判定只取到單獨跑的第一個 EOS）
@@ -388,7 +388,7 @@ int main(int argc, char **argv) {
             for (int k = 0; k < cn; k++) { cs += kv[KL_AT(i, k)]; cx = kv[KL_AT(i, k)] > cx ? kv[KL_AT(i, k)] : cx; } \
             printf("KL 對話 %d steps %d mean %.6f max %.6f diff %d gap %.4f eos %d csteps %d cmean %.6f cmax %.6f\n", i, kcnt[i], \
                    kcnt[i] ? ksum[i] / kcnt[i] : 0.0, kmax[i], d, d >= 0 ? kgap[KL_AT(i, d)] : 0.0f, E, cn, cn ? cs / cn : 0.0, cx); } } while (0)
-        const char *pdump = getenv("QW_PAR_DUMP"); // 目錄：每個對話寫 p<i>.lg（prompt 最後一列的 logits）與 p<i>.tok（greedy 的 token 與 top-2 差），寫完就結束
+        const char *pdump = getenv("SALMON_PAR_DUMP"); // 目錄：每個對話寫 p<i>.lg（prompt 最後一列的 logits）與 p<i>.tok（greedy 的 token 與 top-2 差），寫完就結束
         for (int i = 0; i < B && !skip_ref; i++) { // 基準：一般 decode（prefill + sm_engine_step，greedy），每步 logits 的雜湊
             double pm = 0;
             sm_engine_reset(e);
@@ -415,7 +415,7 @@ int main(int argc, char **argv) {
                 int bst = 0;
                 for (int v = 1; v < 248320; v++) if (l0[v] > l0[bst]) bst = v;
                 ref[i][k] = bst;
-                if (getenv("QW_PARM")) {
+                if (getenv("SALMON_PARM")) {
                     float s2 = -INFINITY;
                     for (int v = 0; v < 248320; v++) if (v != bst && l0[v] > s2) s2 = l0[v];
                     rgap[i][k] = l0[bst] - s2;
@@ -424,22 +424,22 @@ int main(int argc, char **argv) {
             }
             if (ft) fclose(ft);
         }
-        if (getenv("QW_PAR_HASH") && !skip_ref) // 兩個 build 的單獨跑比對：每個對話每步 logits 雜湊串起來的雜湊（逐位元相同 ⇔ 這行相同）
+        if (getenv("SALMON_PAR_HASH") && !skip_ref) // 兩個 build 的單獨跑比對：每個對話每步 logits 雜湊串起來的雜湊（逐位元相同 ⇔ 這行相同）
             for (int i = 0; i < B; i++) {
                 uint64_t h = 1469598103934665603ull;
                 for (int k = 0; k < N; k++) h = (h ^ rh[i][k]) * 1099511628211ull;
                 printf("HASH 對話 %d steps %d %016llx\n", i, N, (unsigned long long)h);
             }
         if (pdump) { sm_engine_close(e); return 0; }
-        int lgbad[PM], lgn[PM] = {0}; // lgn：QW_PARM + QW_PAR_KL 時比過雜湊的列數（token 到上一步都與單獨相同的列）
+        int lgbad[PM], lgn[PM] = {0}; // lgn：SALMON_PARM + SALMON_PAR_KL 時比過雜湊的列數（token 到上一步都與單獨相同的列）
         for (int i = 0; i < PM; i++) lgbad[i] = -1;
         int sid[PM]; int32_t last[PM]; unsigned long long busy = 0;
-        // QW_PARM：drafter 在並發 prefill 之前載入（prefill 順便餵各 slot 的 MTP KV）
-        if (getenv("QW_PARM") && sm_engine_par_mtp(e, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL)) { fprintf(stderr, "沒有 MTP（QW_NO_MTP？）\n"); return 1; }
+        // SALMON_PARM：drafter 在並發 prefill 之前載入（prefill 順便餵各 slot 的 MTP KV）
+        if (getenv("SALMON_PARM") && sm_engine_par_mtp(e, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL)) { fprintf(stderr, "沒有 MTP（SALMON_NO_MTP？）\n"); return 1; }
         double tp = sm_now();
         for (int i = 0; i < B; i++) {
             sid[i] = sm_engine_par_pick(e, pid[i], pn[i], busy);
-            if (sid[i] < 0) { fprintf(stderr, "沒有空的 slot（QW_SLOTS）\n"); return 1; }
+            if (sid[i] < 0) { fprintf(stderr, "沒有空的 slot（SALMON_SLOTS）\n"); return 1; }
             busy |= 1ull << sid[i];
             const float *pl = sm_engine_par_prefill(e, sid[i], pid[i], pn[i], NULL);
             if (!pl) { fprintf(stderr, "prefill 失敗\n"); return 1; }
@@ -451,7 +451,7 @@ int main(int argc, char **argv) {
             KL_ROW(i, 0, pl);
         }
         tp = sm_now() - tp;
-        if (getenv("QW_PARM")) { // 一起 MTP 推測解碼（sm_engine_par_mtp，greedy）：各對話生成到 N 個（超過的用 par_mtp_keep 截掉；做完的退出，B 跟著變小），
+        if (getenv("SALMON_PARM")) { // 一起 MTP 推測解碼（sm_engine_par_mtp，greedy）：各對話生成到 N 個（超過的用 par_mtp_keep 截掉；做完的退出，B 跟著變小），
                                  // token 與單獨跑比（≤ 8 個對話應逐位元相同；更多時印第一個不同的步與那步單獨的 top-2 差）
             const sm_gen gg = {.temperature = 0, .max_tokens = N};
             unsigned long long rs[PM];
@@ -484,7 +484,7 @@ int main(int argc, char **argv) {
                         if (!sm_engine_par_mtp_keep(e, sid[i], m)) { fprintf(stderr, "par_mtp_keep 失敗\n"); return 1; }
                     }
                     memcpy(&got[i][cnt[i]], out[q], sizeof(int32_t) * (size_t)m);
-                    for (int t = 0; kl && t < m; t++) { // QW_PAR_KL：產生第 cnt + t 個 token 的那列（驗證的列）與單獨跑那步比
+                    for (int t = 0; kl && t < m; t++) { // SALMON_PAR_KL：產生第 cnt + t 個 token 的那列（驗證的列）與單獨跑那步比
                         const float *r = sm_engine_par_mtp_logits(e, q, t);
                         if (!r) { fprintf(stderr, "par_mtp_logits 失敗\n"); return 1; }
                         if (kdiff[i] < 0) { // 逐位元：驗證的列（token 到上一步都相同）的 logits 雜湊與單獨跑那步比
@@ -522,11 +522,11 @@ int main(int argc, char **argv) {
             sm_engine_close(e);
             return 0;
         }
-        if (getenv("QW_PARV")) { // QW_PARV=k：一起推測解碼（每個對話最多猜 k 個；猜測 = 正確答案，每 3 輪故意弄錯一個），比每列 logits
-            const int K = atoi(getenv("QW_PARV")) > 0 ? atoi(getenv("QW_PARV")) : 1;
+        if (getenv("SALMON_PARV")) { // SALMON_PARV=k：一起推測解碼（每個對話最多猜 k 個；猜測 = 正確答案，每 3 輪故意弄錯一個），比每列 logits
+            const int K = atoi(getenv("SALMON_PARV")) > 0 ? atoi(getenv("SALMON_PARV")) : 1;
             int cnt[PM], vbad[PM], rows = 0, rounds = 0, gen = 0, dsum = 0, asum = 0;
             for (int i = 0; i < B; i++) { cnt[i] = 1; vbad[i] = -1; }
-            const bool usedf = getenv("QW_PARV_DF") != NULL; // 猜測用各對話自己的 DFlash2（信心 < 0.8 截斷），不用正確答案
+            const bool usedf = getenv("SALMON_PARV_DF") != NULL; // 猜測用各對話自己的 DFlash2（信心 < 0.8 截斷），不用正確答案
             if (usedf && sm_engine_par_vdraft(e, sid, last, B)) { fprintf(stderr, "par_vdraft 失敗\n"); return 1; }
             double gs = 0, t0 = sm_now();
             for (;;) {
@@ -534,7 +534,7 @@ int main(int argc, char **argv) {
                 for (int i = 0; i < B; i++) if (cnt[i] < N) as[na++] = i;
                 if (!na) break;
                 const int per = 8 / na - 1 < K ? 8 / na - 1 : K; // 每個對話最多猜幾個（共 ≤ 8 列）
-                if (na > 8) { fprintf(stderr, "QW_PARV：最多 8 個對話\n"); return 1; }
+                if (na > 8) { fprintf(stderr, "SALMON_PARV：最多 8 個對話\n"); return 1; }
                 int s2[8], n2[8], nd[8];
                 int32_t tk[8], dr[8][8];
                 int r = 0;
@@ -629,7 +629,7 @@ int main(int argc, char **argv) {
             }
         }
         tw = sm_now() - tw;
-        if (getenv("QW_PAR_KPROF")) { // 再跑一步，逐 dispatch 計時、依 kernel 名稱加總
+        if (getenv("SALMON_PAR_KPROF")) { // 再跑一步，逐 dispatch 計時、依 kernel 名稱加總
             sm_gpu *g = sm_engine_gpu(e);
             sm_profile_enable(g, true);
             sm_engine_par_step(e, sid, last, B, NULL);
@@ -668,15 +668,15 @@ int main(int argc, char **argv) {
         sm_engine_close(e);
         return 0;
     }
-    if (getenv("QW_VB_BENCH")) { // QW_VB_BENCH=次數：prefill 前 n−8 個 token，再用最後 8 個 token 量驗證 1…8 個 token 的 GPU 時間
-        const int reps = atoi(getenv("QW_VB_BENCH")) > 0 ? atoi(getenv("QW_VB_BENCH")) : 10;
+    if (getenv("SALMON_VB_BENCH")) { // SALMON_VB_BENCH=次數：prefill 前 n−8 個 token，再用最後 8 個 token 量驗證 1…8 個 token 的 GPU 時間
+        const int reps = atoi(getenv("SALMON_VB_BENCH")) > 0 ? atoi(getenv("SALMON_VB_BENCH")) : 10;
         double pm = 0;
         if (!sm_engine_prefill(e, ids, n - 8, NULL, &pm)) return 1;
         sm_engine_vb_bench(e, ids + n - 8, 1, 2);
         for (int k = 2; k <= 8; k++) sm_engine_vb_bench(e, ids + n - 8, k, 1); // 暖機（編譯）
         for (double tw = sm_now(); sm_now() - tw < 1.5;) sm_engine_vb_bench(e, ids + n - 8, 8, 1); // 讓 GPU 時脈拉起來
-        if (getenv("QW_VB_PROF")) { // QW_VB_PROF=k：驗證 k 個 token 一次，逐 dispatch 計時，依 kernel 名稱加總
-            const int k = atoi(getenv("QW_VB_PROF"));
+        if (getenv("SALMON_VB_PROF")) { // SALMON_VB_PROF=k：驗證 k 個 token 一次，逐 dispatch 計時，依 kernel 名稱加總
+            const int k = atoi(getenv("SALMON_VB_PROF"));
             sm_gpu *g = sm_engine_gpu(e);
             sm_profile_enable(g, true);
             sm_engine_vb_bench(e, ids + n - 8, k, 1);
@@ -714,10 +714,10 @@ int main(int argc, char **argv) {
         sm_engine_close(e);
         return 0;
     }
-    if (getenv("QW_MTP_CHAIN")) {
+    if (getenv("SALMON_MTP_CHAIN")) {
         // 量 MTP 鏈（一輪猜 K 個）：逐 token 跑主模型（greedy），每步之後用真實殘差流猜第 1 個，再用 MTP 自己的殘差流連續猜到第 K 個。
         // 下一步主模型用真實殘差流重跑 MTP，蓋掉鏈寫進 MTP cache 的位置（同 NInfer 的 history repair）
-        const int K = atoi(getenv("QW_MTP_CHAIN")) < 1 ? 1 : atoi(getenv("QW_MTP_CHAIN")) > 8 ? 8 : atoi(getenv("QW_MTP_CHAIN"));
+        const int K = atoi(getenv("SALMON_MTP_CHAIN")) < 1 ? 1 : atoi(getenv("SALMON_MTP_CHAIN")) > 8 ? 8 : atoi(getenv("SALMON_MTP_CHAIN"));
         const int total = n + ngen;
         int32_t *seq = malloc(sizeof(int32_t) * (size_t)(total + 16));
         int32_t (*dr)[8] = calloc((size_t)total + 16, sizeof *dr);
@@ -767,7 +767,7 @@ int main(int argc, char **argv) {
             adv += 1 + j;
             a += 1 + j;
         }
-        if (getenv("QW_MTP_OUT")) { FILE *fo = fopen(getenv("QW_MTP_OUT"), "w"); for (int i = n; i < total; i++) fprintf(fo, "%d%s", seq[i], i + 1 < total ? "," : "\n"); fclose(fo); }
+        if (getenv("SALMON_MTP_OUT")) { FILE *fo = fopen(getenv("SALMON_MTP_OUT"), "w"); for (int i = n; i < total; i++) fprintf(fo, "%d%s", seq[i], i + 1 < total ? "," : "\n"); fclose(fo); }
         printf("MTP 鏈 K=%d：%d 個 anchor；連續猜中數分布", K, cnt);
         for (int j = 0; j <= K; j++) printf(" %d:%d", j, hist[j]);
         printf("\n各步猜中率（不管前面）：");
@@ -778,7 +778,7 @@ int main(int argc, char **argv) {
         sm_engine_close(e);
         return 0;
     }
-    if (getenv("QW_MTP_TEST")) {
+    if (getenv("SALMON_MTP_TEST")) {
         // 量 MTP 的猜中率：逐 token 跑主模型，每步之後讓 MTP 猜「再下一個」token，下一步對答案
         int hit = 0, tot = 0;
         double mt = 0;
@@ -797,7 +797,7 @@ int main(int argc, char **argv) {
                 printf("%d%s", best, (draft == best) ? "✓," : ",");
             }
             double ms = 0;
-            draft = getenv("QW_MTP_OFF") ? -1 : sm_engine_mtp_draft(e, next, t, &ms);
+            draft = getenv("SALMON_MTP_OFF") ? -1 : sm_engine_mtp_draft(e, next, t, &ms);
             mt += ms;
             cur = next;
         }
@@ -805,8 +805,8 @@ int main(int argc, char **argv) {
         sm_engine_close(e);
         return 0;
     }
-    if (getenv("QW_DF_TEST")) { // QW_DF_TEST=taps 檔（QW_TAPS 寫的）；位置 0..n−1 是 prompt（n 由 ids 長度決定）
-        FILE *f = fopen(getenv("QW_DF_TEST"), "rb");
+    if (getenv("SALMON_DF_TEST")) { // SALMON_DF_TEST=taps 檔（SALMON_TAPS 寫的）；位置 0..n−1 是 prompt（n 由 ids 長度決定）
+        FILE *f = fopen(getenv("SALMON_DF_TEST"), "rb");
         if (!f) return 1;
         fseek(f, 0, SEEK_END);
         const long sz = ftell(f);
@@ -822,9 +822,9 @@ int main(int argc, char **argv) {
         fclose(f);
         return sm_engine_df_test(e, feats, tk, m, n);
     }
-    if (getenv("QW_TAPS")) { // DFlash2 用的特徵：逐 token（prompt + greedy 生成 ngen 個），每個位置寫 [pos, token, 5 × 2560 float]
+    if (getenv("SALMON_TAPS")) { // DFlash2 用的特徵：逐 token（prompt + greedy 生成 ngen 個），每個位置寫 [pos, token, 5 × 2560 float]
         static const int tl[5] = {5, 15, 25, 35, 45};
-        FILE *f = fopen(getenv("QW_TAPS"), "wb");
+        FILE *f = fopen(getenv("SALMON_TAPS"), "wb");
         static float all[48 * 10240];
         float row[5 * 2560];
         int32_t tok = ids[0];
@@ -850,14 +850,14 @@ int main(int argc, char **argv) {
         printf("taps：%d 個位置\n", n + ngen);
         return 0;
     }
-    if (getenv("QW_TRACE")) { // QW_TRACE=k、QW_TRACE_MODE=dec|vb、QW_TRACE_OUT=檔案：前 n−k 個 token 逐個 decode，最後 k 個用 decode 或一次驗證，寫出逐層 trace
-        const int k = atoi(getenv("QW_TRACE"));
-        const bool vb = getenv("QW_TRACE_MODE") && !strcmp(getenv("QW_TRACE_MODE"), "vb");
+    if (getenv("SALMON_TRACE")) { // SALMON_TRACE=k、SALMON_TRACE_MODE=dec|vb、SALMON_TRACE_OUT=檔案：前 n−k 個 token 逐個 decode，最後 k 個用 decode 或一次驗證，寫出逐層 trace
+        const int k = atoi(getenv("SALMON_TRACE"));
+        const bool vb = getenv("SALMON_TRACE_MODE") && !strcmp(getenv("SALMON_TRACE_MODE"), "vb");
         for (int i = 0; i < n - k; i++) if (!sm_engine_step(e, ids[i], NULL)) return 1;
         // 輸出：每一步一份 trace（sm_engine_trace_bytes 位元組；CUDA 是 eng_core.h 的 eng_trace），依序 k 份
-        if (vb) { fprintf(stderr, "trace 失敗：QW_TRACE_MODE=vb 不支援\n"); return 1; }
-        FILE *f = fopen(getenv("QW_TRACE_OUT"), "wb");
-        if (!f) { fprintf(stderr, "開不了 QW_TRACE_OUT\n"); return 1; }
+        if (vb) { fprintf(stderr, "trace 失敗：SALMON_TRACE_MODE=vb 不支援\n"); return 1; }
+        FILE *f = fopen(getenv("SALMON_TRACE_OUT"), "wb");
+        if (!f) { fprintf(stderr, "開不了 SALMON_TRACE_OUT\n"); return 1; }
         for (int i = 0; i < k; i++) {
             if (!sm_engine_step(e, ids[n - k + i], layers)) return 1; // dump_layers 不是 NULL：這一步記 trace 並拷回 host
             const void *tr = sm_engine_trace_buf(e, i);
@@ -866,20 +866,20 @@ int main(int argc, char **argv) {
         fclose(f);
         return 0;
     }
-    if (getenv("QW_PPL")) { // 困惑度：逐 token（decode 路徑），第 i 個位置的 logits 對第 i+1 個 token 的 −log p
-        // QW_PPL_PF=N：前 N 個 token 走批次 prefill（量 prefill 路徑對後續輸出的影響），從位置 N−1 起計分與 dump
-        const int npf = getenv("QW_PPL_PF") ? atoi(getenv("QW_PPL_PF")) : 0;
-        if (npf >= n) { fprintf(stderr, "QW_PPL_PF 必須小於 token 數\n"); return 1; }
+    if (getenv("SALMON_PPL")) { // 困惑度：逐 token（decode 路徑），第 i 個位置的 logits 對第 i+1 個 token 的 −log p
+        // SALMON_PPL_PF=N：前 N 個 token 走批次 prefill（量 prefill 路徑對後續輸出的影響），從位置 N−1 起計分與 dump
+        const int npf = getenv("SALMON_PPL_PF") ? atoi(getenv("SALMON_PPL_PF")) : 0;
+        if (npf >= n) { fprintf(stderr, "SALMON_PPL_PF 必須小於 token 數\n"); return 1; }
         double nll = 0;
         int cnt = 0;
         for (int i = npf > 0 ? npf - 1 : 0; i + 1 < n; i++) {
             double pms;
             const float *L = npf > 0 && i == npf - 1 ? sm_engine_prefill(e, ids, npf, NULL, &pms) : sm_engine_step(e, ids[i], NULL);
             if (!L) break;
-            static FILE *pd = NULL; // QW_PPL_DUMP=檔案：每個位置的 logits（float32 × 248320）依序寫出，給 tools/vs_strata_logits.py 對照
-            if (!pd && getenv("QW_PPL_DUMP")) pd = fopen(getenv("QW_PPL_DUMP"), "wb");
-            // QW_PPL_DUMP_FROM=k：只寫位置 ≥ k 的列（長 prompt 只比生成區時不必寫 GB 級的檔）
-            if (pd && i >= (getenv("QW_PPL_DUMP_FROM") ? atoi(getenv("QW_PPL_DUMP_FROM")) : 0)) fwrite(L, 4, 248320, pd);
+            static FILE *pd = NULL; // SALMON_PPL_DUMP=檔案：每個位置的 logits（float32 × 248320）依序寫出，給 tools/vs_strata_logits.py 對照
+            if (!pd && getenv("SALMON_PPL_DUMP")) pd = fopen(getenv("SALMON_PPL_DUMP"), "wb");
+            // SALMON_PPL_DUMP_FROM=k：只寫位置 ≥ k 的列（長 prompt 只比生成區時不必寫 GB 級的檔）
+            if (pd && i >= (getenv("SALMON_PPL_DUMP_FROM") ? atoi(getenv("SALMON_PPL_DUMP_FROM")) : 0)) fwrite(L, 4, 248320, pd);
             float mx = L[0];
             for (int v = 1; v < 248320; v++) if (L[v] > mx) mx = L[v];
             double z = 0;
@@ -889,13 +889,13 @@ int main(int argc, char **argv) {
         printf("困惑度：%d 個 token，平均 NLL %.4f，PPL %.3f\n", cnt, nll / cnt, exp(nll / cnt));
         return 0;
     }
-    if (getenv("QW_PREFILL")) {
+    if (getenv("SALMON_PREFILL")) {
         // 批次 prefill；dump 時存成與逐 token 相同的檔案格式
         float *all = dump ? malloc((size_t)40 * n * 8192 * 4) : NULL;
         double pms = 0, tw0 = sm_now();
         lg = sm_engine_prefill(e, ids, n, all, &pms);
         double tw = sm_now() - tw0;
-        for (int r = 1; r < (getenv("QW_PF_REP") ? atoi(getenv("QW_PF_REP")) : 1); r++) { // 重複量測（第一次含暖機）
+        for (int r = 1; r < (getenv("SALMON_PF_REP") ? atoi(getenv("SALMON_PF_REP")) : 1); r++) { // 重複量測（第一次含暖機）
             printf("prefill：%d 個 token，GPU %.1f ms，牆鐘 %.1f ms\n", n, pms, tw * 1e3);
             sm_engine_reset(e);
             tw0 = sm_now();
@@ -903,8 +903,8 @@ int main(int argc, char **argv) {
             tw = sm_now() - tw0;
         }
         if (!lg) { fprintf(stderr, "prefill 失敗\n"); return 1; }
-        if (getenv("QW_LOGITS")) { // 最後位置的 logits 寫到檔案（精度比較用）
-            FILE *f = fopen(getenv("QW_LOGITS"), "wb");
+        if (getenv("SALMON_LOGITS")) { // 最後位置的 logits 寫到檔案（精度比較用）
+            FILE *f = fopen(getenv("SALMON_LOGITS"), "wb");
             fwrite(lg, sizeof(float), 248320, f);
             fclose(f);
         }
@@ -946,17 +946,17 @@ int main(int argc, char **argv) {
         fwrite(lg, sizeof(float), 248320, f);
         fclose(f);
     }
-    if (getenv("QW_HCTEST")) {
-        sm_engine_hctest(e, getenv("QW_HCTEST"));
+    if (getenv("SALMON_HCTEST")) {
+        sm_engine_hctest(e, getenv("SALMON_HCTEST"));
         sm_engine_close(e);
         return 0;
     }
-    if (getenv("QW_KBENCH")) {
+    if (getenv("SALMON_KBENCH")) {
         sm_engine_kbench(e, 48);
         sm_engine_close(e);
         return 0;
     }
-    if (getenv("QW_PROFILE")) {
+    if (getenv("SALMON_PROFILE")) {
         // 多跑幾步，取最後一步的每個 dispatch 時間，依 kernel 名稱加總
         sm_gpu *g = sm_engine_gpu(e);
         sm_profile_enable(g, true);
@@ -986,7 +986,7 @@ int main(int argc, char **argv) {
         sm_engine_close(e);
         return 0;
     }
-    if (!getenv("QW_NO_PIPE")) {
+    if (!getenv("SALMON_NO_PIPE")) {
         int32_t out[4096];
         double gms = 0, tw0 = sm_now();
         int got = sm_engine_generate(e, ngen, out, &gms);

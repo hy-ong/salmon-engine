@@ -12,11 +12,11 @@ const sm_sw_cost sm_sw_cost_metal = {
     .lazy = 0.126,
 };
 
-// qwenark: GB10（DGX Spark）實測，SC117 IQ3_S、context 約 300。一輪 = 驗證 w 個（含 tap；run 的 QW_VB_BENCH，sm_engine_vb_bench）
-// + drafter 的上下文、接受判定、猜下一塊（refcmp spec 的 QW_SPEC_DUMP 整輪 GPU ms 減驗證，約 5.25 + 0.4·(w − 2) ms）。
+// qwenark: GB10（DGX Spark）實測，SC117 IQ3_S、context 約 300。一輪 = 驗證 w 個（含 tap；run 的 SALMON_VB_BENCH，sm_engine_vb_bench）
+// + drafter 的上下文、接受判定、猜下一塊（refcmp spec 的 SALMON_SPEC_DUMP 整輪 GPU ms 減驗證，約 5.25 + 0.4·(w − 2) ms）。
 // skip / lazy：猜一塊 2.63 ms（kd_test --bench）、補猜另加一次送出與同步；ovh：輪與輪之間的 CPU 間隔（生成牆鐘 − 各輪 GPU，約 0.3 ms）。
 // 預設（驗證的 dense kq 與 attention 都是 w 列一起算）：驗證 2…8 個 31.8、38.7、40.3、46.0、50.7、55.6、60.7 ms（decode 27.5 ms；
-// context 292，QW_VB_BENCH=20 三次取中位數），w = 2 一輪 ≈ 37.0 ms
+// context 292，SALMON_VB_BENCH=20 三次取中位數），w = 2 一輪 ≈ 37.0 ms
 const sm_sw_cost sm_sw_cost_gb10 = {
     .c = {0, 0, 1.000, 1.196, 1.251, 1.416, 1.553, 1.698, 1.845},
     .ovh = 0.008,
@@ -27,16 +27,16 @@ const sm_sw_cost sm_sw_cost_gb10 = {
 static const float sw_edge[8] = {0.3f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 0.95f, 0.99f};
 static const float sw_q0[9] = {0.18f, 0.29f, 0.32f, 0.58f, 0.58f, 0.65f, 0.73f, 0.885f, 0.98f};
 enum { SW_K = 8 };
-static const double SW_LMAX = 2.2; // λ 高於這個時照 conf（QW_SW_LMAX）
+static const double SW_LMAX = 2.2; // λ 高於這個時照 conf（SALMON_SW_LMAX）
 static const double SW_L0 = 3.0, SW_W = 10;
 
 void sm_spec_cfg_env(sm_spec_cfg *c) {
-    const char *s = getenv("QW_SPEC_POLICY");
+    const char *s = getenv("SALMON_SPEC_POLICY");
     c->policy = !s || !*s || !strcmp(s, "auto") ? SM_SPEC_AUTO : !strcmp(s, "cost") ? SM_SPEC_COST : SM_SPEC_CONF;
-    c->lmax = getenv("QW_SW_LMAX") ? atof(getenv("QW_SW_LMAX")) : SW_LMAX;
-    c->dconf = getenv("QW_DF_CONF") ? (float)atof(getenv("QW_DF_CONF")) : 0.8f;
+    c->lmax = getenv("SALMON_SW_LMAX") ? atof(getenv("SALMON_SW_LMAX")) : SW_LMAX;
+    c->dconf = getenv("SALMON_DF_CONF") ? (float)atof(getenv("SALMON_DF_CONF")) : 0.8f;
     // 每輪最多驗證幾個 token（含確定的那個）
-    const char *v = getenv("QW_SPEC_K");
+    const char *v = getenv("SALMON_SPEC_K");
     const int k = v ? atoi(v) : 6;
     c->kmax = k < 2 ? 2 : k > SM_SPEC_VBMAX ? SM_SPEC_VBMAX : k;
     c->k_set = v != NULL;

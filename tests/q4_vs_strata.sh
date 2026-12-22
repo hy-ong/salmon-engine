@@ -6,12 +6,12 @@
 #   2. teacher-forced（prompt + Strata 的 64 個 token）：KL(strata‖qwenark)，在 Strata 每步的前 256 個 logits 上，印平均與最大
 #      門檻只算到 Strata greedy 的第一個 EOS（含預測 EOS 的那一列；EOS 之後的分布很平，比了沒有意義，全 64 列照印不判定）：
 #      範圍內 greedy 全同（或第一個不同處 Strata 的 top-2 差 < 0.05），且範圍內 KL 平均 < 0.01
-#   3. batch == alone（build/run 的 QW_PAR）：nb=2 同 prompt、nb=4 同 prompt、nb=4 不同 prompt，每步 logits 要逐位元相同；
+#   3. batch == alone（build/run 的 SALMON_PAR）：nb=2 同 prompt、nb=4 同 prompt、nb=4 不同 prompt，每步 logits 要逐位元相同；
 #      Q4_NB 另加的 nb 每個對話各用一個不同的 prompt（tests/par_prompts.sh），
 #      nb > 8 時改判 KL(單獨‖並發) 平均 < 0.01 與第一個不同 token 處單獨的 top-2 差 < 0.05
 #      （同樣只算到單獨跑在各 slot 的第一個 EOS，含預測 EOS 那步；全長照印不判定）
-#      Q4_NB_MTP 的 nb 改走並發 MTP（QW_PARM；產生每個 token 的驗證列與單獨跑那步比），prompt 同 Q4_NB（各用一個不同的），判定同 nb > 8
-#   4. SSD 快取讀回（build/run 的 QW_SSD_RT；prompt = tests/chat/q4 的 token id 接兩次，約 3.2K 個 token）：在 6 個位置寫 SSD、
+#      Q4_NB_MTP 的 nb 改走並發 MTP（SALMON_PARM；產生每個 token 的驗證列與單獨跑那步比），prompt 同 Q4_NB（各用一個不同的），判定同 nb > 8
+#   4. SSD 快取讀回（build/run 的 SALMON_SSD_RT；prompt = tests/chat/q4 的 token id 接兩次，約 3.2K 個 token）：在 6 個位置寫 SSD、
 #      放掉 slot 再從 SSD 讀回接著算，最後的 logits 都要與從頭算逐位元相同
 # Strata 的結果快取在 Q4_REF（每個 prompt 一個目錄，鍵 = prompt 的 token id 與 Strata 執行檔、模型檔），只算一次。
 # 環境變數：
@@ -70,7 +70,7 @@ printf '%s' '{"messages":[{"role":"user","content":"Write a Python function that
 printf '%s' '{"messages":[{"role":"user","content":"請用繁體中文詳細解釋 TCP 三次握手的過程與原因。"}],"reasoning_effort":"none"}' > "$tmp/zh_long.json"
 for n in $names; do
     "$BUILD/chatcheck" "$tmp/$n.json" -m > "$tmp/$n.txt" || { echo "chatcheck 失敗：$n"; exit 2; }
-    QW_TOK_GGUF="$MODEL" "$BUILD/tokcheck" "$tmp/$n.txt" > "$tmp/$n.ids" 2>/dev/null || { echo "tokcheck 失敗：$n"; exit 2; }
+    SALMON_TOK_GGUF="$MODEL" "$BUILD/tokcheck" "$tmp/$n.txt" > "$tmp/$n.ids" 2>/dev/null || { echo "tokcheck 失敗：$n"; exit 2; }
 done
 if [ "$Q4_BATCH" != 0 ] && [ -n "$Q4_NB$Q4_NB_MTP" ]; then
     BUILD="$BUILD" MODEL="$MODEL" "$here/par_prompts.sh" "$tmp/pp" 64 > /dev/null || { echo "par_prompts.sh 失敗"; exit 2; }
@@ -107,18 +107,18 @@ done
 
 # ---- qwenark：greedy 64、teacher-forced logits
 fail=0
-export QW_MODEL="$MODEL"
+export SALMON_MODEL="$MODEL"
 echo "== Strata 對照（greedy 64 個 token、teacher-forced KL）"
 for n in $names; do
     gpu "$BUILD/run" "@$tmp/$n.ids" 64 > "$tmp/$n.run.log" 2>&1 || { echo "FAIL $n: build/run 失敗"; tail -5 "$tmp/$n.run.log"; fail=1; continue; }
-    gpu env QW_PPL=1 QW_PPL_DUMP="$tmp/$n.ppl.lg" "$BUILD/run" "@$tmp/$n.full.ids" 1 > "$tmp/$n.ppl.log" 2>&1 \
-        || { echo "FAIL $n: build/run QW_PPL 失敗"; tail -5 "$tmp/$n.ppl.log"; fail=1; continue; }
+    gpu env SALMON_PPL=1 SALMON_PPL_DUMP="$tmp/$n.ppl.lg" "$BUILD/run" "@$tmp/$n.full.ids" 1 > "$tmp/$n.ppl.log" 2>&1 \
+        || { echo "FAIL $n: build/run SALMON_PPL 失敗"; tail -5 "$tmp/$n.ppl.log"; fail=1; continue; }
     "$Q4_PY" "$here/q4_cmp.py" cmp "$tmp" "$n" || fail=1
     rm -f "$tmp/$n.ppl.lg"
 done
 
 # ---- batch == alone
-par() { # par 名稱 nb prompt… ：QW_PAR 一起跑 nb 個對話
+par() { # par 名稱 nb prompt… ：SALMON_PAR 一起跑 nb 個對話
     local label=$1 nb=$2; shift 2
     local files=() i=0
     while [ $i -lt "$nb" ]; do for p in "$@"; do [ $i -lt "$nb" ] && files+=("$tmp/$p.ids") && i=$((i + 1)); done; done
@@ -126,7 +126,7 @@ par() { # par 名稱 nb prompt… ：QW_PAR 一起跑 nb 個對話
     local log=$tmp/par_$label.log kl= mtp=
     [ "$nb" -gt 8 ] && kl=1
     case $label in *_mtp) mtp=1 kl=1 ;; esac
-    if ! gpu env QW_SLOTS=$((nb > 8 ? nb : 8)) QW_PAR="$lst" ${kl:+QW_PAR_KL=1} ${mtp:+QW_PARM=1} "$BUILD/run" "@$tmp/$1.ids" 64 > "$log" 2>&1; then
+    if ! gpu env SALMON_SLOTS=$((nb > 8 ? nb : 8)) SALMON_PAR="$lst" ${kl:+SALMON_PAR_KL=1} ${mtp:+SALMON_PARM=1} "$BUILD/run" "@$tmp/$1.ids" 64 > "$log" 2>&1; then
         echo "FAIL batch $label: build/run 失敗"; tail -5 "$log"; fail=1; return
     fi
     local speed; speed=$(grep -o '總共 [0-9.]* tok/s\|[0-9.]* tok/s（含 CPU）' "$log" | head -1)
@@ -159,7 +159,7 @@ fi
 echo "== SSD 快取讀回"
 for k in 1 2; do for f in "$here"/chat/q4/*.ids; do tr -d '\n' < "$f"; printf ,; done; done > "$tmp/ssd.ids"
 mkdir -p "$tmp/ssd"
-if gpu env QW_SSD_RT="$tmp/ssd" "$BUILD/run" "@$tmp/ssd.ids" 1 > "$tmp/ssd.log" 2>&1; then
+if gpu env SALMON_SSD_RT="$tmp/ssd" "$BUILD/run" "@$tmp/ssd.ids" 1 > "$tmp/ssd.log" 2>&1; then
     echo "PASS SSD 快取讀回：$(grep -c '^SSD 第' "$tmp/ssd.log") 輪的最後 logits 都與從頭算逐位元相同"
 else
     echo "FAIL SSD 快取讀回"; grep -a '^SSD\|失敗\|太短' "$tmp/ssd.log" || tail -5 "$tmp/ssd.log"; fail=1

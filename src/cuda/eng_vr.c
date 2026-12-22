@@ -19,7 +19,7 @@ static bool vr_run;
 
 int eng_vr_on(void) {
     static int v = -1;
-    if (v < 0) v = getenv("QW_VERIFY_REUSE") ? atoi(getenv("QW_VERIFY_REUSE")) : 0;
+    if (v < 0) v = getenv("SALMON_VERIFY_REUSE") ? atoi(getenv("SALMON_VERIFY_REUSE")) : 0;
     return v > 0 ? v : 0;
 }
 void eng_vr_running(bool on) { vr_run = on; }
@@ -39,7 +39,7 @@ void eng_vr_note(int sid, const char *fmt, ...) {
 void eng_vr_capture(int sid, int tag, const int32_t *ids, int n, const float *lg) {
     if (!eng_vr_on() || vr_run || sid < 0 || sid > SM_PAR_MAX) return;
     static int vmax = -1, all = -1;
-    if (vmax < 0) { vmax = getenv("QW_VERIFY_MAXTOK") ? atoi(getenv("QW_VERIFY_MAXTOK")) : 65536; all = getenv("QW_VERIFY_ALL") != NULL; }
+    if (vmax < 0) { vmax = getenv("SALMON_VERIFY_MAXTOK") ? atoi(getenv("SALMON_VERIFY_MAXTOK")) : 65536; all = getenv("SALMON_VERIFY_ALL") != NULL; }
     fprintf(stderr, "[reuse] #%d slot %d prompt %d%s：%s\n", tag, sid, n, vr_reused[sid] ? "" : "（沒有重用）", vr_how[sid][0] ? vr_how[sid] : "-");
     const bool use = (vr_reused[sid] || all) && n <= vmax && vr_cnt++ % eng_vr_on() == 0;
     if (use && vr_nq < VR_QMAX) {
@@ -90,7 +90,7 @@ void eng_vr_check(eng_vr_ev *v, const float *lg, double secs) {
         pr_new = 1 / zn;                            // 重算的第一名的機率
     }
     static double tol = -1;
-    if (tol < 0) tol = getenv("QW_VERIFY_KL") ? atof(getenv("QW_VERIFY_KL")) : 1.0;
+    if (tol < 0) tol = getenv("SALMON_VERIFY_KL") ? atof(getenv("SALMON_VERIFY_KL")) : 1.0;
     const int cls = !lg ? 3 : kl > tol ? 2 : ar != an ? 1 : 0;
     vr_stat[cls]++;
     static const char *const nm[] = {"OK", "TIE", "MISMATCH", "FAIL"};

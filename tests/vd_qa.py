@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""vision 端到端問答（引擎完整路徑：圖檔 bytes → build/run QW_VIS 的 img:）：合成圖 + 能客觀判對錯的題目。
+"""vision 端到端問答（引擎完整路徑：圖檔 bytes → build/run SALMON_VIS 的 img:）：合成圖 + 能客觀判對錯的題目。
 
   mk    HF OUT          產生 <OUT>/img/*.png|jpg、<OUT>/ids/<題>.ids（HF processor，enable_thinking=False，<|image_pad|> 連續段縮成一個）、
                         <OUT>/qa.cases（build/run 的案例）、<OUT>/llcpp/<題>.txt（llama.cpp 的 prompt：每張圖換成 <__media__>）、
                         <OUT>/qa.json（題目、預期、HF 的 input_ids 長度）
-  judge OUT LOG [名稱]  讀 build/run（QW_VIS_TEST=alone、QW_VIS_TOK=1）的輸出 LOG，依 qa.json 判對錯；QW_VIS_OUT 的 <題>.ids 對 HF input_ids
+  judge OUT LOG [名稱]  讀 build/run（SALMON_VIS_TEST=alone、SALMON_VIS_TOK=1）的輸出 LOG，依 qa.json 判對錯；SALMON_VIS_OUT 的 <題>.ids 對 HF input_ids
                         （名稱：表頭用，例如 Ultra / GGUF / llama.cpp）
   jll   OUT DIR         llama.cpp（vc_llcpp_logits，<DIR>/<題>.gen）的生成解碼（HF tokenizer）後判對錯
 """
@@ -136,7 +136,7 @@ def judge(out, log, label):
         elif line.startswith("  text：") and cur:
             ans[cur] = line[len("  text："):]
             cur = None
-    od = os.environ.get("QW_VIS_OUT")
+    od = os.environ.get("SALMON_VIS_OUT")
     nok = 0
     print(f"| 題 | {label} 回答 | 判定 | ids 對 HF |")
     print("|---|---|---|---|")

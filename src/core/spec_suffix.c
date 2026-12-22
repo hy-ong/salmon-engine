@@ -4,10 +4,10 @@
 #include <stdlib.h>
 
 void sm_suf_cfg_env(sm_suf_cfg *c) {
-    c->on = getenv("QW_SUFFIX") ? atoi(getenv("QW_SUFFIX")) != 0 : true;
-    c->m = getenv("QW_SUF_M") ? atoi(getenv("QW_SUF_M")) : 8;
-    c->lng = getenv("QW_SUF_LONG") ? atoi(getenv("QW_SUF_LONG")) : 20;
-    c->skip_on = !getenv("QW_DF_NOSKIP");
+    c->on = getenv("SALMON_SUFFIX") ? atoi(getenv("SALMON_SUFFIX")) != 0 : true;
+    c->m = getenv("SALMON_SUF_M") ? atoi(getenv("SALMON_SUF_M")) : 8;
+    c->lng = getenv("SALMON_SUF_LONG") ? atoi(getenv("SALMON_SUF_LONG")) : 20;
+    c->skip_on = !getenv("SALMON_DF_NOSKIP");
 }
 
 void sm_suf_find(const sm_suf_cfg *c, const int32_t *seq, int ns, sm_suf *s) {
@@ -26,7 +26,7 @@ void sm_suf_find(const sm_suf_cfg *c, const int32_t *seq, int ns, sm_suf *s) {
     s->best_i = best_i;
     s->best_m = best_m;
     s->ks = ks;
-    // 照抄：匹配很長（≥ QW_SUF_LONG，預設 20）且後綴給得出一整輪。離線量過（code / edit）這時後綴猜中的比 DFlash2 多
+    // 照抄：匹配很長（≥ SALMON_SUF_LONG，預設 20）且後綴給得出一整輪。離線量過（code / edit）這時後綴猜中的比 DFlash2 多
     s->copy = ks == SM_SPEC_VBMAX - 1 && best_m >= c->lng;
 }
 
@@ -35,7 +35,7 @@ bool sm_suf_use(const sm_suf_cfg *c, const sm_suf *s, int32_t *dr, int *nd) {
     bool agree = true;
     for (int i = 0; s->copy && i < *nd && agree; i++) agree = s->sf[i] == dr[i];
     const bool copy_ok = s->copy && (*nd < SM_SPEC_VBMAX - 1 || agree);
-    // 用後綴：照抄、或後綴提出的比 DFlash2 多且（匹配 ≥ QW_SUF_M、DFlash2 這輪沒把握（< 2 個）、或兩者第一個 token 一致）
+    // 用後綴：照抄、或後綴提出的比 DFlash2 多且（匹配 ≥ SALMON_SUF_M、DFlash2 這輪沒把握（< 2 個）、或兩者第一個 token 一致）
     if (s->ks >= 2 && (copy_ok || (s->ks > *nd && (s->best_m >= c->m || *nd < 2 || s->sf[0] == dr[0])))) {
         for (int i = 0; i < s->ks; i++) dr[i] = s->sf[i];
         *nd = s->ks;

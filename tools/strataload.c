@@ -7,7 +7,7 @@
 //   qwenark: 目錄有 vision encoder（*Vision.strata / mmproj）時最後多一段「vision」：白名單結果、裝置映像與擺放計畫；
 //   --vis-load：載進 GPU（vis_dev.c）並量時間，全量比對裝置內容與 CPU 照計畫組出的映像；--vis-dump 檔：把裝置映像寫出（兩種目錄比 sha256）
 //   qwenark: GGUF 模型目錄（OpenUncensored 的 Q8_0 等）走 gguf_main；另有 --views / --plan / --mem 檔案（傾印給 tests/gguf/gguf_vs_ultra.py）
-//   載入前先看 /proc/meminfo：MemAvailable 不夠「權重 + QW_GPU_HEADROOM_GB」就不載（GB10 的 OOM 可能讓整台當掉）
+//   載入前先看 /proc/meminfo：MemAvailable 不夠「權重 + SALMON_GPU_HEADROOM_GB」就不載（GB10 的 OOM 可能讓整台當掉）
 #include "gguf.h"
 #include "gpu.h"
 #include "model.h"

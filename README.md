@@ -5,7 +5,7 @@ This branch merges two hand-written C23 engines into one Qwen4-35B-A3B engine an
 - **CUDA** (`src/cuda`): qwenark, for one NVIDIA DGX Spark (GB10, `sm_121a`, aarch64 Linux). Works; everything below describes it.
 - **Metal** (`src/metal`): qwental, for Apple silicon. The Qwen4 engine is not written yet: on macOS `make` builds the shared code (needs Homebrew `zstd`, `jpeg-turbo` and `libomp`), the Metal backend, the hardware benches and the CPU-only tools, but no server.
 
-The backend is picked from the operating system (`BACKEND=metal|cuda` overrides it). Names (`qwenark-serve`, `QW_*`, `sm_*`) are unchanged for now. The Qwen3.8-Flash-Next engine for the M5 Max is in the `v1.8.0` tag and the Homebrew formula.
+The backend is picked from the operating system (`BACKEND=metal|cuda` overrides it). Names (`qwenark-serve`, `SALMON_*`, `sm_*`) are unchanged for now. The Qwen3.8-Flash-Next engine for the M5 Max is in the `v1.8.0` tag and the Homebrew formula.
 
 It runs Strata's official Qwen4-35B-A3B files: `Qwen4-35B-A3B-Ultra.strata`, `Qwen4-35B-A3B-PLE-Q8_0.gguf` and `Qwen4-35B-A3B-MTP.strata` (sizes and sha256 in [docs/STRATA_QWEN4.md](docs/STRATA_QWEN4.md)), and the OpenUncensored Qwen4-35B-A3B Q8_0 GGUF (see [GGUF model](#gguf-model-openuncensored-qwen4-35b-a3b-q8_0)).
 
@@ -130,7 +130,7 @@ The dashboard's top card shows the all-time usage (`/status` `lifetime`, kept in
 Point Claude Code at it with environment variables, for example from a small launcher script:
 
 ```
-ANTHROPIC_BASE_URL=http://<host>                # add :<port> when QW_PORT is not 80
+ANTHROPIC_BASE_URL=http://<host>                # add :<port> when SALMON_PORT is not 80
 ANTHROPIC_AUTH_TOKEN=any                       # not checked
 ANTHROPIC_MODEL=qwen4-35b-a3b                  # any non-Claude name: the server echoes it, and a Claude name makes the model call itself that model
 ANTHROPIC_DEFAULT_OPUS_MODEL=qwen4-35b-a3b     # same for _SONNET_, _HAIKU_ and _FABLE_: subagents with model: opus / sonnet / haiku / fable,
@@ -151,8 +151,8 @@ streaming attempt it retries without streaming, so the same request is then cut 
 `CLAUDE_STREAM_IDLE_TIMEOUT_MS=1800000` (the maximum) raises those limits to 30 minutes, and `API_TIMEOUT_MS` has to be at
 least as high.
 
-When the queued prefill would take longer than `QW_MAX_WAIT_S` the server answers `529` with `retry-after`, and it
-admits a rejected prompt for sure once it has been retried for 2 × `QW_MAX_WAIT_S`. Claude Code by default stops at the
+When the queued prefill would take longer than `SALMON_MAX_WAIT_S` the server answers `529` with `retry-after`, and it
+admits a rejected prompt for sure once it has been retried for 2 × `SALMON_MAX_WAIT_S`. Claude Code by default stops at the
 third `529` and shows an API error; `CLAUDE_CODE_RETRY_WATCHDOG=1` keeps it retrying (here for up to 30 minutes).
 
 and start it as `claude --autocompact 400k`: Claude Code compacts a native 1M Claude model near 400K by default (`auto`), but a model name it does not know only at the full window. Pass `--autocompact 1m` to use the whole window.

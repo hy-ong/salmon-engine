@@ -1,20 +1,20 @@
 // qwenark: imported from qwental v1.8.0 (tools/serve.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
 // qwenark HTTP server（qwenark: 原本是 Qwental 的 server；engine 換成 CUDA 版）：Anthropic Messages API（/v1/messages，含串流）與 OpenAI Chat Completions（/v1/chat/completions）
 // 預設最多 16 個請求同時進行（--parallel N 改上限，最多 64；--parallel 1 = 一次一個）。
-// 照當下的請求數與實測速度自動選推測解碼（輪流，≤ 3 個對話時才考慮；QW_PAR_SLICE_MAX）或一起 decode（超過 8 個時分組），
+// 照當下的請求數與實測速度自動選推測解碼（輪流，≤ 3 個對話時才考慮；SALMON_PAR_SLICE_MAX）或一起 decode（超過 8 個時分組），
 // 一起 decode 的 greedy 輸出與單獨跑逐位元相同（推測解碼的驗證只差捨入，near-tie 處可能分岔）。
 // 串流時每 10 秒沒有輸出就送 keepalive（ping）；用戶端斷線就取消請求（GPU 停下、slot 放出來）。思考太長時收尾、留空間給回答
-// （同 Strata 的 answer_room；QW_NO_ANSWER_ROOM=1 關掉）。
-// 並發時：預估 prompt 要等超過 QW_MAX_WAIT_S 秒（預設 90，0 = 關）才算完就先回 529 + retry-after；有人在生成時分段 prefill
-// 一段約 QW_PAR_CHUNK_MS（預設 200）、兩段之間生成至少 max(一段的時間, QW_PAR_DECODE_MS（預設 200）)；系統可用記憶體低於
-// QW_MEM_LEVEL_MIN %（預設 20）時逐一釋放閒置的 slot。同時在 prefill、共用至少 QW_COAL_MIN（預設 2048，0 = 關）個 token 前綴的 prompt
+// （同 Strata 的 answer_room；SALMON_NO_ANSWER_ROOM=1 關掉）。
+// 並發時：預估 prompt 要等超過 SALMON_MAX_WAIT_S 秒（預設 90，0 = 關）才算完就先回 529 + retry-after；有人在生成時分段 prefill
+// 一段約 SALMON_PAR_CHUNK_MS（預設 200）、兩段之間生成至少 max(一段的時間, SALMON_PAR_DECODE_MS（預設 200）)；系統可用記憶體低於
+// SALMON_MEM_LEVEL_MIN %（預設 20）時逐一釋放閒置的 slot。同時在 prefill、共用至少 SALMON_COAL_MIN（預設 2048，0 = 關）個 token 前綴的 prompt
 // 只算一次共用的部分，其他的從那個 slot 複製（coal_plan）。
 // 用法：build/qwenark-serve [--model models/qwen4-ultra] [--port 8080] [--ctx 131072] [--host 127.0.0.1] [--slots 3] [--cache-dir cache] [--stats-file PATH] [--parallel [N]] [--version]
 // --model：模型目錄（預設 models/qwen4-ultra），src/core/model.c 依目錄內容分辨兩種：
 //   官方：Strata 官方 Qwen4-35B-A3B 的 *Ultra.strata、*MTP.strata、*PLE-Q8_0.gguf（tokenizer 用 tokenizer/tokenizer.json；+ 可選的 *Vision.strata：圖片輸入）；
 //   GGUF：qwen4exp 的 GGUF 主檔（例如 OpenUncensored 的 Qwen4-35B-A3B-Uncensored-Q8_0.gguf）+ 可選的 mtp-*.gguf（+ 可選的 mmproj：圖片輸入），
 //   tokenizer 用主檔內建的（與官方 tokenizer.json 相同：tools/tokcheck.c 的 --cmp）。chat template 兩者都用 src/core/chat.c。
-// --gguf DIR：舊選項，現在等同 --model DIR（以前只設 QW_GGUF：影響 tokenizer 來源、權重大小估計與狀態文字，不載權重）。
+// --gguf DIR：舊選項，現在等同 --model DIR（以前只設 SALMON_GGUF：影響 tokenizer 來源、權重大小估計與狀態文字，不載權重）。
 // --int8、--int8-qk、--int8-hyper、--fast-head、--exact-spec：qwental 的選項，CUDA engine 沒有實作（從來沒有作用）；照舊接受但忽略，並印一行說明。
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -521,7 +521,7 @@ static bool on_token(void *ctx, int32_t t) {
     }
     g->u8n = n - cut;
     memcpy(g->u8, buf + cut, (size_t)g->u8n);
-    if (cut && getenv("QW_LOG_RAW")) fwrite(buf, 1, (size_t)cut, stderr);
+    if (cut && getenv("SALMON_LOG_RAW")) fwrite(buf, 1, (size_t)cut, stderr);
     if (cut) chat_parser_feed(&g->parser, buf, (size_t)cut, on_event, g);
     return !g->hit && !conn_dead(g->c);
 }
@@ -600,10 +600,10 @@ static const char *CLOSE_TEXT = "</think>";
 static int32_t WRAP_IDS[64], CLOSE_IDS[16];
 static int NWRAP, NCLOSE;
 
-// 除錯（QW_LOG_PROMPT=目錄）：每個請求的完整 prompt 存成檔案。存的是人讀的版本（chat_unmark 拿掉 SM_TOK_PLAIN 標記）；
+// 除錯（SALMON_LOG_PROMPT=目錄）：每個請求的完整 prompt 存成檔案。存的是人讀的版本（chat_unmark 拿掉 SM_TOK_PLAIN 標記）；
 // encode 一定用帶標記的原版
 static void log_prompt(const sbuf *prompt) {
-    const char *dir = getenv("QW_LOG_PROMPT");
+    const char *dir = getenv("SALMON_LOG_PROMPT");
     if (!dir) return;
     static atomic_int seq;
     char pth[1024];
@@ -967,8 +967,8 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
         free(j);
         return NULL;
     }
-    if (getenv("QW_NO_THINK")) r.thinking = false;
-    if (getenv("QW_LOG_REQ")) { // 除錯：請求的參數（不含訊息內容）
+    if (getenv("SALMON_NO_THINK")) r.thinking = false;
+    if (getenv("SALMON_LOG_REQ")) { // 除錯：請求的參數（不含訊息內容）
         fprintf(stderr, "[req]");
         for (const js *k = b->kid; k; k = k->next) {
             if (!strcmp(k->key, "messages") || !strcmp(k->key, "system") || !strcmp(k->key, "tools")) { fprintf(stderr, " %s(%d)", k->key, k->n); continue; }
@@ -1032,7 +1032,7 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
     ids = ni;
     // 思考上限（Strata 的 answer_room / reasoning budget）：max_tokens 也算思考，思考太長會沒有回答。
     // 留 max(512, max_tokens / 4)（最多一半）給回答：有 thinking.budget_tokens 時取兩者小的；沒有時 max_tokens ≥ 1024 才限制
-    // （QW_NO_ANSWER_ROOM=1 關掉自動的部分）
+    // （SALMON_NO_ANSWER_ROOM=1 關掉自動的部分）
     if (r.thinking && max_tokens > 1) {
         const js *th = openai ? NULL : js_get(b, "thinking");
         const int budget = th && th->t == JS_OBJ ? (int)js_num(th, "budget_tokens", 0) : 0;
@@ -1040,7 +1040,7 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
         if (reserve > max_tokens / 2) reserve = max_tokens / 2;
         int cap = 0;
         if (budget > 0) cap = budget < max_tokens - reserve ? budget : max_tokens - reserve;
-        else if (max_tokens >= 1024 && !getenv("QW_NO_ANSWER_ROOM")) cap = max_tokens - reserve;
+        else if (max_tokens >= 1024 && !getenv("SALMON_NO_ANSWER_ROOM")) cap = max_tokens - reserve;
         j->g.think_cap = cap > 0 ? cap : 0;
     }
     // stop_sequences（Anthropic）/ stop（OpenAI）：在回答的文字裡比對
@@ -1052,7 +1052,7 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
         if (strlen(j->g.stops[i]) > j->g.maxstop) j->g.maxstop = strlen(j->g.stops[i]);
     j->stops[0] = IM_END;
     j->stops[1] = EOT;
-    const char *ev = getenv("QW_TEMP");
+    const char *ev = getenv("SALMON_TEMP");
     // 持久化點（見 persist_offsets）：主對話與 subagent 共用的工具前綴、工具定義結束、system 訊息結尾（lead_sys_turns 個 <|im_end|> 之後）、
     // 第一個 user 訊息開頭的 system-reminder 結尾
     int *persist = j->persist, npersist = 0;
@@ -1094,7 +1094,7 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
                  .max_tokens = max_tokens,
                  .stop = j->stops,
                  .nstop = 2,
-                 .spec = !getenv("QW_NO_SPEC"),
+                 .spec = !getenv("SALMON_NO_SPEC"),
                  .persist = persist,
                  .npersist = npersist};
     j->r = r;
@@ -1125,7 +1125,7 @@ static void stream_start(job *j) {
 // ---- 思考收尾（answer_room）：思考到上限、或還在 <think> 裡就停了（只做一次）時，把收尾的 token 當成輸出接在後面（照樣串流），
 // 之後從 prompt + 已生成接著生成（slot 的快照 / 前綴快取：只多算這幾個 token）
 static bool close_ok(job *j) { // 模型還在思考就停了：收尾一次、讓它回答（同 Strata 的 reasoning_close_retry）
-    return NCLOSE && !j->g.closed && !j->g.hit && !conn_dead(j->c) && parser_thinking(&j->g.parser) && !getenv("QW_NO_ANSWER_ROOM") &&
+    return NCLOSE && !j->g.closed && !j->g.hit && !conn_dead(j->c) && parser_thinking(&j->g.parser) && !getenv("SALMON_NO_ANSWER_ROOM") &&
            j->got + NCLOSE + 1 <= j->gp.max_tokens;
 }
 static bool wrap_fits(const job *j) {
@@ -1209,7 +1209,7 @@ static void chat_end(job *j) {
             openai ? "openai" : "anthropic", np, st.cached, st.prefill_ms, st.gen, st.gen_ms, st.gen && st.gen_ms > 0 ? st.gen / st.gen_ms * 1e3 : 0.0,
             st.rounds + j->brounds, st.accepted + j->bacc, st.ngram_rounds, fin, dead ? "；用戶端已斷線（取消）" : "", fin == SM_FIN_ERROR ? "；錯誤" : "",
             gg->parser.cut_call ? "；tool call 沒寫完（max_tokens）" : "", gg->think_tok, j->t0 > 0 ? (j->t0 - j->tc) * 1e3 : 0.0, j->pfc_ms);
-    if (getenv("QW_LOG_ID") || getenv("QW_VERIFY_REUSE")) // 除錯：請求編號（[par] #id、[verify] #id）↔ 回應的 id
+    if (getenv("SALMON_LOG_ID") || getenv("SALMON_VERIFY_REUSE")) // 除錯：請求編號（[par] #id、[verify] #id）↔ 回應的 id
         fprintf(stderr, "[req] #%d %s slot %d prompt %d cached %d gen %d fin %d%s\n", j->id, gg->id, j->sid, np, st.cached, st.gen, fin, dead ? " cancelled" : "");
     if (gg->parser.rescued || gg->parser.unread)
         fprintf(stderr, "[%s] 從思考裡救出 %d 個 tool call；%d 個沒宣告的工具當成文字\n", openai ? "openai" : "anthropic", gg->parser.rescued, gg->parser.unread);
@@ -1399,7 +1399,7 @@ static bool q_admit(void) {
 // j->base：slot 的 KV 內容目前記到哪（上一次 prefill 的長度），結束時從這裡之後記快照。
 // 取消（用戶端斷線，fin = SM_FIN_CALLBACK）也走這裡：分段 prefill 中途停下時 slot 停在段界（kvlen = pos = 算到的位置），
 // 狀態一致；單獨跑的 prefill 從 pf_yield 讓出時 engine 已在那裡記了快照，重試的請求直接接續
-// ---- 進場控制（admission control）：預估新請求的 prompt 要等多久才算完，超過 MAX_WAIT_S（QW_MAX_WAIT_S，預設 90；0 = 關）就在開始串流之前
+// ---- 進場控制（admission control）：預估新請求的 prompt 要等多久才算完，超過 MAX_WAIT_S（SALMON_MAX_WAIT_S，預設 90；0 = 關）就在開始串流之前
 // 回 HTTP 529 overloaded_error + retry-after（Claude Code 會退避重試：0.5、1、2.5、4、8、19、36… 秒），而不是讓用戶端等好幾分鐘逾時、
 // 斷線再重試（實測：長 prompt 在「分段 prefill 中」等 70–370 秒，同一個 prompt 重試 10 次、每次都從頭算）。
 // 要新算的 token 數：與最近完成 / 取消的請求（RC_MAX 個）共用的前綴不算（slot 或 SSD 上多半還有；估得偏樂觀）
@@ -1566,7 +1566,7 @@ static bool par_emit(job *j, int32_t t) {
 //   推測解碼輪流跑（一次一個對話、時間片 SLICE_MS）：總速度用牆鐘實測（rr_rate：一段時間內輪流生成的 token ÷ 經過的時間，
 //     含 slot 切換、快照存取、排程本身；分段 prefill 的時間扣掉）。還沒量過時用各對話推測解碼速度的平均估（偏樂觀）
 //   一起 decode：總速度 = B / 一步的時間（實測；還沒量過的 B 用 engine 的各組時間估）
-// 輪流只在 ≤ SLICE_MAX_N 個對話時考慮（QW_PAR_SLICE_MAX；更多時切換成本一定吃掉推測解碼的好處：實測 15 個輪流總共只有約 4 tok/s，
+// 輪流只在 ≤ SLICE_MAX_N 個對話時考慮（SALMON_PAR_SLICE_MAX；更多時切換成本一定吃掉推測解碼的好處：實測 15 個輪流總共只有約 4 tok/s，
 // 一起 decode 約 160 tok/s）；換做法之後至少維持 MODE_HOLD_S 秒（免得來回切）；輪流時每個對話至少跑 MIN_SLICE_MS 才讓出。
 // 兩種做法的 greedy 輸出只差捨入（一起 decode 與單獨跑逐位元相同；推測解碼的驗證不是），主要差在快慢；只有一個請求時一定是推測解碼
 enum { SLICE_MS = 300, MIN_SLICE_MS = 250, MODE_HOLD_S = 5, PF_AGE_S = 30 };
@@ -1586,8 +1586,8 @@ static double bat_best(int nb) { // 一起的做法裡最快的
     if (mt_rate[nb] > r) r = mt_rate[nb];
     return r;
 }
-// prefill 與 decode 分時間：有人在分段 prefill、也有人在生成時，一段 prefill 約 PF_SEG_MS（QW_PAR_CHUNK_MS，預設 200），
-// 兩段之間生成的對話至少跑 max(上一段 prefill 的時間, DEC_MIN_MS)（QW_PAR_DECODE_MS，預設 200）→ 生成至少分到一半的時間
+// prefill 與 decode 分時間：有人在分段 prefill、也有人在生成時，一段 prefill 約 PF_SEG_MS（SALMON_PAR_CHUNK_MS，預設 200），
+// 兩段之間生成的對話至少跑 max(上一段 prefill 的時間, DEC_MIN_MS)（SALMON_PAR_DECODE_MS，預設 200）→ 生成至少分到一半的時間
 // （以前一段 500 ms、之間只給生成 200 ms：有人 prefill 時生成最多 29%，6 個對話時輸出常常整段停住）。沒有人在生成時一段接一段
 static double PF_SEG_MS = 200, DEC_MIN_MS = 200;
 static double pf_rate;   // prefill 的實測速度（token / ms，EMA；context 越長越慢）：段長與排隊估計用
@@ -1708,7 +1708,7 @@ static bool join_batch(job *j) {
 // ---- 合併同時在 prefill、前綴相同的 prompt（coalescing）
 // Claude Code 一次派出好幾個同一種 subagent：工具、system、開頭的 system-reminder 都相同（約 14K token），只差任務文字。
 // 它們同時進來時誰都還沒算完那段前綴，以前每個都自己從頭算一次（實測 11 個各等 40–117 秒、重用 0）。
-// 現在：B 與一個「進度比較前面」的 A 共用至少 COAL_MIN（QW_COAL_MIN，預設 2048；0 = 關）個 token 時，B 先不算，
+// 現在：B 與一個「進度比較前面」的 A 共用至少 COAL_MIN（SALMON_COAL_MIN，預設 2048；0 = 關）個 token 時，B 先不算，
 // 等 A 算到交接點（共用前綴往下對齊到 64 的倍數）；A 的分段在交接點停下並記快照（sm_engine_par_snapat），
 // 之後 B 的下一段由 par_prefill_to 的 xs_copy 從 A 的 slot 複製那段前綴（KV 前 L 列只由這些 token 決定、快照在合法的分段點：
 // 與自己從頭算逐位元相同），只算自己的後綴。10 個相同的 14K 前綴 ≈ 1 × 14K + 10 × 後綴。
@@ -1852,7 +1852,7 @@ static void coal_after(job *j, int copied) {
     j->lead = 0;
     j->coal_copy = false;
 }
-// 分段 prefill 一段：段長照實測速度調成約 PF_SEG_MS（QW_PAR_CHUNK_MS，預設 200 ms：其他對話最多停這麼久），64 的倍數、256…8192 個 token
+// 分段 prefill 一段：段長照實測速度調成約 PF_SEG_MS（SALMON_PAR_CHUNK_MS，預設 200 ms：其他對話最多停這麼久），64 的倍數、256…8192 個 token
 // （engine 再對齊到 GDN 分塊與檢查點）；整段算完就取第一個 token、進入一起 decode。回傳 false = 這個請求結束了
 static bool pf_chunk(job *j) {
     int ch = pf_rate > 0 ? (int)(pf_rate * PF_SEG_MS) / 64 * 64 : 256;
@@ -1889,7 +1889,7 @@ static bool pf_chunk(job *j) {
     j->hasd = false;
     return par_emit(j, tk);
 }
-// ---- 連續批次（W45；QW_PAR_CB=0 關掉）：分段 prefill 不再與 decode 輪流：每輪一次多序列 kpf forward（sm_engine_par_pfstep：
+// ---- 連續批次（W45；SALMON_PAR_CB=0 關掉）：分段 prefill 不再與 decode 輪流：每輪一次多序列 kpf forward（sm_engine_par_pfstep：
 // 剩最少的 prompt 先排，合計 ≤ kpf_budget 個 token）＋ 一步一起 decode，decode 不會因為別人的 prompt 停住；新請求隨時加入、
 // 算完 prompt 就從下一輪起一起 decode。前綴合併（coal_plan）牽涉到的請求照舊走 pf_chunk
 static int CB = 1, KPF; // KPF：kpf 一段最多幾個 token（sm_engine_par_pf_max）
@@ -2010,10 +2010,10 @@ static void leave_batch(job *j) {
     j->inb = false;
     j->hasd = false;
 }
-// ---- 一起推測解碼（實驗，QW_PAR_VSPEC=1；GGUF + DFlash2）：每個對話用自己的 DFlash2 猜一塊，2…VS_MAX 個對話時共 ≤ 8 列一起驗證。
+// ---- 一起推測解碼（實驗，SALMON_PAR_VSPEC=1；GGUF + DFlash2）：每個對話用自己的 DFlash2 猜一塊，2…VS_MAX 個對話時共 ≤ 8 列一起驗證。
 // 實測與一起 decode 差不多快（多驗證一列約 3 ms、猜中率約 70%，加上每輪猜測 / 接受的成本），所以預設關
 static int VS_MAX = 3; // 4 個以上一起 decode 已經夠快（實測推測解碼不會更快）
-static double vs_conf = 0.8; // 猜測的信心低於這個就截斷（同單獨推測解碼的 QW_DF_CONF）
+static double vs_conf = 0.8; // 猜測的信心低於這個就截斷（同單獨推測解碼的 SALMON_DF_CONF）
 // 後綴猜測（同 sm_engine_generate_ex 的 prompt lookup）：最近 3 個 token 在前文出現過時，提出前文接在後面的（最多 7 個）。
 // 回傳個數，*mlen = 匹配長度
 static int suffix_draft(const int32_t *seq, int ns, int32_t *sf, int *mlen) {
@@ -2085,7 +2085,7 @@ static int vspec_round(job **bj, int nb, job **out) {
     if (dt > 0 && !bsw) vs_rate[nb] = ema(vs_rate[nb], ntok * 1e3 / dt, 0.1);
     bat_rate[nb] = bat_best(nb);
     static int prof = -1;
-    if (prof < 0) prof = getenv("QW_PAR_PROF") != NULL;
+    if (prof < 0) prof = getenv("SALMON_PAR_PROF") != NULL;
     if (prof) { static int c = 0; if (++c % 20 == 0) fprintf(stderr, "[parv] B=%d %d 列：%.1f ms、%d 個 token（%.0f tok/s，GPU 驗證 %.1f ms）\n", nb, r, dt, ntok, ntok * 1e3 / dt, gms); }
     for (int i = 0; i < nb; i++) {
         job *j = bj[i];
@@ -2122,7 +2122,7 @@ static int mtp_round(job **bj, int nb, job **out) {
     if (dt > 0 && !bsw) mt_rate[nb] = ema(mt_rate[nb], ntok * 1e3 / dt, 0.1);
     bat_rate[nb] = bat_best(nb);
     static int prof = -1;
-    if (prof < 0) prof = getenv("QW_PAR_PROF") != NULL;
+    if (prof < 0) prof = getenv("SALMON_PAR_PROF") != NULL;
     if (prof) { static int c = 0; if (++c % 50 == 0) fprintf(stderr, "[parm] B=%d：%.1f ms（GPU %.1f）、%d 個 token（%.0f tok/s；一起 decode %.0f tok/s）\n", nb, dt, gms, ntok, ntok * 1e3 / dt, pl_rate[nb]); }
     for (int i = 0; i < nb; i++) {
         job *j = bj[i];
@@ -2166,13 +2166,13 @@ static bool pick_alt(int nb, const double *ar, const double *pr, int *cnt, int *
     return best;
 }
 // 這 n 個對話：輪流推測解碼比一起 decode 快嗎（cur = 目前的做法，差不多時不換，免得來回切）
-// ---- 記憶體保護：slot（KV、狀態、快照）合計不超過 SLOT_BUDGET；系統可用記憶體低於 QW_MEM_LEVEL_MIN（預設 20%）時再縮小 / 放掉閒置的
+// ---- 記憶體保護：slot（KV、狀態、快照）合計不超過 SLOT_BUDGET；系統可用記憶體低於 SALMON_MEM_LEVEL_MIN（預設 20%）時再縮小 / 放掉閒置的
 static size_t SLOT_BUDGET;
 static size_t st_mem; // /status：slot 目前佔的記憶體（mem_guard 更新）
 // 系統記憶體：可用記憶體 %（-1 = 讀不到）、已用 swap（GB）
 static int mem_level(void) { return plat_mem_level(); }
 static double swap_used_gb(void) { return plat_swap_used_gb(); }
-// 可用記憶體低於 MEM_LEVEL_MIN %（QW_MEM_LEVEL_MIN，預設 20；以前固定 10：實測 level 14 時 swap 已經 27 GB、
+// 可用記憶體低於 MEM_LEVEL_MIN %（SALMON_MEM_LEVEL_MIN，預設 20；以前固定 10：實測 level 14 時 swap 已經 27 GB、
 // Metal buffer 有 42.7 GB 被 swap 出去）就每秒多放一組閒置的 slot
 static int MEM_LEVEL_MIN = 20;
 static void mem_guard(job **act, int na) {
@@ -2623,7 +2623,7 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
               VIS_OK ? "true" : "false", IMG_MAX_TOKENS, __atomic_load_n(&st_img, __ATOMIC_RELAXED), __atomic_load_n(&st_img_tok, __ATOMIC_RELAXED),
               __atomic_load_n(&st_vis_enc, __ATOMIC_RELAXED), __atomic_load_n(&st_vis_hit, __ATOMIC_RELAXED));
     // 系統記憶體（dashboard 顯示 swap 警告）：mem_level = 可用 %（qwenark: MemAvailable / MemTotal），swap_used_gb = 已用 swap
-    if (getenv("QW_VERIFY_REUSE")) { // 重用狀態的自我檢查（QW_VERIFY_REUSE）的累計
+    if (getenv("SALMON_VERIFY_REUSE")) { // 重用狀態的自我檢查（SALMON_VERIFY_REUSE）的累計
         int v[5];
         sm_engine_par_verify_stats(E, v);
         sb_printf(&o, ",\"verify\":{\"ok\":%d,\"tie\":%d,\"mismatch\":%d,\"skipped\":%d,\"pending\":%d}", v[0], v[1], v[2], v[3], v[4]);
@@ -2747,7 +2747,7 @@ static void *par_loop(void *arg) {
     int sids[SM_PAR_MAX];
     int32_t toks[SM_PAR_MAX];
     static int prof = -1;
-    if (prof < 0) prof = getenv("QW_PAR_PROF") != NULL;
+    if (prof < 0) prof = getenv("SALMON_PAR_PROF") != NULL;
     double mode_t = 0;              // 上一次換做法的時間（MODE_HOLD_S）
     int rr_n = 0, rr_tok = 0;       // 輪流推測解碼的牆鐘實測：目前在量幾個對話、累計 token 與時間
     double rr_ms = 0;
@@ -2774,7 +2774,7 @@ static void *par_loop(void *arg) {
         }
         par_na = na;
         if (!na) st_publish(act, 0, "idle");
-        if (!na && sm_engine_par_verify_pending(E) > 0) { // QW_VERIFY_REUSE：閒置時從頭重算一筆用過快取的 prompt 比對（一次一筆，之間看有沒有新請求）
+        if (!na && sm_engine_par_verify_pending(E) > 0) { // SALMON_VERIFY_REUSE：閒置時從頭重算一筆用過快取的 prompt 比對（一次一筆，之間看有沒有新請求）
             pthread_mutex_lock(&q_mu);
             const bool idle = !q_head;
             pthread_mutex_unlock(&q_mu);
@@ -2954,9 +2954,9 @@ static void *par_loop(void *arg) {
         if (!nb && !ncb) continue;
         static int vs_on = -1;
         if (vs_on < 0) {
-            vs_on = getenv("QW_PAR_VSPEC") && atoi(getenv("QW_PAR_VSPEC")); // 預設關：目前與一起 decode 差不多快（猜測、接受各多一次 GPU 往返）
-            if (getenv("QW_PAR_VSMAX")) VS_MAX = atoi(getenv("QW_PAR_VSMAX"));
-            if (getenv("QW_DF_CONF")) vs_conf = atof(getenv("QW_DF_CONF"));
+            vs_on = getenv("SALMON_PAR_VSPEC") && atoi(getenv("SALMON_PAR_VSPEC")); // 預設關：目前與一起 decode 差不多快（猜測、接受各多一次 GPU 往返）
+            if (getenv("SALMON_PAR_VSMAX")) VS_MAX = atoi(getenv("SALMON_PAR_VSMAX"));
+            if (getenv("SALMON_DF_CONF")) vs_conf = atof(getenv("SALMON_DF_CONF"));
         }
         // 一起推測解碼 / 並發 MTP vs 一起 decode：照實測選快的（pick_alt）
         static int vs_cnt[SM_PAR_MAX + 1], vs_cur[SM_PAR_MAX + 1], mt_cnt[SM_PAR_MAX + 1], mt_cur[SM_PAR_MAX + 1];
@@ -3220,7 +3220,7 @@ static void *conn_main(void *arg) {
 
 int main(int argc, char **argv) {
     int port = 8080, ctx = 131072;
-    setenv("QW_SLOTS", "3", 0); // 預設 3 組 KV slot（主對話、權限判斷等不同前綴的請求各自快取）
+    setenv("SALMON_SLOTS", "3", 0); // 預設 3 組 KV slot（主對話、權限判斷等不同前綴的請求各自快取）
     const char *host = "127.0.0.1", *cache_dir = "cache"; // 持久化前綴快取（SSD），"" = 不用
     const char *stats_file = NULL; // 累計數字的檔案：NULL = cache_dir/stats.json（cache_dir 是 "" 時不保留），"" = 不保留
     for (int i = 1; i < argc; i++)
@@ -3247,7 +3247,7 @@ int main(int argc, char **argv) {
             return 0;
         }
     for (int i = 1; i < argc; i++) {
-        // qwental 的選項：CUDA engine 沒有實作（QW_INT8 / QW_LM_TC / QW_EXACT_SPEC 在 engine 沒有讀取者）。照舊接受（不吃掉下一個參數），只印說明
+        // qwental 的選項：CUDA engine 沒有實作（SALMON_INT8 / SALMON_LM_TC / SALMON_EXACT_SPEC 在 engine 沒有讀取者）。照舊接受（不吃掉下一個參數），只印說明
         if (!strcmp(argv[i], "--int8") || !strcmp(argv[i], "--int8-qk") || !strcmp(argv[i], "--int8-hyper") || !strcmp(argv[i], "--fast-head") ||
             !strcmp(argv[i], "--exact-spec")) {
             fprintf(stderr, "⚠️  %s 沒有作用（qwental 的選項，CUDA engine 沒有實作），忽略\n", argv[i]);
@@ -3260,7 +3260,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--ctx")) ctx = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--host")) host = argv[i + 1];
         else if (!strcmp(argv[i], "--model")) MODEL_DIR = argv[i + 1];
-        else if (!strcmp(argv[i], "--slots")) setenv("QW_SLOTS", argv[i + 1], 1);
+        else if (!strcmp(argv[i], "--slots")) setenv("SALMON_SLOTS", argv[i + 1], 1);
         else if (!strcmp(argv[i], "--cache-dir")) cache_dir = argv[i + 1];
         else if (!strcmp(argv[i], "--stats-file")) stats_file = argv[i + 1];
         else if (!strcmp(argv[i], "--parallel")) PAR = atoi(argv[i + 1]);
@@ -3287,7 +3287,7 @@ int main(int argc, char **argv) {
     // 預設：自動並發（上限 16）。≤ 8 個對話一起 decode 與單獨跑逐位元相同（README 的 Correctness）
     if (PAR < 0) PAR = 16;
     if (PAR > SM_PAR_MAX) PAR = SM_PAR_MAX;
-    if (PAR > 1 && atoi(getenv("QW_SLOTS")) < PAR) { char v[8]; snprintf(v, sizeof v, "%d", PAR); setenv("QW_SLOTS", v, 1); } // 每個並發的對話一個 slot
+    if (PAR > 1 && atoi(getenv("SALMON_SLOTS")) < PAR) { char v[8]; snprintf(v, sizeof v, "%d", PAR); setenv("SALMON_SLOTS", v, 1); } // 每個並發的對話一個 slot
     signal(SIGPIPE, SIG_IGN);
     diag_install(60); // diag：遺言 handler + atexit + 每 60 秒的記憶體紀錄（要在 lt_start 之前：它接手 SIGTERM / SIGINT）
     { // 累計數字（跨重啟）：--stats-file，或 cache_dir/stats.json
@@ -3298,13 +3298,13 @@ int main(int argc, char **argv) {
         lt_start();
     }
     char err[1024];
-    if (getenv("QW_PAR_SLICE_MAX")) SLICE_MAX_N = atoi(getenv("QW_PAR_SLICE_MAX"));
-    if (getenv("QW_PAR_CHUNK_MS") && atof(getenv("QW_PAR_CHUNK_MS")) > 0) PF_SEG_MS = atof(getenv("QW_PAR_CHUNK_MS"));
-    if (getenv("QW_PAR_DECODE_MS")) DEC_MIN_MS = atof(getenv("QW_PAR_DECODE_MS"));
-    if (getenv("QW_COAL_MIN")) COAL_MIN = atoi(getenv("QW_COAL_MIN")); // 合併前綴相同的 prefill 的門檻（token；0 = 關）
-    if (getenv("QW_PAR_CB")) CB = atoi(getenv("QW_PAR_CB")) > 0;
-    if (getenv("QW_MAX_WAIT_S")) MAX_WAIT_S = atof(getenv("QW_MAX_WAIT_S"));
-    if (getenv("QW_MEM_LEVEL_MIN")) MEM_LEVEL_MIN = atoi(getenv("QW_MEM_LEVEL_MIN"));
+    if (getenv("SALMON_PAR_SLICE_MAX")) SLICE_MAX_N = atoi(getenv("SALMON_PAR_SLICE_MAX"));
+    if (getenv("SALMON_PAR_CHUNK_MS") && atof(getenv("SALMON_PAR_CHUNK_MS")) > 0) PF_SEG_MS = atof(getenv("SALMON_PAR_CHUNK_MS"));
+    if (getenv("SALMON_PAR_DECODE_MS")) DEC_MIN_MS = atof(getenv("SALMON_PAR_DECODE_MS"));
+    if (getenv("SALMON_COAL_MIN")) COAL_MIN = atoi(getenv("SALMON_COAL_MIN")); // 合併前綴相同的 prefill 的門檻（token；0 = 關）
+    if (getenv("SALMON_PAR_CB")) CB = atoi(getenv("SALMON_PAR_CB")) > 0;
+    if (getenv("SALMON_MAX_WAIT_S")) MAX_WAIT_S = atof(getenv("SALMON_MAX_WAIT_S"));
+    if (getenv("SALMON_MEM_LEVEL_MIN")) MEM_LEVEL_MIN = atoi(getenv("SALMON_MEM_LEVEL_MIN"));
     const double t0 = sm_now();
     CTX = ctx;
     E = sm_engine_open(MODEL_DIR, ctx, err, sizeof err);
@@ -3342,7 +3342,7 @@ int main(int argc, char **argv) {
     MTP = PAR > 1 && sm_engine_par_mtp(E, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL) == 0;
     sm_engine_set_cache_dir(E, cache_dir);
     SYS_CACHE_DIR = cache_dir;
-    { // slot 的記憶體預算：QW_SLOT_MEM_GB，或「實體記憶體 − 權重檔 − 24 GB」（至少 4 GB；16 GB 時實測 swap 用滿）
+    { // slot 的記憶體預算：SALMON_SLOT_MEM_GB，或「實體記憶體 − 權重檔 − 24 GB」（至少 4 GB；16 GB 時實測 swap 用滿）
         // 權重檔 = engine 實際開的檔：GGUF = 主檔 + MTP sidecar（主檔含留在 CPU 的 PLE 表）；
         // Ultra = *Ultra.strata + *MTP.strata + *PLE-Q8_0.gguf（qwental 照 MLX 目錄算 *.safetensors，Ultra 目錄沒有，會算成 0）
         const unsigned long long mem = plat_mem_total();
@@ -3352,7 +3352,7 @@ int main(int argc, char **argv) {
             struct stat ws;
             if (wf[i] && !stat(wf[i], &ws)) w += (size_t)ws.st_size;
         }
-        const double gb = getenv("QW_SLOT_MEM_GB") ? atof(getenv("QW_SLOT_MEM_GB")) : ((double)mem - (double)w - 24e9) / 1e9;
+        const double gb = getenv("SALMON_SLOT_MEM_GB") ? atof(getenv("SALMON_SLOT_MEM_GB")) : ((double)mem - (double)w - 24e9) / 1e9;
         SLOT_BUDGET = (size_t)((gb < 4 ? 4 : gb) * 1e9);
     }
     // qwenark: 後端還不能生成（M0 的 CUDA engine 是空殼）時跳過所有預熱；server 照常啟動，生成請求回報錯誤原因
@@ -3361,13 +3361,13 @@ int main(int argc, char **argv) {
     // 先跑一次短生成：把 prefill / 驗證用的 kernel 都編好
     if (!backend_err) {
         const int32_t w[4] = {760, 6511, 314, 9338};
-        sm_gen g = {.temperature = 0, .max_tokens = 4, .stop = NULL, .nstop = 0, .spec = !getenv("QW_NO_SPEC")};
+        sm_gen g = {.temperature = 0, .max_tokens = 4, .stop = NULL, .nstop = 0, .spec = !getenv("SALMON_NO_SPEC")};
         sm_engine_generate_ex(E, w, 4, &g, NULL, NULL, NULL);
         // 驗證 k 個 token 的 kernel 依 k（2…8）分別編譯（vk、dn / gh kernel、router），上面的短生成只用到其中幾個：
-        // 每個寬度各驗證一次（同 run 的 QW_VB_BENCH 暖機），第一個推測解碼的請求就不必在中途編譯。QW_NO_VB_WARM=1 跳過。
+        // 每個寬度各驗證一次（同 run 的 SALMON_VB_BENCH 暖機），第一個推測解碼的請求就不必在中途編譯。SALMON_NO_VB_WARM=1 跳過。
         // sm_engine_vb_bench 會改動目前位置之後的 KV / tok、DeltaNet / conv 的暫存狀態：之後 sm_engine_reset，
         // 下一個請求不是從快照恢復（快照是另存的）就是從 0 開始，輸出不受影響
-        if (g.spec && !getenv("QW_NO_VB_WARM")) {
+        if (g.spec && !getenv("SALMON_NO_VB_WARM")) {
             const double tw = sm_now();
             const int32_t vt[8] = {760, 6511, 314, 9338, 760, 6511, 314, 9338};
             int nk = 0;
@@ -3404,7 +3404,7 @@ int main(int argc, char **argv) {
     }
     { // slot 預算與 MEM_LEVEL_MIN 要一致：slot 用滿預算時，系統可用記憶體還要在 MEM_LEVEL_MIN + 2 %（餘量給 host 端隨 slot 長的小東西）之上。
         // 否則 slot 還沒到預算、可用記憶體就先低於門檻，mem_guard 每秒放掉一組閒置的 slot，預算形同虛設
-        // （Spark：權重 38.5 + PLE 表 21.8 GB 之後可用 61 GB，QW_SLOT_MEM_GB=40 用滿時只剩 16%）。預熱的 slot 還在，算回可用的
+        // （Spark：權重 38.5 + PLE 表 21.8 GB 之後可用 61 GB，SALMON_SLOT_MEM_GB=40 用滿時只剩 16%）。預熱的 slot 還在，算回可用的
         plat_mem pm;
         if (plat_meminfo(&pm) && pm.total) {
             const double room = (double)pm.avail + (double)sm_engine_par_mem(E) - (double)pm.total * (MEM_LEVEL_MIN + 2) / 100;
@@ -3417,8 +3417,8 @@ int main(int argc, char **argv) {
         }
     }
     if (sm_gpu_keepalive_start(sm_engine_gpu(E))) // 預熱之後才開（載入期間一直有工作）
-        fprintf(stderr, "GPU keep-alive：閒置時每 %s ms，最多 %s 秒（QW_GPU_KEEPALIVE_MS=0 關掉）\n",
-                getenv("QW_GPU_KEEPALIVE_MS") ? getenv("QW_GPU_KEEPALIVE_MS") : "250", getenv("QW_GPU_KEEPALIVE_WINDOW_S") ? getenv("QW_GPU_KEEPALIVE_WINDOW_S") : "120");
+        fprintf(stderr, "GPU keep-alive：閒置時每 %s ms，最多 %s 秒（SALMON_GPU_KEEPALIVE_MS=0 關掉）\n",
+                getenv("SALMON_GPU_KEEPALIVE_MS") ? getenv("SALMON_GPU_KEEPALIVE_MS") : "250", getenv("SALMON_GPU_KEEPALIVE_WINDOW_S") ? getenv("SALMON_GPU_KEEPALIVE_WINDOW_S") : "120");
     fprintf(stderr, "qwenark %s：模型載入與預熱 %.1f 秒，context %d%s%s%s，監聽 http://%s:%d\n", SM_VERSION, sm_now() - t0, ctx,
             gguf ? "，GGUF " : "", gguf ? mm->gguf_path : "", gguf && !mm->has_mtp ? "（沒有 MTP sidecar）" : "", host, port);
     T_START = sm_now();

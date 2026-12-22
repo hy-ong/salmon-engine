@@ -1,6 +1,6 @@
 // qwenark: imported from qwental v1.8.0 (tools/tokcheck.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
 // tokenizer 對照：把檔案編碼成 token id（逗號分隔印出），並檢查解碼後是否還原原文
-// 用法：build/tokcheck 檔案 [-q]（QW_TOK_GGUF=GGUF 檔或目錄，或 tokenizer.json 所在 / Strata 模型目錄，預設 models/qwen4-iq3s）
+// 用法：build/tokcheck 檔案 [-q]（SALMON_TOK_GGUF=GGUF 檔或目錄，或 tokenizer.json 所在 / Strata 模型目錄，預設 models/qwen4-iq3s）
 // qwenark: 比對模式 build/tokcheck --cmp GGUF檔 tokenizer.json [語料檔…]：GGUF metadata 的 tokenizer 對官方 tokenizer.json，
 //   比 vocab（每個 id 的位元組）、merges（逐條）、特殊 token（added_tokens 的 id 與 token_type）、語料的編碼結果；只報差異，不決定用哪個
 #include <stdio.h>
@@ -148,7 +148,7 @@ int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "用法：%s 檔案 [-q]\n", argv[0]); return 2; }
     char err[512];
     double t0 = sm_now();
-    sm_tok *t = sm_tok_open_any(getenv("QW_TOK_GGUF") ? getenv("QW_TOK_GGUF") : "models/qwen4-iq3s", NULL, err, sizeof err); // qwenark: Qwen4 GGUF 或 tokenizer.json
+    sm_tok *t = sm_tok_open_any(getenv("SALMON_TOK_GGUF") ? getenv("SALMON_TOK_GGUF") : "models/qwen4-iq3s", NULL, err, sizeof err); // qwenark: Qwen4 GGUF 或 tokenizer.json
     if (!t) { fprintf(stderr, "%s\n", err); return 1; }
     const double tl = sm_now() - t0;
     FILE *f = fopen(argv[1], "rb");

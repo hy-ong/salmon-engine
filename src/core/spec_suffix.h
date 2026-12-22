@@ -1,23 +1,23 @@
 // qwenark: imported from qwental v1.8.0 (src/engine.c 的 sm_engine_generate_ex 後綴猜測段落，tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
 // 後綴猜測（prompt lookup，同 Strata 的 suffix drafter）：最近 ≥ 3 個 token 在前文出現過時，提出前文接在後面的一串。
-// 改程式碼、照抄前文時這比 DFlash2 準得多。只用 CPU、很便宜（QW_SUFFIX=0 關）。
+// 改程式碼、照抄前文時這比 DFlash2 準得多。只用 CPU、很便宜（SALMON_SUFFIX=0 關）。
 // 一輪的用法（DFlash2 開著時）：
 //   sm_suf_find(&cfg, seq, ns, &s);                  // seq[0..ns)：prompt + 已決定的 token（最後一個是這輪的 anchor）
 //   if (!df_have && !s.copy) 補猜（DFlash2 這輪的猜測，見 df_skip）;
 //   nd = df_have ? DFlash2 的視窗（spec_policy）: 0; dr[0..nd) = path[0..nd);
 //   src = sm_suf_use(&cfg, &s, dr, &nd) ? 1 : 0;     // 用後綴時 dr / nd 換成後綴的
 //   df_skip = sm_suf_df_skip(&cfg, &s, src == 1, gacc); // 這輪不猜下一塊；下一輪 df_have = !df_skip
-// qwenark: 從 generate_ex 的迴圈抽成獨立函式；QW_DF_ORACLE（除錯用、關掉後綴）與 MTP 的 n-gram 分支沒有搬。
+// qwenark: 從 generate_ex 的迴圈抽成獨立函式；SALMON_DF_ORACLE（除錯用、關掉後綴）與 MTP 的 n-gram 分支沒有搬。
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
 #include "spec_policy.h"
 
 typedef struct {
-    bool on;      // QW_SUFFIX（預設 1）
-    int m;        // QW_SUF_M（預設 8）：匹配這麼長就停止往前找，也是「後綴比 DFlash2 多就用」的門檻
-    int lng;      // QW_SUF_LONG（預設 20）：照抄的匹配長度門檻
-    bool skip_on; // !QW_DF_NOSKIP：照抄中省掉猜下一塊
+    bool on;      // SALMON_SUFFIX（預設 1）
+    int m;        // SALMON_SUF_M（預設 8）：匹配這麼長就停止往前找，也是「後綴比 DFlash2 多就用」的門檻
+    int lng;      // SALMON_SUF_LONG（預設 20）：照抄的匹配長度門檻
+    bool skip_on; // !SALMON_DF_NOSKIP：照抄中省掉猜下一塊
 } sm_suf_cfg;
 void sm_suf_cfg_env(sm_suf_cfg *c);
 

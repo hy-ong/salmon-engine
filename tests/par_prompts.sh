@@ -1,10 +1,10 @@
 #!/bin/bash
-# build/run 的 QW_PAR 用的 prompt：64 個彼此不同的問題（中文、英文、程式交錯；chat template、不思考），
-# 寫成 目錄/p00.ids … 目錄/pNN.ids，印出逗號分隔的清單（可直接當 QW_PAR）。
+# build/run 的 SALMON_PAR 用的 prompt：64 個彼此不同的問題（中文、英文、程式交錯；chat template、不思考），
+# 寫成 目錄/p00.ids … 目錄/pNN.ids，印出逗號分隔的清單（可直接當 SALMON_PAR）。
 # 量並發要每個對話各用不同的 prompt：同一個 prompt 的幾份每步 token 都一樣，MoE 每層用到的 expert 少很多，
 # 每步 GPU 時間會低估（nb=64 用 4 個 prompt 各 16 份時 routed MoE 每步 22 ms，serve 的 64 個不同請求是 73 ms）。
 # 用法：tests/par_prompts.sh 目錄 [個數，預設 64，最多 64]
-#   例：QW_SLOTS=64 QW_PAR=$(tests/par_prompts.sh /tmp/pp 64) build/run @/tmp/pp/p00.ids 64
+#   例：SALMON_SLOTS=64 SALMON_PAR=$(tests/par_prompts.sh /tmp/pp 64) build/run @/tmp/pp/p00.ids 64
 # 環境變數：BUILD=build（chatcheck、tokcheck）、MODEL=models/qwen4-ultra（tokenizer）
 set -eu
 BUILD=${BUILD:-build}
@@ -16,7 +16,7 @@ while [ "$i" -lt "$n" ] && IFS= read -r q; do
     f=$out/p$(printf %02d "$i")
     printf '{"messages":[{"role":"user","content":"%s"}],"reasoning_effort":"none"}' "$q" > "$f.json"
     "$BUILD/chatcheck" "$f.json" -m > "$f.txt" 2>/dev/null
-    QW_TOK_GGUF="$MODEL" "$BUILD/tokcheck" "$f.txt" > "$f.ids" 2>/dev/null
+    SALMON_TOK_GGUF="$MODEL" "$BUILD/tokcheck" "$f.txt" > "$f.ids" 2>/dev/null
     lst=$lst${lst:+,}$f.ids
     i=$((i + 1))
 done <<'EOF'

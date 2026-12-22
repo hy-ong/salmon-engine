@@ -1,5 +1,5 @@
-# 兩份逐位置 logits（run 的 QW_PPL_DUMP，float32 × 248320 依序）的對照：參考 vs 待測
-# 用法：ref/venv/bin/python -I tools/logit_cmp.py <參考.bin> <待測.bin> [ids 檔（逗號分隔，給 NLL 用）] [起始位置 N（QW_PPL_PF）]
+# 兩份逐位置 logits（run 的 SALMON_PPL_DUMP，float32 × 248320 依序）的對照：參考 vs 待測
+# 用法：ref/venv/bin/python -I tools/logit_cmp.py <參考.bin> <待測.bin> [ids 檔（逗號分隔，給 NLL 用）] [起始位置 N（SALMON_PPL_PF）]
 # 印出：平均與最大 KL(參考‖待測)、top-1 相同比例、兩邊的平均 NLL
 import sys, numpy as np
 V = 248320

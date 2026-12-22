@@ -1,5 +1,5 @@
 // qwenark engine：MTP（multi-token prediction，nextn 層）drafter 的推測解碼（單一對話：generate_ex / par_solo）。
-// eng_spec.c 的 eng_df_* 在選了 MTP 時轉到這裡（QW_DRAFT=mtp | dflash2）。對照 qwental 1.8.0 src/engine.c 的 mtp_draft_from（一個位置）
+// eng_spec.c 的 eng_df_* 在選了 MTP 時轉到這裡（SALMON_DRAFT=mtp | dflash2）。對照 qwental 1.8.0 src/engine.c 的 mtp_draft_from（一個位置）
 // 與 sm_engine_mtp_chain（連續猜）。
 //
 // 權重：llama.cpp nextn 版面的 GGUF（例如 SC117 的 mtp-Qwen3.8-Flash-Next-Q8_0.gguf）裡 blk.N.* 的那一層：
@@ -12,7 +12,7 @@
 //   連續猜（chain）：h 換成上一步 MTP 自己的殘差流（mixer 之後），位置 p + 1，token = 上一步的猜測。
 //
 // KV：MTP 層一份（不在 slot 裡，記是哪個 slot 的），位置相對於 base（RoPE 只看相對位置）：
-//   prompt 只填最後 QW_MTP_WIN（預設 2048；0 = 整個 prompt）個位置（prefill 的每段之後，用主模型的最後殘差流），同一個 slot 接著的對話沿用。
+//   prompt 只填最後 SALMON_MTP_WIN（預設 2048；0 = 整個 prompt）個位置（prefill 的每段之後，用主模型的最後殘差流），同一個 slot 接著的對話沿用。
 //   視窗的大小量不出接受數的差別（refcmp long_code 32K prompt：8、2048、整個都是每輪接受 1.38），整個 prompt 只多花 prefill 的時間。
 // 一輪（同一個 stream，CPU 只等一次）：驗證 [last, d…] → kops_spec_accept → MTP 的 nb 列（位置 p0 … p0 + nd，token = 接受的 / 下一個）
 //   → 第 j 列 → lm_head → 下一輪的第一個猜測；之後 CPU 依信心決定要不要再連續猜（每步一個 graph）。
@@ -21,7 +21,7 @@
 
 typedef struct eng_mtp eng_mtp;
 
-// QW_MTP（GGUF 檔）或在 GGUF 目錄與同層的 *-mtp/ 目錄找 mtp-*.gguf。找不到：NULL 且 err 為空字串；載入失敗：NULL、err 是原因
+// SALMON_MTP（GGUF 檔）或在 GGUF 目錄與同層的 *-mtp/ 目錄找 mtp-*.gguf。找不到：NULL 且 err 為空字串；載入失敗：NULL、err 是原因
 eng_mtp *eng_mtp_open(eng *E, char *err, size_t errlen);
 void eng_mtp_close(eng_mtp *M);
 size_t eng_mtp_bytes(const eng_mtp *M);

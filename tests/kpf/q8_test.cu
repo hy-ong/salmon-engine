@@ -1904,7 +1904,7 @@ static void grp_exp_hc() {
     };
     printf("[exp-hc] µs（%d 次、冷 L2 中位數；每 %d 個 token 一段）；hash：3 次相同才印，B 應 = v0\n", REP, SUB);
     std::vector<int> Ts = {64, 512, 2048, 4096, 8192};
-    if (const char *e = getenv("QW_EXPHC_T")) { // 只跑這些 T（逗號分隔）
+    if (const char *e = getenv("SALMON_EXPHC_T")) { // 只跑這些 T（逗號分隔）
         Ts.clear();
         for (const char *c = e; *c; c = strchr(c, ',') ? strchr(c, ',') + 1 : c + strlen(c)) Ts.push_back(atoi(c));
     }

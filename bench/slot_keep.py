@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # qwenark: imported from qwental v1.8.0 (bench/slot_keep.py, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
 # 長主對話在 subagent 跑的時候留不留得住（sm_engine_par_pick / par_trim 的 slot 策略）。要 GPU：先停掉其他在跑的 Qwental，
-# 再開 build/qwenark-serve --parallel（qwenark: binary 名稱）（建議 QW_CACHE_DBG=1，看 [slot] / [mem] / [cache] 紀錄），然後：
+# 再開 build/qwenark-serve --parallel（qwenark: binary 名稱）（建議 SALMON_CACHE_DBG=1，看 [slot] / [mem] / [cache] 紀錄），然後：
 #   bench/slot_keep.py <url> <out 目錄> [main 的 token 數，預設 100000] [subagent 數，預設 3] [seq]
 # 流程（temperature 0）：
 #   1. 主對話：共用前綴（tools + system，約 15K token）+ 長文件，生成 64 個 token

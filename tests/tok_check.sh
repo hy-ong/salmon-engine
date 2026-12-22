@@ -12,7 +12,7 @@ fail=0 n=0
 for f in "$dir"/corpus/*; do
     name=$(basename "$f")
     n=$((n + 1))
-    QW_TOK_GGUF="$GGUF" "$BIN" "$f" > "$tmp/ids" 2> "$tmp/err"
+    SALMON_TOK_GGUF="$GGUF" "$BIN" "$f" > "$tmp/ids" 2> "$tmp/err"
     if cmp -s "$tmp/ids" "$dir/ref/$name.ids" && grep -q '解碼還原：相同' "$tmp/err"; then
         echo "ok   ${name}：$(sed 's/.*→ //' "$tmp/err")"
     else
