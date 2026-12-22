@@ -1,4 +1,4 @@
-// qwenark kq benchmark：真實 tensor 形狀的 µs 與 GB/s（stream 上一個接一個 launch，以及同樣的序列放進一個 CUDA Graph）
+// kq benchmark：真實 tensor 形狀的 µs 與 GB/s（stream 上一個接一個 launch，以及同樣的序列放進一個 CUDA Graph）
 //   build/kq_bench GGUF目錄 [--nb 1,2,4,8] [--only 子字串] [--pdl]
 //   build/kq_bench --synthetic [--nb …] [--pdl]   隨機權重、Qwen4 形狀（Strata 型別 vs Q8_0 / Q6_K，與 kq_sxmoe）
 //   build/kq_bench --gemm-q8 [--ms …] [--sweep] [--only-n N]   kq_gemm_qx 的 Q8_0 對 S8_K，見 bench_gemm_q8

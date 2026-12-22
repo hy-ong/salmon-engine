@@ -1,9 +1,9 @@
 #!/bin/bash
-# qwenark Qwen4 與官方 Strata（strata-q4-lite，同一個 Qwen4-35B-A3B Ultra .strata）的正確性比對。在 Spark 上、repo 根目錄執行：
+# salmon-engine Qwen4 與官方 Strata（strata-q4-lite，同一個 Qwen4-35B-A3B Ultra .strata）的正確性比對。在 Spark 上、repo 根目錄執行：
 #   tests/q4_vs_strata.sh            （或 make q4-verify）
 # 四個 prompt（短中文、英文、程式、長中文（64 個 token 內不會結束）；chat template、不思考）：
 #   1. greedy 64 個 token 與 Strata 比；不同時印第一個不同處兩邊的 top-2 差
-#   2. teacher-forced（prompt + Strata 的 64 個 token）：KL(strata‖qwenark)，在 Strata 每步的前 256 個 logits 上，印平均與最大
+#   2. teacher-forced（prompt + Strata 的 64 個 token）：KL(strata‖salmon-engine)，在 Strata 每步的前 256 個 logits 上，印平均與最大
 #      門檻只算到 Strata greedy 的第一個 EOS（含預測 EOS 的那一列；EOS 之後的分布很平，比了沒有意義，全 64 列照印不判定）：
 #      範圍內 greedy 全同（或第一個不同處 Strata 的 top-2 差 < 0.05），且範圍內 KL 平均 < 0.01
 #   3. batch == alone（build/run 的 SALMON_PAR）：nb=2 同 prompt、nb=4 同 prompt、nb=4 不同 prompt，每步 logits 要逐位元相同；
@@ -15,11 +15,11 @@
 #      放掉 slot 再從 SSD 讀回接著算，最後的 logits 都要與從頭算逐位元相同
 # Strata 的結果快取在 Q4_REF（每個 prompt 一個目錄，鍵 = prompt 的 token id 與 Strata 執行檔、模型檔），只算一次。
 # 環境變數：
-#   BUILD=build                       qwenark 的建置目錄（run、chatcheck、tokcheck）
+#   BUILD=build                       salmon-engine 的建置目錄（run、chatcheck、tokcheck）
 #   MODEL=models/qwen4-ultra          模型目錄（Qwen4-35B-A3B-Ultra.strata、-PLE-Q8_0.gguf、tokenizer/）
 #   STRATA_BIN=…/strata-q4-lite       官方 Strata 執行檔
-#   Q4_REF=~/qwenark-q4ref            Strata 結果快取目錄
-#   Q4_LOCK=$HOME/qwenark/build/gpu.lock   整支腳本的 GPU 部分只拿一次這個 flock（排隊時不會每步重排）；
+#   Q4_REF=~/salmon-engine-q4ref            Strata 結果快取目錄
+#   Q4_LOCK=$HOME/salmon-engine-gpu.lock   整支腳本的 GPU 部分只拿一次這個 flock（排隊時不會每步重排）；
 #                                     Q4_LOCK=held：呼叫端已經持有 gpu.lock（例如 flock …/gpu.lock make q4-verify Q4_LOCK=held）
 #   Q4_NB="16 32"                     另加的 batch 大小（預設不加；最大 64）
 #   Q4_NB_MTP="16 32 64"              另加的並發 MTP batch 大小（預設不加；最大 64）
@@ -29,8 +29,8 @@ set -u
 BUILD=${BUILD:-build}
 MODEL=${MODEL:-models/qwen4-ultra}
 STRATA_BIN=${STRATA_BIN:-$HOME/.local/share/strata/components/shapes/q4_lite/engine/0.1.77-linux-aarch64-cuda-cuda13/strata-q4-lite}
-Q4_REF=${Q4_REF:-$HOME/qwenark-q4ref}
-Q4_LOCK=${Q4_LOCK:-$HOME/qwenark/build/gpu.lock}
+Q4_REF=${Q4_REF:-$HOME/salmon-engine-q4ref}
+Q4_LOCK=${Q4_LOCK:-$HOME/salmon-engine-gpu.lock}
 Q4_NB=${Q4_NB:-}
 Q4_NB_MTP=${Q4_NB_MTP:-}
 Q4_BATCH=${Q4_BATCH:-1}
@@ -105,7 +105,7 @@ for n in $names; do
     ln -s "$R/out/$n.tf.bin" "$tmp/$n.tf.bin"
 done
 
-# ---- qwenark：greedy 64、teacher-forced logits
+# ---- greedy 64、teacher-forced logits
 fail=0
 export SALMON_MODEL="$MODEL"
 echo "== Strata 對照（greedy 64 個 token、teacher-forced KL）"

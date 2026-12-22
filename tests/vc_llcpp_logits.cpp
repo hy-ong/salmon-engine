@@ -1,8 +1,8 @@
-// qwenark vision 的旁證：llama.cpp（mtmd + qwen4exp）對帶圖 prompt 的 logits，與 qwenark 用「同一份 image embedding」比 KL。
-// llama.cpp 用自己的前處理與 mmproj 算出 image embedding，這裡把它寫出來（qwenark 的 build/run SALMON_VIS 用 file: 讀同一份），
+// salmon-engine vision 的旁證：llama.cpp（mtmd + qwen4exp）對帶圖 prompt 的 logits，與 salmon-engine 用「同一份 image embedding」比 KL。
+// llama.cpp 用自己的前處理與 mmproj 算出 image embedding，這裡把它寫出來（salmon-engine 的 build/run SALMON_VIS 用 file: 讀同一份），
 // 再用 mtmd_helper_decode_image_chunk 把這份 embedding 餵進文字模型（M-RoPE 位置、PLE 的圖片 token 由 llama.cpp 決定）。
 //
-// build（Spark）：L=~/qwenark-ref/llama.cpp
+// build（Spark）：L=~/salmon-engine-ref/llama.cpp
 //   g++ -O2 -std=c++17 tests/vc_llcpp_logits.cpp -I$L/include -I$L/ggml/include -I$L/tools/mtmd \
 //       -L$L/build/bin -lmtmd -lllama -lggml -lggml-base -Wl,-rpath,$L/build/bin -o <out>/vc_llcpp_logits
 // 用法：vc_llcpp_logits <main.gguf> <mmproj.gguf> <輸出前綴> <ngen> <prompt 檔> [圖 …]

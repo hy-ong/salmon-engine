@@ -1,4 +1,4 @@
-# DGX Spark (GB10) characterization for qwenark
+# DGX Spark (GB10) characterization for salmon-engine
 
 Measured 2026-11-26 on the company DGX Spark with the suite in
 `bench/spark/`. Raw RESULT lines are in `bench/spark/results/<config>/`, and every
@@ -297,7 +297,7 @@ final state. Reasons:
    kernels are hand-written and launched via graphs, where the UMD advantage
    disappears (0.643 vs 0.660 µs per node).
 
-Build flags for qwenark:
+Build flags for salmon-engine:
 
 ```
 nvcc -O3 -std=c++17 -arch=sm_121a   # or sm_121f; identical SASS speed, both expose FP4 mma
@@ -315,7 +315,7 @@ If a prefill path ever uses cuBLASLt FP8/NVFP4 at small N, run it in an
 isolated CUDA 13.5 container or user-space env (cuBLASLt 13.10), not on the
 host.
 
-## 4. Implications for qwenark kernel design
+## 4. Implications for salmon-engine kernel design
 
 **Bandwidth targets.** Plan on **255 GB/s sustained** for weight streaming
 (measured 255–267 for well-shaped Q4 matvec, 258 over 3 min, theoretical 273).
@@ -404,14 +404,14 @@ the same container to separate them.
 ## 5. How to reproduce
 
 ```
-rsync -a bench/spark/ spark:qwenark-char/bench/
-ssh spark 'cd qwenark-char/bench && ./run.sh <label> full && ./storage.sh <label> 16'
-ssh spark 'cd qwenark-char/bench && ./container.sh <label>-ctr'       # CUDA 13.5 in docker
+rsync -a bench/spark/ spark:salmon-engine-char/bench/
+ssh spark 'cd salmon-engine-char/bench && ./run.sh <label> full && ./storage.sh <label> 16'
+ssh spark 'cd salmon-engine-char/bench && ./container.sh <label>-ctr'       # CUDA 13.5 in docker
 python3 bench/spark/aggregate.py bench/spark/results > bench/spark/results/SUMMARY.md
 ```
 
 Snapshots for rollback and the package diff are in `snapshots/` (on the Spark
-under `~/qwenark-char/snapshots/`).
+under `~/salmon-engine-char/snapshots/`).
 
 ## 6. Incidents and notes
 
@@ -419,7 +419,7 @@ under `~/qwenark-char/snapshots/`).
   transaction) were installed on the host. Scope then changed to "stock host",
   so they were purged before the reboot. Every package in that transaction had
   been absent before, and none remain. fio and CUDA 13.5 ran only from
-  containers (`qwenark-fio`, `qwenark-bench`, both removed; the
+  containers (`salmon-engine-fio`, `salmon-engine-bench`, both removed; the
   `nvidia/cuda:13.5.0-devel-ubuntu24.04` image is kept).
 - The OTA removed the nvidia-580 module packages for 6.17.0-1008 and
   6.17.0-1014. Those kernels remain installed but have no GPU driver; the box

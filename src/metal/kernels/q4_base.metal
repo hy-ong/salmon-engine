@@ -1,8 +1,8 @@
 // Qwen4-35B-A3B kernels 的共用工具。每個 q4 library 的原始碼前面接這個檔（例：tools/q4test.c 的 #embed 順序），
-// 所以這裡只有 inline 函式與巨集、沒有 kernel。數值定義照 qwenark（src/kq、src/kops）：
+// 所以這裡只有 inline 函式與巨集、沒有 kernel。數值定義照 CUDA 後端（src/cuda/kq、src/cuda/kops）：
 //   - 整數 GEMM：activation 每 64 個值一個 scale、三片 int8（kq_qact.cuh）；每區塊（Q8_0 32 個值、S8_K 64 個值）
 //     各片的整數和是精確的，G = (S1·254 + S2)·254 + S3，acc = fmaf(G, scale, acc) 依區塊順序（kq_gemm_i8.cu）
-//   - FWHT-128：正規化 Sylvester Walsh–Hadamard ×1/√128，蝶形順序同 Strata / qwenark common.cuh 的 fwht128_warp
+//   - FWHT-128：正規化 Sylvester Walsh–Hadamard ×1/√128，蝶形順序同 Strata / CUDA 後端 common.cuh 的 fwht128_warp
 //   - fast-math（MTLMathModeFast）會重排與合併乘加：決定逐位元的中間值用 q4_pin（經過一次 simd_shuffle）
 //     釘住，或寫成明確的 fma()
 #include <metal_stdlib>
@@ -91,7 +91,7 @@ inline void q4_qx_put4(device int8_t *q1, device int8_t *q2, device int8_t *q3, 
     if ((lane & 15u) == 0u) xs[o >> 6] = am / (127.0f * 254.0f * 254.0f);
 }
 
-// ---------------------------------------------------------------- FWHT-128（qwenark common.cuh 的 fwht128_warp）
+// ---------------------------------------------------------------- FWHT-128（CUDA 後端 common.cuh 的 fwht128_warp）
 // 正規化 Sylvester Walsh–Hadamard（×1/√128，自反）：warp 的 lane l 持有 128 個元素裡的 4l…4l + 3。
 // 蝶形順序與正規化的位置照 Strata：跨度 h = 1、2（暫存器內）、4…64（shuffle），每對 (a, b) → (a + b, a − b)，
 // 最後才 ×1/√128。整個 SIMD group 都要呼叫。
@@ -147,7 +147,7 @@ inline float q4_block_sum(float v, threadgroup float *tmp, uint tid, uint ntg) {
     return simd_sum(r);
 }
 // RoPE（rotate_half、前 64 維、theta 1e7）：第 d 對（d < 32）的 (cos, sin)，位置 pos。
-// qwenark 用 FP64 算角度（位置大時 float 的 f·pos 誤差大），MSL 沒有 double：改用 64 位元定點的相位。
+// CUDA 後端 用 FP64 算角度（位置大時 float 的 f·pos 誤差大），MSL 沒有 double：改用 64 位元定點的相位。
 // q4_rope_turn[d] = round(2^64 · theta^(−2d/64) / 2π)，乘 pos 溢位掉的正好是整圈，剩下的小數圈數誤差 ≤ pos · 2^-65 圈；
 // 取高 32 位元當有號數（−0.5…0.5 圈）再轉成 float 角度
 constant ulong q4_rope_turn[32] = {

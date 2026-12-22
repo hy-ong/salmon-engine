@@ -1,5 +1,5 @@
-// qwenark engine：Qwen4 的 MTP drafter（說明見 eng_mtp4.h）。算式對照 Strata q4-lite（MIT）engine/src/q4lite/q4_mtp.cu 的
-// Q4Mtp::Impl::body / hc_read / spec_enqueue_wait；kernel 都是 qwenark 自己的（kops、kq、eng_mtp4_k.cu）。
+// CUDA engine：Qwen4 的 MTP drafter（說明見 eng_mtp4.h）。算式對照 Strata q4-lite（MIT）engine/src/q4lite/q4_mtp.cu 的
+// Q4Mtp::Impl::body / hc_read / spec_enqueue_wait；kernel 都是自己的（kops、kq、eng_mtp4_k.cu）。
 // 與 Strata 不同處：BF16 矩陣 ≤ 8 列直接用 kops_bf16_mv（Strata 載入時轉 fp32）、> 8 列走 kpf 的 tensor core GEMM；
 // HC ≤ 8 列走融合的 kops_hc（BF16 權重、兩個 kernel），> 8 列走通用路徑的小 kernel（kops_hc_pre 不寫 rot、kops_hc_act 給 BF16 的 up
 // 未旋轉的 silu(t / HC)）配 GEMM。

@@ -1,4 +1,4 @@
-// qwenark: imported from qwental v1.8.0 (src/json.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (src/json.c, tag v1.8.0 = 7ca8eec).
 #include "json.h"
 #include <stdarg.h>
 #include <stdint.h>

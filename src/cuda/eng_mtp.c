@@ -1,4 +1,4 @@
-// qwenark engine：MTP drafter（說明見 eng_mtp.h）。一輪的流程同 eng_spec.c 的 DFlash2（驗證、裝置上的接受判定、後綴猜測、成本策略），
+// CUDA engine：MTP drafter（說明見 eng_mtp.h）。一輪的流程同 eng_spec.c 的 DFlash2（驗證、裝置上的接受判定、後綴猜測、成本策略），
 // 猜測改由 MTP 層：驗證之後 nb 列一起跑（寫 KV、取第 j 列猜第一個），之後在裝置上的迴圈連續猜（SALMON_MTP_K 個為止，信心連乘 < SALMON_MTP_MINP 就停）。
 #include "eng_mtp.h"
 #include "eng_mtp_k.h"

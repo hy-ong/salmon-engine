@@ -366,7 +366,7 @@ int main(int argc, char **argv) {
     if (!g) die("找不到 Metal 裝置");
     char pw[256], err[4096];
     sm_power_desc(pw, sizeof pw);
-    printf("# Qwental 補充量測\n\n- GPU：%s\n- %s\n", sm_gpu_name(g), pw);
+    printf("# salmon-engine 補充量測\n\n- GPU：%s\n- %s\n", sm_gpu_name(g), pw);
     if (!sm_gpu_compile(g, mem_src, sizeof mem_src, err, sizeof err)) die(err);
     if (bench_split_flag) { bench_split(); sm_gpu_close(g); return 0; }
     if (bench_chunk_flag) { bench_chunk(); sm_gpu_close(g); return 0; }

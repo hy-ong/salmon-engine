@@ -1,4 +1,4 @@
-// qwenark: imported from qwental v1.8.0 (src/unicode_tab.h, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (src/unicode_tab.h, tag v1.8.0 = 7ca8eec).
 // 由 tools/unigen.py 產生（Python 3.13.18、Unicode 15.1.0），不要手改
 #pragma once
 #include <stdint.h>

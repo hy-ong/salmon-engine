@@ -1,6 +1,6 @@
-// qwenark: imported from qwental v1.8.0 (tools/run.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (tools/run.c, tag v1.8.0 = 7ca8eec).
 #include <math.h>
-// 用 engine 跑一段 token：prompt 走 prefill（qwenark：給 dump 目錄時逐個餵入），再 greedy 生成。
+// 用 engine 跑一段 token：prompt 走 prefill（給 dump 目錄時逐個餵入），再 greedy 生成。
 // 用法：build/run "760,6511,314,9338,369" [生成數量] [dump 目錄]
 //   dump 目錄：每個 prompt 位置存一份每層殘差流（layers_t{t}.bin，[40][8192] float），以及最後的 logits
 #include <stdio.h>
@@ -108,7 +108,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     printf("載入 %.1f 秒\n", sm_now() - t0);
-    if (getenv("SALMON_VIS")) { const int rc = run_vis_main(e, ngen); sm_engine_close(e); return rc; } // qwenark: vision（run.h；argv[1] 不用）
+    if (getenv("SALMON_VIS")) { const int rc = run_vis_main(e, ngen); sm_engine_close(e); return rc; } // vision（run.h；argv[1] 不用）
     static float layers[40 * 8192];
     const float *lg = NULL;
     if (getenv("SALMON_GEN")) { // 一般生成：取樣參數由環境變數設定，印出解碼後的文字
@@ -921,7 +921,7 @@ int main(int argc, char **argv) {
         free(all);
         n = 0; // 跳過逐 token 迴圈
     }
-    // qwenark: prompt 走 prefill（同 serve、Strata --ids）；逐 token 每步 host 同步並拷回 logits（~18 ms），16K 要 ~5 分鐘。
+    // prompt 走 prefill（同 serve、Strata --ids）；逐 token 每步 host 同步並拷回 logits（~18 ms），16K 要 ~5 分鐘。
     // 只有 dump（每個位置的每層殘差流）才逐 token
     if (!dump && n > 0) {
         double pms = 0;

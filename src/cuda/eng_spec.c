@@ -1,15 +1,15 @@
-// qwenark engine：DFlash2 推測解碼（用法見 eng_spec.h）。對照 qwental 1.8.0 src/engine.c 的 sm_engine_generate_ex（DFlash2、gacc 路徑）、
+// CUDA engine：DFlash2 推測解碼（用法見 eng_spec.h）。對照 v1.8.0 src/engine.c 的 sm_engine_generate_ex（DFlash2、gacc 路徑）、
 // df_init、df_tap_after、sm_engine_df_test。
 //
-// 一輪（同一個 stream 送完，CPU 只等一次；同 qwental 的 gacc：接受判定在 GPU 上、猜下一塊接在驗證後面）：
+// 一輪（同一個 stream 送完，CPU 只等一次；同 v1.8.0 的 gacc：接受判定在 GPU 上、猜下一塊接在驗證後面）：
 //   eng_fwd_async（驗證 [last, dr…]，開頭重放上一輪，tap 寫 tap 列 0 … nd）→ kdraft_ctx（位置 = state.s = p0）→
-//   kops_spec_accept（greedy = argmax；取樣 = 依機率接受，同 qwental sm_engine_spec_accept）→ kdraft_commit →
+//   kops_spec_accept（greedy = argmax；取樣 = 依機率接受，同 v1.8.0 sm_engine_spec_accept）→ kdraft_commit →
 //   kdraft_draft（照抄中省掉，下一輪需要時補猜）→ 讀回 [j, 下一個 token] 與 drafter 狀態
-// qwenark: 取樣時接受判定也在 GPU 上（qwental 是 CPU、上下文只寫接受的 j + 1 個）；驗證過沒接受的位置照 kdraft.h 的約定寫進環狀 KV，
+// 取樣時接受判定也在 GPU 上（v1.8.0 是 CPU、上下文只寫接受的 j + 1 個）；驗證過沒接受的位置照 kdraft.h 的約定寫進環狀 KV，
 //   之後走到時會重寫。驗證與逐 token decode 逐位元相同（eng_core.h 的 eng_verify），greedy 的輸出與不推測時相同。
-// qwenark: 送出途中停下（停止 token、cb 回傳 false、到 max_tokens）時，待重放的步數改成剛好到那個 token（kops_spec.J），
-//   狀態與逐 token decode 停在同一個 token 相同（qwental 是整輪接受的都留著）。
-// qwenark（Qwen4 第 1 階段）：DFlash2（只適用 Qwen3.8）與 MTP（照 GGUF nextn 版面寫的）都還沒改成 Strata 的 Qwen4，
+// 送出途中停下（停止 token、cb 回傳 false、到 max_tokens）時，待重放的步數改成剛好到那個 token（kops_spec.J），
+//   狀態與逐 token decode 停在同一個 token 相同（v1.8.0 是整輪接受的都留著）。
+// Qwen4 第 1 階段：DFlash2（只適用 Qwen3.8）與 MTP（照 GGUF nextn 版面寫的）都還沒改成 Strata 的 Qwen4，
 // 這段不建置（SM_SPEC_QWEN38 沒定義）；Qwen4 的 MTP 推測解碼在檔尾的 #else。
 //
 // Qwen4 的 MTP 推測解碼改寫自 Strata q4-lite 的 SpecDecoder::decode 與 Q4Mtp::spec_enqueue_wait（https://github.com/Niko1221/Strata），依 MIT License：
@@ -43,7 +43,7 @@ struct eng_df {
     kdraft_state *hst; // pinned 的複本（每輪讀回）
     sm_dbuf tapb;      // kpf prefill 的 tap 暫存（E->tap_h）
     cudaEvent_t ev[2];
-    int slot, done;    // 環狀 KV 是哪個 slot 的、寫到哪個位置之前（同 qwental df_slot / df_done）
+    int slot, done;    // 環狀 KV 是哪個 slot 的、寫到哪個位置之前（同 v1.8.0 df_slot / df_done）
     int lo, from;      // 這次生成：環狀 KV 有效的最小位置、prompt 從哪個位置起要上下文
 };
 
@@ -64,7 +64,7 @@ eng_df *eng_df_open(eng *E, char *err, size_t errlen) {
         }
         return NULL; // SALMON_DRAFT=mtp 但沒有或載入失敗：不推測（不悄悄換成 DFlash2）
     }
-    // dflash2/ 與 GGUF 目錄同層（同 qwental）；SALMON_DF_PACK 指定打包檔
+    // dflash2/ 與 GGUF 目錄同層（同 v1.8.0）；SALMON_DF_PACK 指定打包檔
     const char *gd = getenv("SALMON_GGUF") ? getenv("SALMON_GGUF") : ".";
     char dp[4200], vp[4200];
     if (getenv("SALMON_DF_PACK")) snprintf(dp, sizeof dp, "%s", getenv("SALMON_DF_PACK"));
@@ -115,7 +115,7 @@ const char *eng_df_name(const eng_df *D) { return D->mtp ? "MTP" : "DFlash2"; }
 
 void eng_df_begin(eng_df *D, eng *E, eng_slot *S, const int32_t *prompt, int start, int np, int common) {
     if (D->mtp) { eng_mtp_begin(D->mtp, E, S, prompt, start, np); return; }
-    // 環狀 KV 在同一個 slot、寫到的位置之前的 token 都沒變時，start 之前的部分還能用（同 qwental：lo = df_done − 環的大小 + 1）
+    // 環狀 KV 在同一個 slot、寫到的位置之前的 token 都沒變時，start 之前的部分還能用（同 v1.8.0：lo = df_done − 環的大小 + 1）
     const int done = D->done < common ? D->done : common;
     int lo = start;
     if (D->slot == S->id && done >= start) lo = done - KDRAFT_RING + 1 > 0 ? done - KDRAFT_RING + 1 : 0;
@@ -215,7 +215,7 @@ int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, 
     sm_spec_cfg_env(&cfg);
     sm_suf_cfg sc;
     sm_suf_cfg_env(&sc);
-    // greedy 時視窗只影響捨入（不用亂數），同 qwental GGUF 預設照 cost
+    // greedy 時視窗只影響捨入（不用亂數），同 v1.8.0 GGUF 預設照 cost
     const bool swc = sm_sw_cost_on(&cfg, greedy, true);
     sm_sw_state sws;
     // 成本表：GB10 實測（spec_policy.c）
@@ -286,7 +286,7 @@ int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, 
             if (dfr && src == 0) sm_sw_note_df(&sws, dprob, nd, j);
             sm_sw_note_round(&sws, nd, j, skip, lazy);
         }
-        if (spdump) { // SALMON_SPEC_DUMP：每輪「R ns src nd j df_have path×7 prob×7 gpu_ms skip wall_ms」，結束時「S np 生成的 token」（同 qwental）
+        if (spdump) { // SALMON_SPEC_DUMP：每輪「R ns src nd j df_have path×7 prob×7 gpu_ms skip wall_ms」，結束時「S np 生成的 token」（同 v1.8.0）
             fprintf(spdump, "R %d %d %d %d %d", ns, src, nd, j, (int)df_have_r);
             for (int i = 0; i < ND; i++) fprintf(spdump, " %d", df_have_r ? dpath[i] : 0);
             for (int i = 0; i < ND; i++) fprintf(spdump, " %.4f", df_have_r ? dprob[i] : 0.0f);
@@ -341,7 +341,7 @@ done:
     return fin;
 }
 
-// ---------------------------------------------------------------- 離線測試（同 qwental sm_engine_df_test）
+// ---------------------------------------------------------------- 離線測試（同 v1.8.0 sm_engine_df_test）
 static uint16_t f2h(float f) { // FP32 → FP16（就近捨入）
     _Float16 h = (_Float16)f;
     uint16_t u;

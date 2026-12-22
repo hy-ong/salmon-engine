@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""vision 的引擎完整路徑（bytes → vis_pre → kvis → set_images → prefill）對 HF 傾印（VA 的 ~/qwenark-va/ref/<圖>/）的檢查。
+"""vision 的引擎完整路徑（bytes → vis_pre → kvis → set_images → prefill）對 HF 傾印（VA 的 ~/salmon-engine-va/ref/<圖>/）的檢查。
 
   mk    REF IMGDIR OUT          每張有 HF input_ids 的圖：<OUT>/ids/<圖>.ids（HF input_ids 把 <|image_pad|> 的連續段縮成一個 = chat template 展開前），
                                 <OUT>/hf.cases（build/run SALMON_VIS 的案例：「圖 ids img:<IMGDIR>/<圖>」）

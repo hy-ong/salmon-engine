@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """HF's two Qwen2-VL image processors on the same decoded RGB (the HF dump's rgb_u8):
   torchvision backend  Qwen2VLImageProcessor     (what preprocessor_config.json's "Qwen2VLImageProcessorFast" loads
-                                                  in transformers 5.x; the reference qwenark matches)
+                                                  in transformers 5.x; the reference salmon-engine matches)
   PIL backend          Qwen2VLImageProcessorPil  (the old "slow" processor; use_fast=False / backend="pil")
 Prints per image whether grid and pixel_values are identical and, if not, splits the difference into resized
 pixels that differ (Pillow vs torch bicubic) and float rounding of the normalization on equal pixels.

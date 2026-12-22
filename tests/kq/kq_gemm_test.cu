@@ -1,4 +1,4 @@
-// qwenark kq：S8_K INT8 tensor core GEMM（kq_gemm、kq_matvec 的 NB > 8）的單元測試與量測
+// kq：S8_K INT8 tensor core GEMM（kq_gemm、kq_matvec 的 NB > 8）的單元測試與量測
 //   build/kq_gemm_test [--strata Ultra檔] [--ms 16,32,…] [--no-bench]
 //   正確性：對照原本的 matvec（每 8 列一組，FP32）：每列（token）的相對誤差 ‖y − ref‖ / ‖ref‖；lm_head 形狀 [248320, 2048] 的 logits KL
 //          （有 --strata 時用真實的 lm_head，否則隨機權重）；另外檢查 kq_matvec_ex（NB > 8）與 kq_gemm 逐位元相同、ldy / scale / KQ_ACC、

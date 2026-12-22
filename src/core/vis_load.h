@@ -1,4 +1,4 @@
-// qwenark: vision encoder（Qwen4MoeVisionModel，HF model_type qwen4_moe_vision）的權重：開檔、白名單驗證、裝置映像的擺放。與後端無關；載進 GPU 是後端的事（CUDA：src/cuda/vis_dev.h）。
+// vision encoder（Qwen4MoeVisionModel，HF model_type qwen4_moe_vision）的權重：開檔、白名單驗證、裝置映像的擺放。與後端無關；載進 GPU 是後端的事（CUDA：src/cuda/vis_dev.h）。
 //
 // 兩種來源，讀出**逐位元相同**的裝置映像（不轉檔、不重新量化）：
 //   Ultra 目錄：*Vision.strata（Strata 的 vision shard：16 KiB 版面、只有 S0 manifest 與 S3；manifest.tensors[] = {name, dtype, shape,

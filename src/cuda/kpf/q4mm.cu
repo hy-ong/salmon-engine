@@ -1,4 +1,4 @@
-// qwenark kpf：Strata S_K 權重的精確 INT8 GEMM（kpf_q4.h 的 kpf_q4_qa / kpf_q4_gemm；主迴圈與做法見 q4mm.cuh）。
+// kpf：Strata S_K 權重的精確 INT8 GEMM（kpf_q4.h 的 kpf_q4_qa / kpf_q4_gemm；主迴圈與做法見 q4mm.cuh）。
 #include <cuda.h>
 #include "kpf_q4.h"
 #include "q4mm.cuh"

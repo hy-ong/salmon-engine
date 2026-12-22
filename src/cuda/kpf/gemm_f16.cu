@@ -1,4 +1,4 @@
-// qwenark kpf：F16 GEMM（GGUF 現場解碼）的實體化與型別分派。kernel 本體在 gemm.cuh。
+// kpf：F16 GEMM（GGUF 現場解碼）的實體化與型別分派。kernel 本體在 gemm.cuh。
 #include "gemm.cuh"
 #include "gemm_rb.cuh"
 

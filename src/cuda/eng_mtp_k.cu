@@ -1,4 +1,4 @@
-// qwenark engine：MTP drafter 的小 kernel（說明見 eng_mtp.h）
+// CUDA engine：MTP drafter 的小 kernel（說明見 eng_mtp.h）
 #include <cuda_runtime.h>
 #include <math.h>
 #include "eng_mtp_k.h"

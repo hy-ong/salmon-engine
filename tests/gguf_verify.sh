@@ -14,7 +14,7 @@
 #   3. SSD 快取讀回（build/run 的 SALMON_SSD_RT；prompt = tests/chat/q4 的 token id 接兩次，約 3.2K 個 token）：6 輪的最後 logits 都與從頭算逐位元相同
 # 環境變數：
 #   BUILD=build  MODEL=models/ou-gguf  TOK=$MODEL（tokenizer：GGUF 主檔的 metadata）
-#   GV_LOCK=$HOME/qwenark/build/gpu.lock（整支腳本只拿一次；held = 呼叫端已持有）
+#   GV_LOCK=$HOME/salmon-engine-gpu.lock（整支腳本只拿一次；held = 呼叫端已持有）
 #   GV_RUN="…/gpu_run.sh lo <包名>"（設了就每個 GPU 工作各自經過它排隊，不拿整支的鎖；共用機器上持鎖時間有上限時用）
 #   GV_NB="16 32 64"  GV_PARTS="1 2 3"
 #   GV_MEM=85（載模型前 MemAvailable 的下限，GB；GGUF 權重 37.6 GB + PLE 表 21.8 GB）  GV_PY=python3
@@ -22,7 +22,7 @@ set -u
 BUILD=${BUILD:-build}
 MODEL=${MODEL:-models/ou-gguf}
 TOK=${TOK:-$MODEL}
-GV_LOCK=${GV_LOCK:-$HOME/qwenark/build/gpu.lock}
+GV_LOCK=${GV_LOCK:-$HOME/salmon-engine-gpu.lock}
 GV_RUN=${GV_RUN:-}
 GV_NB=${GV_NB-16 32 64}
 GV_PARTS=${GV_PARTS:-1 2 3}

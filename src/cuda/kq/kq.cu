@@ -1,4 +1,4 @@
-// qwenark kq：dequant、decode matvec 與 MoE expert matvec（API 見 kq.h）。
+// kq：dequant、decode matvec 與 MoE expert matvec（API 見 kq.h）。
 //
 // 共同做法（依 docs/SPARK.md：16 B 的 coalesced 載入才到得了 262 GB/s；GGUF 的區塊大小 18 / 34 / 82 / 98 / 110 / 210 B 都不對齊）：
 //   - 每個 warp 把它要的權重位元組用 cp.async（16 B、.cg，不進 L1）搬進自己那塊 shared memory，兩個 buffer 交替（下一段在算這一段時讀進來）

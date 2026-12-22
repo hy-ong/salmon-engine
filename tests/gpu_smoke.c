@@ -1,4 +1,4 @@
-// qwenark: CUDA 後端的冒煙測試（不用模型）：裝置、cudaMalloc、pinned、stream、event 計時、kernel 依名稱啟動、PDL、CUDA Graph。
+// CUDA 後端的冒煙測試（不用模型）：裝置、cudaMalloc、pinned、stream、event 計時、kernel 依名稱啟動、PDL、CUDA Graph。
 // 用法：build/gpu_smoke；全部通過回傳 0
 #include "gpu.h"
 #include <math.h>

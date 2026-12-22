@@ -1,4 +1,4 @@
-// qwenark: vision（圖片輸入）的引擎測試，src/core/run.c 的 SALMON_VIS 模式（run.h 的 run_vis_main）（engine.h 的 sm_img / sm_engine_set_images）。
+// vision（圖片輸入）的引擎測試，src/core/run.c 的 SALMON_VIS 模式（run.h 的 run_vis_main）（engine.h 的 sm_img / sm_engine_set_images）。
 // SALMON_VIS=<案例檔>：每行一個案例「名稱 ids 檔 [圖 …]」，# 起頭是註解。ids 檔是逗號分隔的 token（圖片的位置放什麼都可以，這裡換成虛擬 id）。
 // 圖：「r0,gh,gw,來源[,選項…]」，來源：
 //   rand:種子     固定種子的隨機 embedding [gh·gw][2048]（大小照 prompt 文字 token 的 embedding 的 RMS）

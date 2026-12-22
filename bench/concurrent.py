@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# qwenark: imported from qwental v1.8.0 (bench/concurrent.py, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+# from v1.8.0 (bench/concurrent.py, tag v1.8.0 = 7ca8eec).
 # 同時多個請求的總吞吐量：K 個請求（8 個不同的 prompt 輪流用，temperature 0、各 400 個 token）一起送出（seq：一個接一個），
 # 印出總 token / 牆鐘時間；out 目錄存各請求的輸出（比對用）。用法：bench/concurrent.py <url> <K> [seq|par] [out 目錄] [edit]
 # edit：改用改寫程式碼的 prompt（bench/prompts/code_edit.txt，各請求要改的名稱不同），照抄前文的比例高

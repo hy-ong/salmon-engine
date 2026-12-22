@@ -1,4 +1,4 @@
-// qwenark kpf：F16 GEMM 的「B 在暫存器」版本（GGUF 現場解碼，不經 shared）。gemm_f16.cu 實體化。
+// kpf：F16 GEMM 的「B 在暫存器」版本（GGUF 現場解碼，不經 shared）。gemm_f16.cu 實體化。
 //
 // CTA tile：BM（128 / 64）× 128，8 個 warp 全部排在 N 方向，warp tile BM × 16（MT = BM/16 個 m16、2 個 n8）。
 // 每步 64 個 k。k 在步內重新排列（GEMM 對 k 的順序無關，A、B 用同一個排列）：

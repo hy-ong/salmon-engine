@@ -1,5 +1,5 @@
 #!/bin/bash
-# ExecStartPre of qwenark-serve.service: wait until SALMON_HOST is on an interface and MemAvailable >= SALMON_MIN_AVAIL_GB GiB,
+# ExecStartPre of salmon-serve.service: wait until SALMON_HOST is on an interface and MemAvailable >= SALMON_MIN_AVAIL_GB GiB,
 # at most 10 minutes; after that exit 1 and let systemd try again (Restart=always)
 for i in $(seq 600); do
   ip=no; ip -4 -o addr show | grep -q " inet ${SALMON_HOST}/" && ip=yes

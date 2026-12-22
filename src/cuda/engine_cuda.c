@@ -1,6 +1,6 @@
-// qwenark: CUDA engine。engine.h 的 API 實作在這裡；模型、slot、forward 與 CUDA Graph 在 eng_core.c。
+// CUDA engine。engine.h 的 API 實作在這裡；模型、slot、forward 與 CUDA Graph 在 eng_core.c。
 //   - 單一對話（step / prefill / generate / generate_ex）用 slot 0（並發模式的 par_solo 用指定的 slot）
-//   - 純 CPU 的函式（取樣、接受判定、par_clip）在 engine_cpu.c，與 qwental 相同
+//   - 純 CPU 的函式（取樣、接受判定、par_clip）在 engine_cpu.c，與 v1.8.0 相同
 #include "eng_core.h"
 #include "eng_spec.h"
 #include "gguf.h"
@@ -67,7 +67,7 @@ struct sm_engine {
     eng_vis *vis; // 圖片 → embedding（eng_vis.c；第一次用到 sm_engine_vis_* 時建立）
 };
 
-static const char NOT_IMPL[] = "qwenark CUDA engine: not supported";
+static const char NOT_IMPL[] = "CUDA engine: not supported";
 static void note(const char *what) { // 每種呼叫第一次失敗時寫一行（不洗版）
     static char seen[64][48];
     static int ns;
@@ -308,7 +308,7 @@ const float *sm_engine_prefill(sm_engine *e, const int32_t *ids, int n, float *d
     return e->E.lg_h;
 }
 static eng_df *df_get(sm_engine *e);
-// 驗證 k 個 token（目前位置起）的 GPU ms，reps 次取最快（同 qwental：狀態與位置不變；目前位置之後的 KV / hist 被寫過，之後會蓋掉）。
+// 驗證 k 個 token（目前位置起）的 GPU ms，reps 次取最快（同 v1.8.0：狀態與位置不變；目前位置之後的 KV / hist 被寫過，之後會蓋掉）。
 // 有 DFlash2 時照推測解碼的驗證送 tap（同一份 graph：serve 啟動時的暖機就是推測解碼要用的 graph；量的時間含 tap）
 double sm_engine_vb_bench(sm_engine *e, const int32_t *toks, int k, int reps) {
     eng *E = &e->E;
@@ -328,7 +328,7 @@ eng *sm_engine_eng(sm_engine *e) { return &e->E; }
 const sm_model *sm_engine_model(const sm_engine *e) { return e->E.m; }
 const char *sm_engine_backend_name(void) { return "cuda"; }
 size_t sm_engine_trace_bytes(void) { return sizeof(eng_trace); }
-// ---------------------------------------------------------------- 沒有的功能（qwenark 還沒有猜測模型）
+// ---------------------------------------------------------------- 沒有的功能（還沒有猜測模型）
 int32_t sm_engine_mtp_draft(sm_engine *e, int32_t next, int pos, double *gpu_ms) { (void)e; (void)next; (void)pos; if (gpu_ms) *gpu_ms = 0; return -1; }
 int32_t sm_engine_mtp_chain(sm_engine *e, int32_t next, int pos, double *gpu_ms) { (void)e; (void)next; (void)pos; if (gpu_ms) *gpu_ms = 0; return -1; }
 int sm_engine_generate_mtp(sm_engine *e, const int32_t *prompt, int np, int n, int32_t *out, int *stats, double *times) {
@@ -353,7 +353,7 @@ int sm_engine_df_test(sm_engine *e, const float *feats, const int32_t *toks, int
     return eng_df_test(D, &e->E, feats, toks, n, npr);
 }
 const void *sm_engine_trace_vb(sm_engine *e, const int32_t *toks, int k) { (void)e; (void)toks; (void)k; return NULL; }
-const void *sm_engine_trace_buf(sm_engine *e, int tok) { (void)tok; return e ? e->trace_h : NULL; } // qwenark：eng_trace（eng_core.h）的 host 複本
+const void *sm_engine_trace_buf(sm_engine *e, int tok) { (void)tok; return e ? e->trace_h : NULL; } // eng_trace（eng_core.h）的 host 複本
 const float *sm_engine_par_vstep(sm_engine *e, const int *sids, const int *n, const int32_t *toks, int B, double *gpu_ms) {
     (void)e; (void)sids; (void)n; (void)toks; (void)B;
     if (gpu_ms) *gpu_ms = 0;
@@ -370,7 +370,7 @@ sm_gpu *sm_engine_gpu(sm_engine *e) { return e ? e->E.g : NULL; }
 double sm_engine_last_gpu_ms(const sm_engine *e) { return e ? e->E.last_ms : 0; }
 int sm_engine_par_slots(sm_engine *e) { return e ? e->E.nslots : 0; }
 
-// ================================================================ 前綴快取（同 qwental 1.8.0 的 slot / 快照 / SSD；見 engine.c）
+// ================================================================ 前綴快取（同 v1.8.0 的 slot / 快照 / SSD；見 engine.c）
 // PF：單獨跑的長 prompt 每幾個 token 問一次讓不讓（新來的請求最壞約等一段，6144 約 1.8 秒；16K 分 3 段）。
 // PF_TAIL：讓出的分段之後剩這麼多以內的尾巴併進前一段（見 gen_run1 的 prefill）
 enum { CK = 64, PF = 6144, PF_TAIL = PF / 8 };
@@ -398,7 +398,7 @@ static bool is_pin(sm_engine *e, int pos) {
     for (int i = 0; i < e->npin; i++) if (e->pin[i] == pos) return true;
     return false;
 }
-// 狀態 src（位置 pos；src = NULL 是目前狀態、pos = S->pos）存成快照（policy 同 qwental snap_save_k）。
+// 狀態 src（位置 pos；src = NULL 是目前狀態、pos = S->pos）存成快照（policy 同 v1.8.0 snap_save_k）。
 // exact：src 與從 0 開始的 prefill 逐位元相同
 static void snap_put_at(sm_engine *e, eng_slot *S, const void *src, int pos, bool exact) {
     eng *E = &e->E;
@@ -560,7 +560,7 @@ static void dc_trim_dir(sm_engine *e) {
         fprintf(stderr, "[ssd] SSD 快取超過 %.0f GB：刪掉 %s（%d 個 token，%.2f GB）\n", lim / 1e9, b, len, osz / 1e9);
     }
 }
-// 要寫到 SSD（或剛讀回）的內容全是有限值嗎（同 qwental 1.8.0 的 dc_finite；qwenark：dc_put / dc_get 逐段、dc_put_kv / dc_get_kv 逐頁檢查）：
+// 要寫到 SSD（或剛讀回）的內容全是有限值嗎（同 v1.8.0 的 dc_finite；dc_put / dc_get 逐段、dc_put_kv / dc_get_kv 逐頁檢查）：
 // 狀態（FP32），每個 attention 層的 K、V、區塊 key（FP16）與 rawk（BF16）
 static bool fin_f32(const void *p, size_t bytes) {
     const uint32_t *w = p;
@@ -574,7 +574,7 @@ static bool fin_f16(const void *p, size_t bytes) {
     for (size_t i = 0; i < bytes / 2; i++) bad |= (w[i] & 0x7c00u) == 0x7c00u;
     return !bad;
 }
-// qwenark: SSD 快取的狀態與 KV 經 pinned 的暫存分段搬（每段 DC_STAGE），邊搬邊檢查有限值。
+// SSD 快取的狀態與 KV 經 pinned 的暫存分段搬（每段 DC_STAGE），邊搬邊檢查有限值。
 // 一次 cudaMemcpy 到 / 從 malloc 的 pageable 緩衝區在 GB10 上只有 ~130 MB/s：persist 點在 prefill 中間同步寫，
 // 44K 的 prompt（1.5 GB）光讀回就 11 秒，pinned 分段不到 1 秒。讀檔（dc_get）用兩半輪流：讀下一段時上一段在拷貝
 enum { DC_STAGE = 64 << 20 };
@@ -910,7 +910,7 @@ static bool pf_range(sm_engine *e, eng_slot *S, const int32_t *prompt, int end, 
     return true;
 }
 
-// 檢查點（同 qwental 的 pf 規劃）：np − 2048、np − 512、np − 128、⌊np / 64⌋·64、persist / snapat，從 s0 起對齊到 64
+// 檢查點（同 v1.8.0 的 pf 規劃）：np − 2048、np − 512、np − 128、⌊np / 64⌋·64、persist / snapat，從 s0 起對齊到 64
 static int pf_plan(sm_engine *e, int s0, int start, int np, int *out) {
     int c[24], n = 0;
     const int back[3] = {2048, 512, 128}, need[3] = {4096, 4096, 512};
@@ -1108,7 +1108,7 @@ static int gen_run1(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, co
     if (g->max_tokens <= 0) return SM_FIN_LENGTH;
     unsigned long long rng = g->seed ? g->seed : 0x1234567ull;
     e->smn = 0;
-    // 持久化點（同 qwental generate_ex 的 g->persist）：prefill 處理到這些位置（對齊後）時存快照、寫到 SSD
+    // 持久化點（同 v1.8.0 generate_ex 的 g->persist）：prefill 處理到這些位置（對齊後）時存快照、寫到 SSD
     e->npersist = 0;
     for (int i = 0; i < g->npersist && e->npersist < 8; i++) e->persist[e->npersist++] = g->persist[i];
     // 推測解碼（DFlash2）：環狀 KV 在 restore 之前的 token 與 prompt 的共同前綴內還能用

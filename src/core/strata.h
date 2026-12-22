@@ -1,4 +1,4 @@
-// qwenark: Strata 的 .strata 容器（v1.x，16 KiB 版面）讀取器：檔頭、section 表、S0 manifest（zstd JSON）、
+// Strata 的 .strata 容器（v1.x，16 KiB 版面）讀取器：檔頭、section 表、S0 manifest（zstd JSON）、
 // S1 trunk tensor 表、S3 expert 目錄；S1 與 S4 做成 st_file 區域（mmap，src_path / src_off 指向原檔，給 wload.c 用 O_DIRECT 讀）。
 //
 // 版面與檢查規則依 Strata 原始碼（engine/include/strata/artifact/strata_layout.hpp、engine/src/artifact/strata_reader.cpp、
@@ -33,11 +33,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// 格式碼：1–8 = Strata 的 S_K 編碼（與 S3 目錄的 gu_code / dn_code 相同）；其餘是一般 dtype（qwenark 自訂，不在檔案裡）
+// 格式碼：1–8 = Strata 的 S_K 編碼（與 S3 目錄的 gu_code / dn_code 相同）；其餘是一般 dtype（salmon-engine 自訂，不在檔案裡）
 enum {
     SQ_S1_5 = 1, SQ_S2_K = 2, SQ_S3_K = 3, SQ_S4_K = 4, SQ_S5_K = 5, SQ_S6_K = 6, SQ_S2_E8P = 7, SQ_S8_K = 8,
     SQ_F32 = 32, SQ_F16 = 33, SQ_BF16 = 34, SQ_U8 = 35, SQ_I16 = 36, SQ_BIN = 37,
-    SQ_Q8_0 = 40,  // qwenark: ggml Q8_0（GGUF 原生載入，model_gguf.c）：每 32 個值一塊 34 B = fp16 d + 32 個 int8，w = d·q；沒有 FWHT 旋轉
+    SQ_Q8_0 = 40,  // ggml Q8_0（GGUF 原生載入，model_gguf.c）：每 32 個值一塊 34 B = fp16 d + 32 個 int8，w = d·q；沒有 FWHT 旋轉
     SQ_SB = 256,   // 每個 superblock 的權重數
     SQ_FWHT = 128, // FWHT 區塊
 };

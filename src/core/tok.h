@@ -1,6 +1,6 @@
-// qwenark: imported from qwental v1.8.0 (src/tok.h, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (src/tok.h, tag v1.8.0 = 7ca8eec).
 // Qwen 的 byte-level BPE tokenizer（讀模型目錄的 vocab.json、merges.txt、tokenizer.json 的特殊 token，或 GGUF 的 tokenizer.ggml.*）
-// qwenark: NFC 正規化只在 tokenizer 本身有做時才做（tokenizer.json 的 normalizer 是 NFC；GGUF 的 tokenizer.ggml.pre 不是 qwen4）。
+// NFC 正規化只在 tokenizer 本身有做時才做（tokenizer.json 的 normalizer 是 NFC；GGUF 的 tokenizer.ggml.pre 不是 qwen4）。
 // Qwen4（tiktoken）不做 NFC
 #pragma once
 #include <stddef.h>
@@ -11,7 +11,7 @@ typedef struct sm_tok sm_tok;
 sm_tok *sm_tok_open(const char *model_dir, char *err, size_t errlen);
 // 從 GGUF 的 tokenizer.ggml.*（tokens、token_type、merges）讀；path 是 .gguf 檔或放分片的目錄。結果與 tokenizer.json 版相同
 sm_tok *sm_tok_open_gguf(const char *path, char *err, size_t errlen);
-// model_dir 有 vocab.json 就用 sm_tok_open；qwenark: 否則有 tokenizer/tokenizer.json 或 tokenizer.json 就只讀那一個檔
+// model_dir 有 vocab.json 就用 sm_tok_open；否則有 tokenizer/tokenizer.json 或 tokenizer.json 就只讀那一個檔
 // （model.vocab、model.merges、added_tokens）；都沒有才用 gguf（沒給時用 model_dir）的 GGUF tokenizer
 sm_tok *sm_tok_open_any(const char *model_dir, const char *gguf, char *err, size_t errlen);
 void sm_tok_close(sm_tok *t);
@@ -19,7 +19,7 @@ void sm_tok_close(sm_tok *t);
 // 「後面這個 '<' 是一般文字」的標記（U+F0E00，私用區）：chat_render 把它插在訊息內容裡的特殊 token 字面（"<|im_end|>"、
 // "</think>"、"<tool_call>"…）前面；sm_tok_encode 會拿掉標記，並把那段字面當一般文字編碼（不變成控制 token）
 #define SM_TOK_PLAIN "\xF3\xB0\xB8\x80"
-// qwenark: 「這裡是 segment 邊界」的標記（U+F0E01，私用區）：Qwen4 的 chat 協定每個 segment 分開 tokenize（encoding_qwen4.py），
+// 「這裡是 segment 邊界」的標記（U+F0E01，私用區）：Qwen4 的 chat 協定每個 segment 分開 tokenize（encoding_qwen4.py），
 // chat_render 在每個 segment 之間插這個標記；sm_tok_encode 拿掉標記，並在這裡強制切開（前後的文字不會併成同一個 pretoken）
 #define SM_TOK_SEG "\xF3\xB0\xB8\x81"
 
@@ -28,7 +28,7 @@ void sm_tok_close(sm_tok *t);
 // 回傳 token 數；out 為 NULL 或 cap 不夠時只計數。
 int sm_tok_encode(const sm_tok *t, const char *text, size_t len, int32_t *out, int cap);
 
-// qwenark: 圖片的位置（U+F0E02，私用區）：chat.c 在內容裡放 SM_TOK_IMG + 十進位編號 + ";"（編號 = chat_req.img 的索引），
+// 圖片的位置（U+F0E02，私用區）：chat.c 在內容裡放 SM_TOK_IMG + 十進位編號 + ";"（編號 = chat_req.img 的索引），
 // 前後都是 segment 邊界（encoding_qwen4.py 的圖片是自己一個 _sp segment："<|vision_start|><|image_pad|><|vision_end|>"）
 #define SM_TOK_IMG "\xF3\xB0\xB8\x82"
 typedef struct {

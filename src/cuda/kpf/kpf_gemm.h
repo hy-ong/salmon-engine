@@ -59,7 +59,7 @@ typedef struct {
 size_t kpf_gemm_act_bytes(int fmt, int T, int K);
 // x：FP32 [T][K]，列距 ldx（元素）
 int kpf_gemm_act(kpf_stream s, int fmt, int T, int K, const float *x, int ldx, void *buf, kpf_gact *out);
-// 非有限值旗標（同 qwental 的 i8_quant）：之後的 kpf_gemm_act（F16 以外的格式）在輸入有 NaN / inf 時寫 *flag = 1
+// 非有限值旗標（同 v1.8.0 的 i8_quant）：之後的 kpf_gemm_act（F16 以外的格式）在輸入有 NaN / inf 時寫 *flag = 1
 // （裝置指標；只在找到時寫，不清；NULL = 不檢查）。量化會把 NaN 變成有限值，這裡是之後唯一看得到它的地方
 void kpf_gemm_set_nf(int32_t *flag);
 

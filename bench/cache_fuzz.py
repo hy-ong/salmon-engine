@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# 快取 / 狀態重用的壓力測試（找「重用了錯的狀態 → 答非所問」）。從 qwental 的 bench/cache_fuzz.py 移植到 qwenark（CUDA、DGX Spark、Linux）。
+# 快取 / 狀態重用的壓力測試（找「重用了錯的狀態 → 答非所問」）。從 v1.8.0 的 bench/cache_fuzz.py 移植（CUDA、DGX Spark、Linux）。
 # 只用標準函式庫。一個指令跑完：
 #   bench/cache_fuzz.py [--model sc117|iq3s|DIR] [--out DIR] [--full | --scale 1.0] [--seed 1] [--verify 1] [--url URL]
-# 預設是小的版本（舊的 --quick，約幾分鐘）；--full 是 qwental 原本的完整工作量（數十分鐘）。也可用環境變數
+# 預設是小的版本（舊的 --quick，約幾分鐘）；--full 是 v1.8.0 原本的完整工作量（數十分鐘）。也可用環境變數
 # SALMON_FUZZ_FULL=1、SALMON_FUZZ_SCALE=<倍數>。
 # Phase A：開一個所有功能都開著的 server（--parallel 16、SSD 快取、逼著常縮小 / 釋放 slot 的環境變數），跑像 Claude Code 的工作量：
 #   主對話一輪一輪變長（上一輪的回答 + tool_use，再加 500–6000 token 的 tool_result）、幾波同時開始的 subagent（共用約 12K 的
@@ -11,14 +11,14 @@
 #   server 開 SALMON_VERIFY_REUSE（閒置時從頭重算比對 logits）與 SALMON_CACHE_DBG，log 存在 OUT/serverA.log。
 # Phase B：停掉 A，開 --parallel 1、沒有 SSD 快取、SALMON_NO_REUSE=1 的 server，逐一重送 A 的每個請求，比對輸出文字。
 # 最後印摘要：不一致的請求、它在 A 用了哪些重用機制（[reuse] / [par] / [verify] 的 log）。
-# GPU 安全：同一時間只載入一個模型（約 84 GB）；每個 server 都用 flock ~/qwenark-gpu.lock 包住（--lock），
+# GPU 安全：同一時間只載入一個模型（約 84 GB）；每個 server 都用 flock ~/salmon-engine-gpu.lock 包住（--lock），
 # A 完全停掉之後才開 B。port 預設自動找一個空的。
 #
-# qwenark 與 qwental 的差別（不是靜默拿掉，而是這樣處理）：
+# 與 v1.8.0 的差別（不是靜默拿掉，而是這樣處理）：
 #   - 環境變數照 engine.h 的約定傳（SALMON_SLOT_MEM_GB、SALMON_SHRINK_IDLE、SALMON_IDLE_SNAPS、SALMON_VERIFY_REUSE、SALMON_MAX_WAIT_S、SALMON_LOG_ID）；
-#     SALMON_CACHE_DBG、SALMON_CACHE_GB、SALMON_NO_REUSE、SALMON_NO_CACHE 是 qwental Metal engine 的，CUDA engine 還沒有的話就沒作用：
+#     SALMON_CACHE_DBG、SALMON_CACHE_GB、SALMON_NO_REUSE、SALMON_NO_CACHE 是 v1.8.0 Metal engine 的，CUDA engine 還沒有的話就沒作用：
 #     Phase B 仍然靠 --parallel 1 + --cache-dir "" 當基準，摘要的機制次數（看 log 字串）可能是 0。
-#   - --int8：qwenark-serve 有這個旗標，CUDA engine 沒實作時就沒作用（選用，預設關）。
+#   - --int8：salmon-serve 有這個旗標，CUDA engine 沒實作時就沒作用（選用，預設關）。
 #   - --url（或 SALMON_URL）：用已經在跑的 server，不自己開 / 停（那時 server 的環境變數與 --parallel 要自己設好；
 #     沒有 server log，除非給 --logA）。A、B 用同一個 URL 時，B 只是在同一個 server 上逐一重送。
 import argparse, http.client, json, os, random, re, shutil, signal, socket, subprocess, sys, threading, time, urllib.parse
@@ -40,20 +40,20 @@ ap.add_argument("--out", default=None, help="輸出目錄（預設 build/cache_f
 ap.add_argument("--port", type=int, default=0, help="自己開 server 時的 port（0 = 自動找空的）")
 ap.add_argument("--url", default=os.environ.get("SALMON_URL", ""), help="用已經在跑的 server（例如 http://127.0.0.1:8081），不自己開")
 ap.add_argument("--logA", default="", help="--url 時：Phase A server 的 log（摘要用）")
-ap.add_argument("--lock", default=os.environ.get("SALMON_GPU_LOCK", os.path.expanduser("~/qwenark-gpu.lock")), help="GPU 鎖檔（flock）")
+ap.add_argument("--lock", default=os.environ.get("SALMON_GPU_LOCK", os.path.expanduser("~/salmon-engine-gpu.lock")), help="GPU 鎖檔（flock）")
 ap.add_argument("--seed", type=int, default=1)
 ap.add_argument("--scale", type=float, default=float(os.environ.get("SALMON_FUZZ_SCALE", "1.0")), help="工作量倍數（輪數、subagent 數；SALMON_FUZZ_SCALE）")
 ap.add_argument("--verify", type=int, default=1, help="SALMON_VERIFY_REUSE=N（0 = 不開）")
 ap.add_argument("--quick", action="store_true", help="很小的版本（預設就是；留著相容）")
 ap.add_argument("--full", action="store_true", default=os.environ.get("SALMON_FUZZ_FULL", "") not in ("", "0"),
-                help="qwental 原本的完整工作量（數十分鐘；SALMON_FUZZ_FULL=1）")
+                help="v1.8.0 原本的完整工作量（數十分鐘；SALMON_FUZZ_FULL=1）")
 ap.add_argument("--phase", default="AB", help="A、B 或 AB（B 只重送 OUT/phaseA.jsonl）")
 ap.add_argument("--envA", action="append", default=[], help="Phase A 另外的環境變數 K=V（可多次；例如關掉某個機制做二分）")
 ap.add_argument("--envB", action="append", default=[], help="Phase B 另外的環境變數 K=V（例如 SALMON_NO_SPEC=1）")
 ap.add_argument("--only", default="", help="Phase B 只重送這些 seq（逗號分隔）")
 ap.add_argument("--bname", default="phaseB", help="Phase B 結果的檔名（OUT/<bname>.jsonl），對照不同設定時用")
 ap.add_argument("--int8", action="store_true", help="兩個 server 都加 --int8（CUDA engine 沒實作時沒作用）")
-ap.add_argument("--serve", default=os.environ.get("SALMON_SERVE", os.path.join(ROOT, "build", "qwenark-serve")))
+ap.add_argument("--serve", default=os.environ.get("SALMON_SERVE", os.path.join(ROOT, "build", "salmon-serve")))
 args = ap.parse_args()
 
 REPO = main_repo()
@@ -143,8 +143,8 @@ class Server:
                 except ProcessLookupError: pass
         self.f.close()
         t0 = time.time()
-        while subprocess.run(["pgrep", "-f", f"qwenark-serve.*--port {PORT}( |$)"], capture_output=True).stdout.strip():
-            if time.time() - t0 > 60: log(f"⚠️ port {PORT} 上還有 qwenark-serve（不是這次開的？）"); break
+        while subprocess.run(["pgrep", "-f", f"salmon-serve.*--port {PORT}( |$)"], capture_output=True).stdout.strip():
+            if time.time() - t0 > 60: log(f"⚠️ port {PORT} 上還有 salmon-serve（不是這次開的？）"); break
             time.sleep(0.5)
         log(f"server {self.name} 停了")
 

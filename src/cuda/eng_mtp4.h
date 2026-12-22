@@ -1,5 +1,5 @@
-// qwenark engine：Qwen4 的 MTP drafter（Strata 官方 Qwen4-35B-A3B-MTP.strata：一層 QSA decoder + 輸入投影 + 自己的 mixer，矩陣全 BF16、無旋轉）。
-// 算式同 Strata q4-lite 的 Q4Mtp::Impl::body（q4_mtp.cu），用 qwenark 的 kops / kq kernel：
+// CUDA engine：Qwen4 的 MTP drafter（Strata 官方 Qwen4-35B-A3B-MTP.strata：一層 QSA decoder + 輸入投影 + 自己的 mixer，矩陣全 BF16、無旋轉）。
+// 算式同 Strata q4-lite 的 Q4Mtp::Impl::body（q4_mtp.cu），用這裡的 kops / kq kernel：
 //   e = fc_embedding·rmsnorm(embed(x_{p+1}))；r[s] = fc_hidden·rmsnorm_flat(h_p)[s] + e（h_p = 主模型在位置 p 的最後殘差流 [HC][D]，mixer 之前）
 //   → attn HC → QSA（MTP 自己的 KV，位置 p）→ mlp HC → MoE（router、shared、routed S2_E8P / S3_K）→ 殘差 → mixer HC → lm_head 前 65,536 列 → 猜 x_{p+2}
 //   連續猜：h 換成上一步 MTP 自己的殘差流，位置 + 1，token = 上一步的猜測。

@@ -3,8 +3,8 @@
 # only; the CUDA 13.5 / fio install that was briefly done here was purged and
 # moved into containers, see docs/SPARK.md). Runs detached from the
 # ssh session (tailscale itself may be upgraded) via systemd-run; log in
-# /var/log/qwenark-upgrade-<step>.log.
-#   sudo systemd-run --unit=qwenark-<step> ./upgrade.sh official
+# /var/log/salmon-engine-upgrade-<step>.log.
+#   sudo systemd-run --unit=salmon-engine-<step> ./upgrade.sh official
 set -eux
 export DEBIAN_FRONTEND=noninteractive
 APT=(apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)

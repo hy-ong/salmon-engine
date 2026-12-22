@@ -1,4 +1,4 @@
-// qwenark: GGUF 模式的模型對照（說明見 model.h 檔頭）：
+// GGUF 模式的模型對照（說明見 model.h 檔頭）：
 //   1. 分類目錄裡的 *.gguf：general.architecture = qwen4exp、block_count 40、有 per_layer_token_embd 的是主檔；qwen4exp、
 //      nextn_predict_layers ≥ 1、有 blk.40.nextn.* 的是 MTP sidecar；clip 是 mmproj（vision encoder：vis_load.c 驗證白名單，
 //      裝置載入另外做；至多一個）；其他報錯。
@@ -450,7 +450,7 @@ static void want_int(gctx *c, int file, const char *key, int64_t v) {
     int64_t x;
     if (!c->ok) return;
     if (!sm_gguf_int(c->g[file], key, &x)) fail(c, "%s：metadata %s 不存在或不是整數", c->g[file]->path, key);
-    else if (x != v) fail(c, "%s：metadata %s = %lld，qwenark 要 %lld", c->g[file]->path, key, (long long)x, (long long)v);
+    else if (x != v) fail(c, "%s：metadata %s = %lld，salmon-engine 要 %lld", c->g[file]->path, key, (long long)x, (long long)v);
 }
 static void want_ints(gctx *c, int file, const char *key, const int64_t *v, int n) {
     int64_t x[64];
@@ -458,13 +458,13 @@ static void want_ints(gctx *c, int file, const char *key, const int64_t *v, int 
     const int k = sm_gguf_ints(c->g[file], key, x, 64);
     if (k != n) { fail(c, "%s：metadata %s 不是 %d 個整數的陣列（%d）", c->g[file]->path, key, n, k); return; }
     for (int i = 0; i < n; i++)
-        if (x[i] != v[i]) { fail(c, "%s：metadata %s[%d] = %lld，qwenark 要 %lld", c->g[file]->path, key, i, (long long)x[i], (long long)v[i]); return; }
+        if (x[i] != v[i]) { fail(c, "%s：metadata %s[%d] = %lld，salmon-engine 要 %lld", c->g[file]->path, key, i, (long long)x[i], (long long)v[i]); return; }
 }
 static void want_flt(gctx *c, int file, const char *key, double v) {
     double x;
     if (!c->ok) return;
     if (!sm_gguf_flt(c->g[file], key, &x)) fail(c, "%s：metadata %s 不存在或不是浮點數", c->g[file]->path, key);
-    else if (x != v) fail(c, "%s：metadata %s = %.9g，qwenark 要 %.9g", c->g[file]->path, key, x, v);
+    else if (x != v) fail(c, "%s：metadata %s = %.9g，salmon-engine 要 %.9g", c->g[file]->path, key, x, v);
 }
 
 // 主檔與 MTP 共同的常數；nblk = block_count（主檔 40、MTP 41）
@@ -815,7 +815,7 @@ sm_model *sm_model_open_gguf(const char *dir, char *err, size_t errlen) {
     // 8. 白名單：每個 tensor 都要剛好用到一次
     for (int f = 0; f < 2 && c.ok; f++)
         for (int i = 0; c.g[f] && i < c.g[f]->nt; i++)
-            if (!c.used[f][i]) { fail(&c, "%s：多出 qwenark 不認得的 tensor %s", c.g[f]->path, c.g[f]->t[i].name); break; }
+            if (!c.used[f][i]) { fail(&c, "%s：多出 salmon-engine 不認得的 tensor %s", c.g[f]->path, c.g[f]->t[i].name); break; }
     if (c.ok) {
         static const int want_nt[2] = {882, 32};
         for (int f = 0; f < 2; f++)
@@ -846,7 +846,7 @@ void sm_model_close_gguf(sm_model *m) {
     sm_gguf_close(m->gg);
     sm_gguf_close(m->gg_mtp);
     sm_gguf_ple_close(&m->ple_tab);
-    sm_vis_close(m->vis); // qwenark
+    sm_vis_close(m->vis);
     if (m->plan) { free(m->plan->p); free(m->plan->path[0]); free(m->plan->path[1]); free(m->plan); }
     free(m->gguf_path);
     free(m->gguf_mtp_path);

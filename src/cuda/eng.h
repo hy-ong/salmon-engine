@@ -1,4 +1,4 @@
-// qwenark engine 自己的小 kernel（src/cuda/eng_k.cu）：token 歷史 / 位置、
+// CUDA engine 自己的小 kernel（src/cuda/eng_k.cu）：token 歷史 / 位置、
 // 裝置端的取樣與 decode 迴圈控制（CUDA Graph 的 while 條件節點）。
 // 約定同 kops.h：只送 kernel、不同步、不配置，可以放進 CUDA Graph；PDL 開著時每個 kernel 開頭 griddepcontrol.wait。
 // 回傳 0 = 成功，否則是 cudaError_t 的數值。

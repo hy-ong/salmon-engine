@@ -1,4 +1,4 @@
-// qwenark kq：S8_K 的整數 GEMM（decode、MTP verify：kq_gemm / kq_gemm_qx；kq_matvec / kq_matvec_multi 的 NB > 8）。API 見 kq.h。
+// kq：S8_K 的整數 GEMM（decode、MTP verify：kq_gemm / kq_gemm_qx；kq_matvec / kq_matvec_multi 的 NB > 8）。API 見 kq.h。
 //
 // 數值定義（只跟 (N, K) 有關，跟 M 與用哪個 kernel 無關）：
 //   - 權重直接讀原檔的 S8_K superblock（256 值 / 262 B：fp16 D、4 個 u8 子 scale、256 個 int8），int8 本身就是精確的權重；

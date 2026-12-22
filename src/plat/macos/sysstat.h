@@ -1,4 +1,4 @@
-// 系統即時數字（qwental-serve 的 /status "sys" 物件用；tools/sysstatcheck.c 單獨測）
+// 系統即時數字（salmon-serve 的 /status "sys" 物件用；tools/sysstatcheck.c 單獨測）
 // dashboard 每秒輪詢一次：全部在回 /status 的執行緒上算，每次 < 1 ms（cache 目錄的大小最多 30 秒重算一次），不開執行緒。
 //   cpu_pct      整台機器所有核心的忙碌 %（0–100）：host_processor_info(PROCESSOR_CPU_LOAD_INFO) 與上次的 tick 差；
 //                距上次取樣不到 0.5 秒時回上次的值；第一次呼叫和開機以來的 tick 比（= 開機以來的平均，不是亂數）

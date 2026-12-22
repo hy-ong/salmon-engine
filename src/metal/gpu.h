@@ -1,4 +1,4 @@
-// Qwental GPU 介面：所有 Metal 呼叫都藏在 gpu_metal.m 裡，其他部分只用這個 C API。
+// Metal GPU 介面：所有 Metal 呼叫都藏在 gpu_metal.m 裡，其他部分只用這個 C API。
 #pragma once
 #include "gpu_api.h"
 #include <stddef.h>

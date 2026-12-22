@@ -1,6 +1,6 @@
-// qwenark: imported from qwental v1.8.0 (tools/sysstat.h, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
-// 系統即時數字（qwental-serve 的 /status "sys" 物件用；tools/sysstatcheck.c 單獨測）
-// qwenark: Linux 版。dashboard 每秒輪詢一次：全部在回 /status 的執行緒上算，每次 < 1 ms（cache 目錄的大小最多 30 秒重算一次），不開執行緒。
+// from v1.8.0 (tools/sysstat.h, tag v1.8.0 = 7ca8eec).
+// 系統即時數字（salmon-serve 的 /status "sys" 物件用；tools/sysstatcheck.c 單獨測）
+// Linux 版。dashboard 每秒輪詢一次：全部在回 /status 的執行緒上算，每次 < 1 ms（cache 目錄的大小最多 30 秒重算一次），不開執行緒。
 //   cpu_pct      整台機器所有核心的忙碌 %（0–100）：/proc/stat 第一列（user + nice + system + irq + softirq + steal）與上次的差；
 //                距上次取樣不到 0.5 秒時回上次的值；第一次呼叫和開機以來的 tick 比（= 開機以來的平均，不是亂數）
 //   gpu_pct      NVML 的 nvmlDeviceGetUtilizationRates（dlopen；沒有 NVML 時 null）

@@ -1,4 +1,4 @@
-// qwenark kpf：GEMM kernel 本體（kpf_gemm.h）。gemm_f16.cu / gemm_lp.cu 實體化，gemm.cu 分派。
+// kpf：GEMM kernel 本體（kpf_gemm.h）。gemm_f16.cu / gemm_lp.cu 實體化，gemm.cu 分派。
 //
 // CTA tile：BM（token，128 或 64）× BN = 128（輸出），8 個 warp 排成 2（M）× 4（N），warp tile (BM/2) × 32。
 // 一步 = 每列 KBY 位元組的 K（64 或 128；F16：KBY/2 個值；I8 / E4M3：KBY；FP4：2·KBY），smem tile 以 16 位元組一格、

@@ -1,5 +1,5 @@
-// qwenark: imported from qwental v1.8.0 (tools/diag.h, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
-// 診斷：程序結束前的「遺言」（qwental-serve 用；tools/diagcheck.c 單獨測）
+// from v1.8.0 (tools/diag.h, tag v1.8.0 = 7ca8eec).
+// 診斷：程序結束前的「遺言」（salmon-serve 用；tools/diagcheck.c 單獨測）
 // server 曾兩次無聲消失（log 沒有 SIGTERM、沒有錯誤、沒有 crash report）。這裡把能接的結束路徑都寫一行到 stderr（= server log）：
 //   - SIGSEGV / SIGBUS / SIGILL / SIGFPE / SIGABRT / SIGTRAP（arm64 的 __builtin_trap、Swift / ObjC runtime 的 trap）：只用 write(2) 與預先格式化的文字（async-signal-safe）+ backtrace_symbols_fd，
 //     然後恢復預設行為再送一次，讓系統照樣產生 crash report

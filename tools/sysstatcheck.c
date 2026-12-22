@@ -1,5 +1,5 @@
-// qwenark: imported from qwental v1.8.0 (tools/sysstatcheck.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
-// src/plat/linux/sysstat.h 的測試：印兩次 "sys" 物件（間隔 1 秒），再連續呼叫 N 次看 RSS 有沒有長（qwenark: Linux 版讀 /proc 與 NVML，漏掉 FILE / fd 的話會長）
+// from v1.8.0 (tools/sysstatcheck.c, tag v1.8.0 = 7ca8eec).
+// src/plat/linux/sysstat.h 的測試：印兩次 "sys" 物件（間隔 1 秒），再連續呼叫 N 次看 RSS 有沒有長（Linux 版讀 /proc 與 NVML，漏掉 FILE / fd 的話會長）
 // 用法：build/sysstatcheck [cache 目錄（預設 cache）] [N（預設 2000）]；通過回傳 0
 #include "sysstat.h"
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# qwenark: imported from qwental v1.8.0 (tools/spec_width_sim.py, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
-# qwenark: 策略的 C 實作在 src/core/spec_policy.c（sw_pick 等）與 src/core/spec_suffix.c（後綴、照抄、skip）；COST 預設仍是 qwental 的
-#   SC117（Metal）實測，GB10 請用 COST=… OVH=… 給實測值。下面的 build/run 指令、SALMON_SPEC_DUMP / SALMON_TAPS / SALMON_DF_TEST 是 qwental 的。
+# from v1.8.0 (tools/spec_width_sim.py, tag v1.8.0 = 7ca8eec).
+# 策略的 C 實作在 src/core/spec_policy.c（sw_pick 等）與 src/core/spec_suffix.c（後綴、照抄、skip）；COST 預設仍是 v1.8.0 的
+#   SC117（Metal）實測，GB10 請用 COST=… OVH=… 給實測值。下面的 build/run 指令、SALMON_SPEC_DUMP / SALMON_TAPS / SALMON_DF_TEST 是 v1.8.0 的（在那一版環境變數的字首是 QW_）。
 # Offline trajectory simulator for the DFlash2 verify-width policy (src/engine.c sw_pick, SALMON_SPEC_POLICY).
 # Replays sm_engine_generate_ex's round loop (suffix lookup, copy / drafter skip, DFlash2 window) over a greedy
 # sequence, taking the drafter's path / confidence at every anchor from an offline SALMON_DF_TEST dump, and reports

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # vision 權重白名單的負對照：從真的 mmproj / Vision.strata 的檔頭做出「壞檔」（資料區是 sparse 的 0，只在需要的地方寫值）。
 # 用法：mkbad.py <mmproj.gguf> <Vision.strata> <輸出目錄>
-#   每個案例一個檔：gguf_<案例>.gguf、strata_<案例>.strata；tests/kvis/vis_load.sh 逐一放進模型目錄，確認 qwenark 拒絕
+#   每個案例一個檔：gguf_<案例>.gguf、strata_<案例>.strata；tests/kvis/vis_load.sh 逐一放進模型目錄，確認 salmon-engine 拒絕
 #   （開檔時拒絕：白名單 / metadata；載入時拒絕：值的檢查，檔名帶 _load）。另外做一份「好」的 sparse 檔（gguf_ok、strata_ok）當正對照。
 import json, os, struct, subprocess, sys
 

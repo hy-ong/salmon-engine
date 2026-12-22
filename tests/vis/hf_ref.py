@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HF transformers reference dumps for qwenark vision (V0).
+"""HF transformers reference dumps for salmon-engine vision (V0).
 
 The reference is the HF path a chat request takes:
   Qwen4VLProcessor.apply_chat_template(return_dict=True)

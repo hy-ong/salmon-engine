@@ -1,4 +1,4 @@
-// qwenark engine：Qwen4 MTP drafter 的小 kernel（說明見 eng_mtp4_k.h、eng_mtp4.h）。
+// CUDA engine：Qwen4 MTP drafter 的小 kernel（說明見 eng_mtp4_k.h、eng_mtp4.h）。
 #include "eng_mtp4_k.h"
 #include "kops/common.cuh"
 #include <cuda_runtime.h>

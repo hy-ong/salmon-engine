@@ -1,4 +1,4 @@
-// qwenark engine：Qwen4 MTP drafter 的小 kernel（src/cuda/eng_mtp4_k.cu；說明見 eng_mtp4.h）。只送 kernel，可以放進 CUDA Graph；回傳 0 = 成功（cudaError_t）。
+// CUDA engine：Qwen4 MTP drafter 的小 kernel（src/cuda/eng_mtp4_k.cu；說明見 eng_mtp4.h）。只送 kernel，可以放進 CUDA Graph；回傳 0 = 成功（cudaError_t）。
 #pragma once
 #include <cuda_runtime_api.h>
 #include <stdint.h>

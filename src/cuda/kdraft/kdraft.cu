@@ -1,5 +1,5 @@
-// qwenark kdraft：DFlash2 drafter 的 CUDA kernel 與主程式（API 見 kdraft.h）。
-// 數學對照 qwental 1.8.0 kernels/dflash.metal、df_q4.metal、src/engine.c（df_ctx、df_draft、df_accept），
+// kdraft：DFlash2 drafter 的 CUDA kernel 與主程式（API 見 kdraft.h）。
+// 數學對照 v1.8.0 kernels/dflash.metal、df_q4.metal、src/engine.c（df_ctx、df_draft、df_accept），
 // 那邊又對照 Strata 的 dflash2 實作與 tools/dflash2/dflash2_ref.py（MIT）。加總順序不保證逐位元相同。
 //
 // 矩陣（Q4_0、draft head 的 Q6_K）在載入時重排成 tensor core 用的 tile（kd_load.cu），數值與位元組數不變：

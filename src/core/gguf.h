@@ -1,5 +1,5 @@
-// qwenark: imported from qwental v1.8.0 (src/gguf.h, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
-// qwenark: GGUF 讀取。模型權重改讀 Strata 官方的 .strata（strata.h、model.c），舊的 GGUF profile（sm_gguf_attach）已移除；
+// from v1.8.0 (src/gguf.h, tag v1.8.0 = 7ca8eec).
+// GGUF 讀取。模型權重改讀 Strata 官方的 .strata（strata.h、model.c），舊的 GGUF profile（sm_gguf_attach）已移除；
 // 這裡只剩：Strata 的 PLE n-gram 表（獨立的 strata-ple GGUF）、ggml 區塊大小與名稱、metadata 印出。
 #pragma once
 #include "model.h"
@@ -11,15 +11,15 @@
 bool sm_ggml_block(int type, int *qb, int *bb);
 const char *sm_ggml_name(int type);
 
-// qwenark: 開 Strata 的 PLE 表 GGUF（唯一 tensor per_layer_token_embd.weight [dim, rows]，metadata 的 *.ple.layer_multipliers /
+// 開 Strata 的 PLE 表 GGUF（唯一 tensor per_layer_token_embd.weight [dim, rows]，metadata 的 *.ple.layer_multipliers /
 // head_offsets / head_vocab_sizes）：填好 o 的位置、格式與雜湊常數，並 mmap（MADV_RANDOM）表的範圍給 CPU 抽查。不讀表的內容
 bool sm_gguf_ple_open(const char *path, sm_ple_tab *o, char *err, size_t errlen);
 void sm_gguf_ple_close(sm_ple_tab *o);
 
-// qwenark: 印出一個 GGUF 檔的 metadata（字串與陣列截短）與 tensor 依格式的統計；tensors = true 時逐個列出
+// 印出一個 GGUF 檔的 metadata（字串與陣列截短）與 tensor 依格式的統計；tensors = true 時逐個列出
 bool sm_gguf_dump(const char *path, FILE *out, bool tensors, char *err, size_t errlen);
 
-// ---------------------------------------------------------------- qwenark: 通用 GGUF 讀取（v2 / v3，小端序）
+// ---------------------------------------------------------------- 通用 GGUF 讀取（v2 / v3，小端序）
 // 讀完整個檔頭：所有 metadata（陣列全部讀進來，字串陣列也是）與 tensor 表；tensor 內容不讀。開檔時檢查：
 //   magic、版本、key 與 tensor 名稱不重複、general.alignment 是 2 的冪（預設 32）、tensor 的維度 1–4 且 > 0、ggml type 認得、
 //   ne[0] 是區塊值數的倍數、相對 offset 對齊 alignment、每個 tensor 在檔案範圍內、tensor 之間不重疊。

@@ -1,4 +1,4 @@
-// Qwen4 的 PLE（只有第 1 層；同 qwenark ple.cu 的數學，GGUF 的原始基底：不做 FWHT）。前面接 q4_base.metal。
+// Qwen4 的 PLE（只有第 1 層；同 CUDA 後端 ple.cu 的數學，GGUF 的原始基底：不做 FWHT）。前面接 q4_base.metal。
 //   q4_ple_gather：n-gram 雜湊 + 查表（Q8_0，一列 128 維 136 B）→ e [token][2048]
 //   （key = key_proj · e、value = value_proj · e 走 q4_dense 的 q4_q8_mv）
 //   q4_ple_gate  ：g[s] = Σ rms(key)·nk · rms(h)·nq / √D → sqrt(|g|)·sign(g)；gated = σ(g)·value；cn = rms(gated)·nc；h += gated

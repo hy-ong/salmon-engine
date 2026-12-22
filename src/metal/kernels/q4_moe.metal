@@ -1,10 +1,10 @@
-// Qwen4 的 MoE（256 個 routed expert、top-8 + shared；同 qwenark router.cuh、kq_sxmoe_q8_* 的數學）。前面接 q4_base.metal 與 q4_dense.metal。
+// Qwen4 的 MoE（256 個 routed expert、top-8 + shared；同 CUDA 後端 router.cuh、kq_sxmoe_q8_* 的數學）。前面接 q4_base.metal 與 q4_dense.metal。
 //   logits：q4_bf_mv（router [256][2048] 與 shared_expert_gate [1][2048]，寫同一列 [257]）
 //   q4_router_sel：前 8 名（同值取編號小的）、softmax（只對這 8 個）、σ(shared gate)
 //   q4_moe_gu    ：A[t][k] = silu(W_gate[e]·x)·(W_up[e]·x)
 //   q4_moe_dn    ：P[t][k] = W_down[e]·A[t][k]
 //   q4_moe_cmb   ：out[t] += Σ_k w_k·P[t][k]（out 先由 shared 的 down 寫好，scale = σ(shared gate)）
-// 權重：gate、up、down 各自的 buffer 與「一個 expert 的間距」，所以 qwenark 的 slab（間距 3342336、三段相鄰）與 GGUF 原樣的
+// 權重：gate、up、down 各自的 buffer 與「一個 expert 的間距」，所以 CUDA 後端的 slab（間距 3342336、三段相鄰）與 GGUF 原樣的
 // 三個 tensor（間距 1114112，可以直接 mmap）都能用
 #define Q4_EXP 256
 #define Q4_TOPK 8

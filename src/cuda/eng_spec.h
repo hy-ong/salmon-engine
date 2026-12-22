@@ -1,4 +1,4 @@
-// qwenark engine：DFlash2 推測解碼（單一對話：generate_ex / par_solo）。對照 qwental 1.8.0 sm_engine_generate_ex 的 DFlash2 路徑。
+// CUDA engine：DFlash2 推測解碼（單一對話：generate_ex / par_solo）。對照 v1.8.0 sm_engine_generate_ex 的 DFlash2 路徑。
 // drafter 是 src/cuda/kdraft（kdraft.h）；驗證是 eng_verify 的 forward（eng_core.c）；視窗策略 spec_policy.c、後綴猜測 spec_suffix.c。
 //
 // 用法（engine_cuda.c 的 gen_run）：
@@ -13,7 +13,7 @@
 typedef struct eng_df eng_df;
 
 // 載入 drafter。SALMON_DRAFT=mtp：MTP（eng_mtp.h；找不到就不推測）；沒設或 dflash2：DFlash2（GB10 上 MTP 每步要循序跑，量起來較慢）。
-// DFlash2：SALMON_DF_PACK，否則 $SALMON_GGUF/../dflash2/ 的 selq4 打包檔（沒有就一般版）與 draft_vocab.bin（同 qwental）。
+// DFlash2：SALMON_DF_PACK，否則 $SALMON_GGUF/../dflash2/ 的 selq4 打包檔（沒有就一般版）與 draft_vocab.bin（同 v1.8.0）。
 // SALMON_NO_DFLASH（= 不推測）或找不到：回傳 NULL 且 err 為空字串；載入失敗：NULL、err 是原因
 eng_df *eng_df_open(eng *E, char *err, size_t errlen);
 void eng_df_close(eng_df *D);

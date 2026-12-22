@@ -1,4 +1,4 @@
-# CUDA 後端（qwenark）：在 DGX Spark（GB10，aarch64 Linux）上建置。C 用 gcc / clang 的 C23，CUDA 用 nvcc -arch=sm_121a。
+# CUDA 後端：在 DGX Spark（GB10，aarch64 Linux）上建置。C 用 gcc / clang 的 C23，CUDA 用 nvcc -arch=sm_121a。
 # 依 docs/SPARK.md：固定 CUDA 13.0（/usr/local/cuda-13.0），不用 /usr/local/cuda 這個 symlink；cudart 靜態連結。
 CC      ?= gcc
 CUDA    ?= /usr/local/cuda-13.0
@@ -17,10 +17,10 @@ JPEG_SO := $(shell $(CC) -print-file-name=libjpeg.so.8)
 LDJPEG   = $(if $(shell grep -qs "libjpeg-turbo version" "$(JPEG_SO)" && echo y),$(JPEG_SO),$(error libjpeg.so.8 of libjpeg-turbo not found (got "$(JPEG_SO)"); vision JPEG decoding needs it (Ubuntu package libjpeg-turbo8)))
 BUILD   := build
 MODEL   ?= models/qwen4-ultra
-GPU_LOCK ?= $(HOME)/qwenark/build/gpu.lock
+GPU_LOCK ?= $(HOME)/salmon-engine-gpu.lock
 
 .PHONY: all clean test test-model load-bench refcmp q4-verify
-all: $(BUILD)/qwenark-serve $(BUILD)/run $(BUILD)/refcmp $(BUILD)/tokcheck $(BUILD)/chatcheck $(BUILD)/chattest $(BUILD)/serve_sched_unit \
+all: $(BUILD)/salmon-serve $(BUILD)/run $(BUILD)/refcmp $(BUILD)/tokcheck $(BUILD)/chatcheck $(BUILD)/chattest $(BUILD)/serve_sched_unit \
      $(BUILD)/diagcheck $(BUILD)/sysstatcheck $(BUILD)/gpu_smoke $(BUILD)/strataload $(BUILD)/nfcheck $(BUILD)/spec_policy_unit $(BUILD)/spec_suffix_unit
 
 $(BUILD) $(BUILD)/obj:
@@ -72,7 +72,7 @@ $(BUILD)/dashboard_html.inc: src/core/dashboard.html | $(BUILD)
 	od -An -v -tu1 $< | awk '{for (i = 1; i <= NF; i++) printf "%s,", $$i; print ""}' > $@
 
 # ---- 執行檔
-$(BUILD)/qwenark-serve: src/core/serve.c src/plat/diag.h src/plat/linux/sysstat.h $(BUILD)/dashboard_html.inc $(ENGINE) $(HDRS)
+$(BUILD)/salmon-serve: src/core/serve.c src/plat/diag.h src/plat/linux/sysstat.h $(BUILD)/dashboard_html.inc $(ENGINE) $(HDRS)
 	$(CC) $(CFLAGS) -rdynamic src/core/serve.c $(ENGINE) -o $@ $(LDJPEG) $(LDLIBS)
 
 $(BUILD)/refcmp: tools/refcmp.c $(ENGINE) $(HDRS)
@@ -144,14 +144,14 @@ test: $(BUILD)/pre_test
 	./$(BUILD)/spec_suffix_unit
 	PRE_TEST_NO_TIMING=1 ./$(BUILD)/pre_test tests/vis
 
-# 要模型的：GGUF tokenizer（與 qwental 1.8.0 的 token id 比對）、chattest 的 tokenizer 部分、Strata 模型目錄的對應
+# 要模型的：GGUF tokenizer（與 v1.8.0 的 token id 比對）、chattest 的 tokenizer 部分、Strata 模型目錄的對應
 test-model: all
 	sh tests/tok_check.sh $(BUILD)/tokcheck $(MODEL)
 	./$(BUILD)/chattest $(MODEL)
 	./$(BUILD)/strataload $(MODEL)
 
 # 權重載進 GPU 並量時間（一次只能一個載模型的工作：flock build/gpu.lock）
-# 與 qwental 1.8.0 的黃金參考比對（tests/ref；refs/ 在 Spark 上）
+# 與 v1.8.0 的黃金參考比對（tests/ref；refs/ 在 Spark 上）
 refcmp: $(BUILD)/refcmp
 	flock $(GPU_LOCK) ./$(BUILD)/refcmp --gguf $(MODEL)
 

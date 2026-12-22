@@ -24,7 +24,7 @@ $(BUILD)/kops_%: tests/kops/kops_%.cu $(KOPS_LIB) $(KOPS_HDR)
 kops: $(KOPS_LIB) $(KOPS_TOOLS)
 # numpy 參考：合成權重（Strata 官方 Qwen4-35B-A3B 的 tensor 名稱、形狀、型別與慣例，不需要模型）。需要 KOPS_PY（有 numpy 的 python；numpy 在 user site 時用 KOPS_PY=python3，不加 -I）
 KOPS_PY ?= python3 -I
-KOPS_LOCK ?= $(HOME)/qwenark/build/gpu.lock
+KOPS_LOCK ?= $(HOME)/salmon-engine-gpu.lock
 kops-test-synth: kops
 	flock $(KOPS_LOCK) $(KOPS_PY) tests/kops/kops_check.py --run $(BUILD)/kops_run --dir $(BUILD)/kops_test
 # 同上，另加真實的 PLE 表（KOPS_PLE = Strata 的 Qwen4-35B-A3B-PLE-Q8_0.gguf）的雜湊 / 查表抽查（只讀用到的幾列）

@@ -1,14 +1,14 @@
 #!/bin/bash
-# DFlash2 drafter：在 Spark 上直接下載公開權重並打包成 qwental / Strata 的 DF2P selq4 格式（kdraft 載入時再重排成 CUDA tile）。
+# DFlash2 drafter：在 Spark 上直接下載公開權重並打包成 v1.8.0 / Strata 的 DF2P selq4 格式（kdraft 載入時再重排成 CUDA tile）。
 #   incoai/Qwen3.8-Flash-Next-DFlash2（apache-2.0，rev a22a1744）的 model.safetensors + config.json
 #   → Strata（MIT，github.com/Niko1221/Strata）tools/dflash2_pack.py --q4_0-selector → qwen3.8-flash-next-dflash2.q4_0-selq4.pack
 #   draft_vocab.bin（106299 個 token id）來自 Strata 的 terminal/data/draft_vocab.bin
-# 用法：tools/kdraft/dflash2_fetch.sh <輸出目錄（例如 ~/qwenark/models/dflash2-incoai）> <python（有 numpy）> <工作目錄（Strata 稀疏 clone）>
+# 用法：tools/kdraft/dflash2_fetch.sh <輸出目錄（例如 ~/salmon-engine/models/dflash2-incoai）> <python（有 numpy）> <工作目錄（Strata 稀疏 clone）>
 set -euo pipefail
 OUT=$1 PY=$2 WORK=$3
 REV=a22a1744e85c17364dcc54a6a420af7135d4c7f6
 HERE=$(cd "$(dirname "$0")" && pwd)
-HFGET=${HFGET:-$HOME/qwenark/tools-dl/hfget.py}
+HFGET=${HFGET:-$HOME/salmon-engine/tools-dl/hfget.py}
 mkdir -p "$OUT" "$WORK"
 cd "$OUT"
 [ -f config.json ] || curl -sfL -o config.json "https://huggingface.co/incoai/Qwen3.8-Flash-Next-DFlash2/resolve/$REV/config.json"

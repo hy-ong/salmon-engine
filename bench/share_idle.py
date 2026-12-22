@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# qwenark: imported from qwental v1.8.0 (bench/share_idle.py, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+# from v1.8.0 (bench/share_idle.py, tag v1.8.0 = 7ca8eec).
 # 平行派出的 subagent 共用前綴（tools + system + 同一段 user 文字），閒置縮減（sm_engine_par_shrink）之後再來一個同類 subagent，
 # 接不接得上共用前綴。一個指令開 server、跑完、關掉：
-#   bench/share_idle.py [--serve build/qwenark-serve] [--shared 15000] [--subs 3] [--idle 5] [--out DIR] [--int8]
+#   bench/share_idle.py [--serve build/salmon-serve] [--shared 15000] [--subs 3] [--idle 5] [--out DIR] [--int8]
 # 流程（temperature 0、不思考）：
 #   1. --subs 個同時送的請求：tools + system + 同一段 user 文件（共約 --shared 個 token），後面各接不同的任務文字（max_tokens 32）
 #      → 同時在 prefill，合併（log「共用前綴 … 等 #x 算到那裡再複製」），領頭的在交接點記快照
@@ -10,12 +10,12 @@
 #      （snap_prune 只留每組最長的幾份快照）
 #   3. 再送一個同前綴、新任務文字的請求：看 usage.cache_read_input_tokens（= log 的「重用 R」）
 # 預期：重用 ≥ 共用前綴（往下對齊 64）− 64。舊版的閒置縮減會丟掉交接點的快照，只剩 SSD 的持久化點（system 結尾等）能接。
-# SSD 快取用每次新開的目錄。GPU 安全：server 用 flock ~/qwenark-gpu.lock 包住（qwenark: 原本 lockf build/gpu.lock）、port 8081、結束（含例外 / Ctrl-C）一定關掉。
+# SSD 快取用每次新開的目錄。GPU 安全：server 用 flock ~/salmon-engine-gpu.lock 包住（原本 lockf build/gpu.lock）、port 8081、結束（含例外 / Ctrl-C）一定關掉。
 import argparse, http.client, json, os, re, signal, subprocess, sys, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ap = argparse.ArgumentParser()
-ap.add_argument("--serve", default=os.path.join(ROOT, "build", "qwenark-serve"))  # qwenark: binary 名稱
+ap.add_argument("--serve", default=os.path.join(ROOT, "build", "salmon-serve"))  # binary 名稱
 ap.add_argument("--model", default=os.path.join(ROOT, "models", "sc117-gguf"))
 ap.add_argument("--port", type=int, default=8081)
 ap.add_argument("--shared", type=int, default=15000, help="共用前綴的 token 數（tools + system + 共用的 user 文件）")
@@ -28,7 +28,7 @@ ap.add_argument("--out", default=None)
 args = ap.parse_args()
 OUT = args.out or os.path.join(ROOT, "build", "share_idle", time.strftime("%Y%m%d-%H%M%S"))
 os.makedirs(OUT, exist_ok=True)
-HOST, LOCK = "127.0.0.1", os.path.expanduser("~/qwenark-gpu.lock")  # qwenark: Spark 上共用的 GPU 鎖（同 Makefile 的 GPU_LOCK）
+HOST, LOCK = "127.0.0.1", os.path.expanduser("~/salmon-engine-gpu.lock")  # Spark 上共用的 GPU 鎖（同 Makefile 的 GPU_LOCK）
 LOGP = os.path.join(OUT, "server.log")
 
 
@@ -39,7 +39,7 @@ class Server:
     def __init__(self):
         env = dict(os.environ, SALMON_CACHE_DBG="1", SALMON_SHRINK_IDLE=str(args.idle))
         for kv in args.env: k, v = kv.split("=", 1); env[k] = v
-        cmd = ["flock", LOCK,  # qwenark: Linux 用 flock（macOS 的 lockf 沒有）
+        cmd = ["flock", LOCK,  # Linux 用 flock（macOS 的 lockf 沒有）
                args.serve, "--gguf", args.model, "--port", str(args.port), "--ctx", "262144",
                "--cache-dir", os.path.join(OUT, "cache"), "--stats-file", ""] + (["--int8"] if args.int8 else [])
         log("server:", " ".join(cmd), f"SALMON_SHRINK_IDLE={args.idle}")
@@ -64,7 +64,7 @@ class Server:
             try: self.p.wait(60)
             except subprocess.TimeoutExpired: os.killpg(self.p.pid, signal.SIGKILL); self.p.wait()
         self.f.close()
-        while subprocess.run(["pgrep", "-f", f"qwenark-serve.*--port {args.port}"], capture_output=True).stdout.strip(): time.sleep(0.5)  # qwenark: binary 名稱
+        while subprocess.run(["pgrep", "-f", f"salmon-serve.*--port {args.port}"], capture_output=True).stdout.strip(): time.sleep(0.5)  # binary 名稱
         log("server 停了")
 
 

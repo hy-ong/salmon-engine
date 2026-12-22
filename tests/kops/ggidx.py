@@ -1,4 +1,4 @@
-# GGUF 張量索引（不依賴 gguf.GGUFReader：模型含自訂的 Q2_0 = type 42）；改寫自 qwental tools/*_ref.py 的讀法。
+# GGUF 張量索引（不依賴 gguf.GGUFReader：模型含自訂的 Q2_0 = type 42）；改寫自 v1.8.0 tools/*_ref.py 的讀法。
 # 另外認得 Strata 的 S8_K（type 208，同 kops.h 的 KOPS_S8_K；kops_check.py 的合成權重用）
 import glob, os, struct
 import numpy as np

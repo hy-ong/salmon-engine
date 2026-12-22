@@ -1,6 +1,6 @@
-// qwenark: engine 裡與後端無關的純 CPU 函式，從 qwental v1.8.0 的 src/engine.c 原樣搬過來
+// engine 裡與後端無關的純 CPU 函式，從 v1.8.0 的 src/engine.c 原樣搬過來
 // （取樣 rng / make_dist / dist_draw / argmax、sm_engine_sample、sm_engine_spec_accept、sm_engine_par_clip）。
-// 取樣規則必須和 qwental 相同：同一組 logits 與 seed 抽出同一個 token。
+// 取樣規則必須和 v1.8.0 相同：同一組 logits 與 seed 抽出同一個 token。
 #include "engine.h"
 #include <math.h>
 #include <stdint.h>

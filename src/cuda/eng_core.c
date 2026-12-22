@@ -1,4 +1,4 @@
-// qwenark engine 核心：權重綁定、PLE 表（cudaMalloc）、slot、一步 forward 的編碼（kops / kq / eng kernel）與 CUDA Graph 快取。
+// CUDA engine 核心：權重綁定、PLE 表（cudaMalloc）、slot、一步 forward 的編碼（kops / kq / eng kernel）與 CUDA Graph 快取。
 // 模型是 Strata 官方的 Qwen4-35B-A3B Ultra（.strata）；一步 forward 的順序同 Strata q4-lite 的 Q4Engine::forward（run_layer）：
 //   embed（S8_K 查表 + FWHT + 複製 4 條流）→ 40 層 [（第 1 層）殘差 + PLE → attn HC → DeltaNet / QSA → mlp HC →
 //   MoE（router、top-8、shared）] → mixer HC → lm_head
@@ -801,7 +801,7 @@ static bool encode(eng *E, const eng_seq *q, int nq, unsigned fl, bool from_host
     E->s2_on = E->joinp = false;
     // dense（S8_K 投影與 lm_head）一律 kq_gemm_qx：每列的結果只跟 (N, K) 有關，單獨、並發、驗證的每一列逐位元相同，權重只讀一次。
     // 驗證的 attention 一起算時與逐 token decode 不是逐位元相同（捨入不同，refcmp verify 的門檻是 top-1 相同、KL < 0.01；
-    // qwental 1.8.0 的驗證也不是逐位元相同）。HC（kops_hcf）每個 token 的結果與 T 無關、routed MoE（kq_sxmoe）每格只跟這格的輸入
+    // v1.8.0 的驗證也不是逐位元相同）。HC（kops_hcf）每個 token 的結果與 T 無關、routed MoE（kq_sxmoe）每格只跟這格的輸入
     // 有關，任何 T 都逐位元相同（見 hc、moe）。
     // SALMON_BATCH_SPLIT=1：dense 每列各算（除錯）
     E->kq_split = split_on("kq") || (nq > 1 && getenv("SALMON_BATCH_SPLIT"));

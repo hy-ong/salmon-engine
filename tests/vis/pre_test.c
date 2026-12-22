@@ -1,4 +1,4 @@
-// qwenark: vision 前處理（src/core/vis_pre.c）對 HF transformers 的檢查。不用 GPU、不用模型。
+// vision 前處理（src/core/vis_pre.c）對 HF transformers 的檢查。不用 GPU、不用模型。
 //   pre_test <tests/vis 目錄> [HF 傾印目錄（tests/vis/hf_ref.py 的輸出）]
 //   JPEG 用 libjpeg-turbo（見 src/third_party/README.md）
 // 1. smart_resize：smart_resize_cases.txt（HF 的 smart_resize 算出的 6000+ 組，含邊界、五成雙、長寬比 200、token 上限）全部相同

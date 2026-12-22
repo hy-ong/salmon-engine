@@ -1,7 +1,7 @@
-// qwenark: imported from qwental v1.8.0 (src/engine.c 的 vr_on、vr_note、vr_mark、vr_capture、sm_engine_par_verify 的比對部分，
-// tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (src/engine.c 的 vr_on、vr_note、vr_mark、vr_capture、sm_engine_par_verify 的比對部分，
+// tag v1.8.0 = 7ca8eec).
 // 重用狀態的自我檢查；說明見 eng_vr.h。
-// qwenark: 從頭重算（選 slot、prefill）在 engine_cuda.c 的 sm_engine_par_verify，這裡只有佇列、紀錄與比對。
+// 從頭重算（選 slot、prefill）在 engine_cuda.c 的 sm_engine_par_verify，這裡只有佇列、紀錄與比對。
 #include "eng_vr.h"
 #include "engine.h"
 #include <math.h>
@@ -13,7 +13,7 @@
 enum { VR_QMAX = 32 };
 static eng_vr_ev vr_q[VR_QMAX];
 static int vr_nq, vr_cnt, vr_stat[4]; // vr_stat：OK、TIE（argmax 不同但分佈幾乎一樣）、MISMATCH、跳過
-static char vr_how[SM_PAR_MAX + 1][512]; // qwenark: 多一組給重算用的 slot（編號 = slot 數，可能是 SM_PAR_MAX）
+static char vr_how[SM_PAR_MAX + 1][512]; // 多一組給重算用的 slot（編號 = slot 數，可能是 SM_PAR_MAX）
 static int vr_reused[SM_PAR_MAX + 1];
 static bool vr_run;
 

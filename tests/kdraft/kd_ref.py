@@ -1,5 +1,5 @@
 # kdraft 的 numpy 參考（FP32，權重先解量化）：對照 kd_test --dump 寫出的一塊（logits、hp、final norm、前 16 名、path）。
-# 算法同 qwental tools/dflash2_ref.py（Strata tools/dflash2/dflash2_ref.py，MIT），另外：
+# 算法同 v1.8.0 tools/dflash2_ref.py（Strata tools/dflash2/dflash2_ref.py，MIT），另外：
 #   - embedding 用主模型 GGUF 的 token_embd（IQ4_XS），draft head 用 GGUF output.weight（Q6_K）的 draft vocab 列
 #   - tap 先捨入成 FP16（GPU 版的 tap 列是 FP16）
 # 用法：python3 -I tests/kdraft/kd_ref.py <pack> <draft_vocab.bin> <GGUF 目錄> <taps 檔> <s> <kd_test 的 dump 目錄>

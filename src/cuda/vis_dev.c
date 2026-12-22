@@ -1,4 +1,4 @@
-// qwenark: vision encoder 的權重載進 GPU（說明見 vis_dev.h；檔案的解析、版面與轉換在 src/core/vis_load.c）
+// vision encoder 的權重載進 GPU（說明見 vis_dev.h；檔案的解析、版面與轉換在 src/core/vis_load.c）
 #include "vis_dev.h"
 #include "plat.h"
 #include <cuda_runtime_api.h>

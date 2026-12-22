@@ -1,11 +1,11 @@
-// qwenark: imported from qwental v1.8.0 (src/model.h, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
-// qwenark: Qwen4-35B-A3B（Strata 官方的 Ultra .strata）的模型結構與權重對照。
+// from v1.8.0 (src/model.h, tag v1.8.0 = 7ca8eec).
+// Qwen4-35B-A3B（Strata 官方的 Ultra .strata）的模型結構與權重對照。
 //
 // 模型目錄（sm_model_open 的 dir）放這些檔（通常是 symlink）：
 //   *Ultra.strata      必要：主模型（trunk + routed expert）
 //   *MTP.strata        可選：MTP drafter（一層 QSA decoder）
 //   *PLE-Q8_0.gguf     必要：PLE 的 n-gram 表（arch strata-ple）
-//   *Vision.strata     可選（qwenark）：vision encoder 的權重（vis_load.h；開檔時只驗證檔頭與白名單，裝置載入由後端另外做）
+//   *Vision.strata     可選：vision encoder 的權重（vis_load.h；開檔時只驗證檔頭與白名單，裝置載入由後端另外做）
 //   tokenizer/         tokenizer.json 等（model.c 不讀）
 // 檔名用後綴比對（例如 Qwen4-35B-A3B-Ultra.strata 或 Ultra.strata 都可以），同一個後綴只能有一個檔。
 //
@@ -20,7 +20,7 @@
 //   零中心存法的 norm（hc_norm、q_norm / k_norm、indexer q / k_layernorm、PLE 三個 norm、MTP 所有 norm）載入時轉成 1 + w；
 //   linear_attn.norm 原值；A_log 轉成 A_neg = −exp(A_log)。
 //
-// qwenark: 另一種模型目錄是 GGUF（model_gguf.c，src = SM_SRC_GGUF）：qwen4exp 架構的主檔 *.gguf（例如 OpenUncensored 的
+// 另一種模型目錄是 GGUF（model_gguf.c，src = SM_SRC_GGUF）：qwen4exp 架構的主檔 *.gguf（例如 OpenUncensored 的
 // Qwen4-35B-A3B-Uncensored-Q8_0.gguf）+ 可選的 MTP sidecar（mtp-*.gguf）+ 可選的 mmproj（clip，vision encoder：vis_load.h）。數值原樣（Q8_0 / BF16 / F32，
 // 不重新量化、不旋轉），載入時只做無損的擺放（V head 由 tiled 排回 grouped、beta / alpha 對調、expert 打包成 slab、F32 → BF16
 // 逐值驗證後窄化）。所有擺放寫在 m->plan（sm_gplan），由 wload.c 的 sm_wload_plan 照著從檔案 O_DIRECT 讀進一塊 cudaMalloc。
@@ -145,10 +145,10 @@ typedef struct {
     size_t map_len;
 } sm_ple_tab;
 
-// qwenark: 權重來源
+// 權重來源
 enum { SM_SRC_ULTRA = 0, SM_SRC_GGUF = 1 };
 
-// qwenark: GGUF 的擺放計畫：裝置映像（一塊 cudaMalloc，大小 dev_bytes）每一段從哪個檔案的哪裡來。
+// GGUF 的擺放計畫：裝置映像（一塊 cudaMalloc，大小 dev_bytes）每一段從哪個檔案的哪裡來。
 //   COPY：檔案 [off, off + n) → 裝置映像 [dev, dev + n)
 //   C2D ：height 列，每列 width 位元組：檔案 off + r·spitch → 裝置映像 dev + r·dpitch（欄區塊的排列、eh_proj 切半）
 //   CMP ：不載入，只比對：檔案 [off, off + n) 要與裝置映像 [dev, dev + n)（已由其他段載入）逐位元相同（MTP 與主檔重複的 tensor）
@@ -192,22 +192,22 @@ typedef struct {
     sm_hyper mtp_mixer;
     size_t total_bytes;  // 用到的 trunk tensor 合計位元組（不含 expert slab）
     int ntensors_used;
-    // qwenark: GGUF 模式（src = SM_SRC_GGUF；Ultra 時這些都是 0 / NULL）
+    // GGUF 模式（src = SM_SRC_GGUF；Ultra 時這些都是 0 / NULL）
     int src;
     char *gguf_path, *gguf_mtp_path;
     struct sm_gguf *gg, *gg_mtp;
     sm_gplan *plan;
     const st_file *mem;      // 前處理過的小 tensor（記憶體區域）
     int ple_pad_rows;        // PLE 表比雜湊用到的列數多出來的補齊列（GGUF 498 列）
-    // qwenark: vision encoder 的權重（Ultra 的 *Vision.strata 或 GGUF 的 mmproj；沒有時 NULL）。兩種來源的裝置映像逐位元相同（vis_load.h）
+    // vision encoder 的權重（Ultra 的 *Vision.strata 或 GGUF 的 mmproj；沒有時 NULL）。兩種來源的裝置映像逐位元相同（vis_load.h）
     struct sm_vis *vis;
 } sm_model;
 
 // 開啟模型目錄並把所有權重對應好；任何缺漏或形狀不符都會失敗並寫進 err。
-// qwenark: 目錄裡有 qwen4exp 的 GGUF 主檔就走 GGUF 模式（sm_model_open_gguf）；同時有 *Ultra.strata 時報錯
+// 目錄裡有 qwen4exp 的 GGUF 主檔就走 GGUF 模式（sm_model_open_gguf）；同時有 *Ultra.strata 時報錯
 sm_model *sm_model_open(const char *dir, char *err, size_t errlen);
-// qwenark: 目錄裡有沒有 qwen4exp 的 GGUF 主檔（1 = 有、0 = 沒有）。打不開或不認得的 GGUF 在這裡不算（Ultra 目錄的行為不變）
+// 目錄裡有沒有 qwen4exp 的 GGUF 主檔（1 = 有、0 = 沒有）。打不開或不認得的 GGUF 在這裡不算（Ultra 目錄的行為不變）
 int sm_model_gguf_probe(const char *dir);
-// qwenark: GGUF 模式（model_gguf.c）：分類目錄裡的 *.gguf、白名單驗證 tensor 集合與 metadata、建出 sm_model 視圖與擺放計畫
+// GGUF 模式（model_gguf.c）：分類目錄裡的 *.gguf、白名單驗證 tensor 集合與 metadata、建出 sm_model 視圖與擺放計畫
 sm_model *sm_model_open_gguf(const char *dir, char *err, size_t errlen);
 void sm_model_close(sm_model *m);

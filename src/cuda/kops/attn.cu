@@ -1,4 +1,4 @@
-// kops：QSA attention 的 decode（同 qwental kernels/qsa_dec.metal：qsa_prep、qsa_score3、qsa_topk3、qsa_attn4、qsa_merge4）
+// kops：QSA attention 的 decode（同 v1.8.0 kernels/qsa_dec.metal：qsa_prep、qsa_score3、qsa_topk3、qsa_attn4、qsa_merge4）
 //   1. k_attn_prep ：q / k RMSNorm + RoPE、k / v 寫進 cache、indexer q、raw k 與區塊 key
 //   2. k_qsa_score ：indexer 分數（只算稀疏的 token：位置 + 1 > 2048）
 //   3. k_qsa_topk  ：radix select 前 512 個區塊（11 + 11 + 10 位元三輪直方圖），依位置排序輸出

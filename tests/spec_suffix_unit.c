@@ -1,4 +1,4 @@
-// qwenark: spec_suffix.c（qwental v1.8.0 generate_ex 的後綴猜測與取捨）的單元測試；純 CPU。
+// spec_suffix.c（v1.8.0 generate_ex 的後綴猜測與取捨）的單元測試；純 CPU。
 // 編譯：cc -std=c23 -O2 -Wall -Wextra -D_GNU_SOURCE -Isrc tests/spec_suffix_unit.c src/core/spec_suffix.c -o build/spec_suffix_unit && build/spec_suffix_unit
 #include "spec_suffix.h"
 #include <stdio.h>

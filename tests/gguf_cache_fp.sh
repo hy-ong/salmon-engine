@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SSD 快取的指紋含模型身分：Ultra 寫的快取檔，GGUF 模型不能讀；Ultra 的指紋與以前相同（既有的快取檔繼續命中）。
-# 用法（Spark）：BUILD=build ULTRA=models/qwen4-ultra GGUF=models/ou-gguf GPU_RUN="$HOME/qwenark-gpu/gpu_run.sh lo <包名>" bash tests/gguf_cache_fp.sh
+# 用法（Spark）：BUILD=build ULTRA=models/qwen4-ultra GGUF=models/ou-gguf GPU_RUN="$HOME/salmon-engine-gpu/gpu_run.sh lo <包名>" bash tests/gguf_cache_fp.sh
 #   1. Ultra：SALMON_SSD_RT 在 prompt 中段寫 SSD 快取檔（同 tests/q4_vs_strata.sh 第 4 部分；讀回也要逐位元）
 #   2. 檔名的指紋 == 以前的公式 FNV-1a("qwenark-cuda-1|<SALMON_GGUF>|<SALMON_GGUF_PARTS>|pf=tc")（官方字串不變）
 #   3. Ultra 再開（SALMON_GEN，同一個 prompt、同一個快取目錄）：要讀到 SSD 檔（正對照：這個測試會命中）

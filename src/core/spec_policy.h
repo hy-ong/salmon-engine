@@ -1,4 +1,4 @@
-// qwenark: imported from qwental v1.8.0 (src/engine.c 的 spec_kmax、sw_policy、sw_cost_on、sw_*，tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (src/engine.c 的 spec_kmax、sw_policy、sw_cost_on、sw_*，tag v1.8.0 = 7ca8eec).
 // DFlash2 視窗（一輪驗證幾個 token）的策略：SALMON_SPEC_POLICY=auto | cost | conf（預設 auto）
 // conf：第一個信心 < SALMON_DF_CONF（0.8）的位置截斷（v1.7 以前）。
 // cost：每輪選猜測數 nd 讓「期望產出 − λ × 這一輪的成本」最大（renewal reward：長期 token / 時間最大時，
@@ -12,13 +12,13 @@
 //   上一輪是滿的 7 個全中、conf 這輪也給滿時照用滿的。
 // auto：greedy 且驗證逐位元等於 decode 時用 cost，否則 conf（取樣時視窗改變會改變亂數的用法，輸出跟著變）。
 // 離線評估：tools/spec_width_sim.py
-// qwenark: 成本表（qwental 寫死的 SC117 Metal 實測）改由呼叫端注入（sm_sw_cost），engine 用 GB10 實測表（sm_sw_cost_gb10）；
-//   qwental 讀 engine 狀態的部分（gguf_parts、SALMON_LM_TC、exact_on、e->df.block）改成參數。
+// 成本表（v1.8.0 寫死的 SC117 Metal 實測）改由呼叫端注入（sm_sw_cost），engine 用 GB10 實測表（sm_sw_cost_gb10）；
+//   v1.8.0 讀 engine 狀態的部分（gguf_parts、SALMON_LM_TC、exact_on、e->df.block）改成參數。
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
 
-enum { SM_SPEC_VBMAX = 8 }; // 一輪最多驗證幾個 token（含確定的那個）；qwental 的 VBMAX
+enum { SM_SPEC_VBMAX = 8 }; // 一輪最多驗證幾個 token（含確定的那個）；v1.8.0 的 VBMAX
 
 // 寬度成本表（相對單位，w = 2 一輪為 1）
 typedef struct {
@@ -28,9 +28,9 @@ typedef struct {
     double lazy;                 // 這輪開頭補猜時加上
 } sm_sw_cost;
 
-// qwental 1.8.0 的表：SC117（Metal）實測整輪 GPU 時間（w = 2 一輪 ≈ 15.9 ms）
+// v1.8.0 的表：SC117（Metal）實測整輪 GPU 時間（w = 2 一輪 ≈ 15.9 ms）
 extern const sm_sw_cost sm_sw_cost_metal;
-// qwenark: GB10（DGX Spark）實測（engine 用這份）；量法見 spec_policy.c
+// GB10（DGX Spark）實測（engine 用這份）；量法見 spec_policy.c
 extern const sm_sw_cost sm_sw_cost_gb10;
 
 enum { SM_SPEC_CONF = 0, SM_SPEC_COST = 1, SM_SPEC_AUTO = 2 };
@@ -46,7 +46,7 @@ typedef struct {
 void sm_spec_cfg_env(sm_spec_cfg *c);
 
 // 這次生成用不用 cost 策略。exact：greedy 驗證逐位元等於 decode
-// （qwental：GGUF 是 !SALMON_LM_TC、MLX 是 exact_on(e)；qwenark: 由呼叫端判斷後傳入）
+// （v1.8.0：GGUF 是 !SALMON_LM_TC、MLX 是 exact_on(e)；現在由呼叫端判斷後傳入）
 bool sm_sw_cost_on(const sm_spec_cfg *c, bool greedy, bool exact);
 
 // DFlash2 這輪最多給幾個猜測：min(dk − 1, block − 1)，dk = k_set ? kmax : SM_SPEC_VBMAX；block = drafter 的 block 大小

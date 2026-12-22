@@ -4,7 +4,7 @@ tests/chat/q4/*.txt（官方 render_string）與 *.ids（官方逐 segment token
 
 以官方 encoding_qwen4.py（Qwen4ChatEncoder）為準：messages、tools 原樣傳入，add_generation_prompt=True，
 reasoning_effort 取 body 的 reasoning_effort（沒有 = None，即預設 high）。tokenizer 同 tests/tok/gen_ref.py。
-chattest 拿 qwenark 的 chat_from_openai + chat_render 排同一個 body：拿掉標記後要等於 .txt；給 GGUF 時 encode 要逐 id 等於 .ids。
+chattest 拿 salmon-engine 的 chat_from_openai + chat_render 排同一個 body：拿掉標記後要等於 .txt；給 GGUF 時 encode 要逐 id 等於 .ids。
 
 用法：python3 tests/chat/gen_golden.py ENCODING_QWEN4_DIR TIKTOKEN_MODEL TOKENIZER_CONFIG_JSON
   ENCODING_QWEN4_DIR  放 encoding_qwen4.py 的目錄（https://huggingface.co/Qwen/Qwen4-35B-A3B）

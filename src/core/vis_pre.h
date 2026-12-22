@@ -1,4 +1,4 @@
-// qwenark: vision 前處理（CPU）。對齊 HF transformers 5.27 的 Qwen4 路徑（以 HF 為準）：
+// vision 前處理（CPU）。對齊 HF transformers 5.27 的 Qwen4 路徑（以 HF 為準）：
 //   Qwen4VLProcessor → image_processor.fetch_images（torchvision decode_image，mode RGB，套用 EXIF 方向）
 //   → Qwen2VLImageProcessor（torchvision 後端）：smart_resize（factor 32）→ tvF.resize(uint8, BICUBIC, antialias=True)
 //   → 融合的 rescale＋normalize：(u8 − 127.5f) / 127.5f（float32 除法）→ 依 2×2 merge 區塊順序 patchify。

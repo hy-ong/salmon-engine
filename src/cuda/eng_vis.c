@@ -1,4 +1,4 @@
-// qwenark: 圖片 → embedding（執行模型見 eng_vis.h；API 見 engine.h / INTERFACES 第 4 節）
+// 圖片 → embedding（執行模型見 eng_vis.h；API 見 engine.h / INTERFACES 第 4 節）
 #include "eng_vis.h"
 #include "kvis/kvis.h"
 #include "vis_dev.h"

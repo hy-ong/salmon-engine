@@ -1,4 +1,4 @@
-// Qwen4 kernel（src/metal/kernels/q4_*.metal）的正確性檢查：亂數小張量，GPU 對 CPU 參考（FP64，式子同 qwenark 的 kops / kq）。
+// Qwen4 kernel（src/metal/kernels/q4_*.metal）的正確性檢查：亂數小張量，GPU 對 CPU 參考（FP64，式子同 CUDA 後端的 kops / kq）。
 //   build/q4test <dense|hc|gdn|ple|moe|attn|mm>
 // 每一級的參考都用上一級 GPU 的輸出當輸入。誤差 = max|gpu − ref| / rms(ref)；「逐位元」= 一次 n 個 token 與一次一個的結果相同
 #include "../src/metal/gpu.h"
@@ -359,7 +359,7 @@ static void t_ple(void) {
     cmp("q4_ple_conv：狀態", FP(st), sr, 9 * 8192, 0);
 }
 
-// ---------------------------------------------------------------- MoE（12 個 expert 的合成權重；qwenark 的 slab 佈局）
+// ---------------------------------------------------------------- MoE（12 個 expert 的合成權重；CUDA 後端的 slab 佈局）
 static void moe_ref(const sm_buf *W, uint64_t slab, const float *x, u32 e, double *A, double *P) {
     const uint8_t *w = (const uint8_t *)W->ptr + e * slab;
     for (u32 j = 0; j < 512; j++) {

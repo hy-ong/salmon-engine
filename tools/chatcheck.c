@@ -1,4 +1,4 @@
-// qwenark: imported from qwental v1.8.0 (tools/chatcheck.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (tools/chatcheck.c, tag v1.8.0 = 7ca8eec).
 // chat template 對照：讀 request JSON（OpenAI 格式，或 -a 表示 Anthropic 格式），印出排好的 prompt
 // 用法：build/chatcheck 檔案 [-a] [-m]（-m：保留特殊 token 字面前的 SM_TOK_PLAIN 標記；預設拿掉，方便和 Jinja 的結果比對）
 // 檔案若是 {"body": {...}} 的擷取格式，取 body。CHAT_THINK_UNASKED=1：沒指定思考的 Anthropic 請求也思考

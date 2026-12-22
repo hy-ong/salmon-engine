@@ -1,4 +1,4 @@
-// qwenark engine：分頁的 KV cache（W5）。所有 slot 共用一個頁池；一頁 = 64 個 token × 10 個 attention 層（排列見 kops.h 的 kops_kv，
+// CUDA engine：分頁的 KV cache（W5）。所有 slot 共用一個頁池；一頁 = 64 個 token × 10 個 attention 層（排列見 kops.h 的 kops_kv，
 // K / V 是 FP16）。每個 slot 一份頁表（host 的頁號 pg、pinned 的位址鏡像 pt_h、裝置的 pt_d；kernel 讀 pt_d），頁有 refcount：
 //   - 前綴共用（eng_kv_share）：別的 slot 的頁直接掛進來（refcount + 1），不複製
 //   - 要寫之前（eng_kv_own / eng_kv_reserve）：沒有頁就配一頁；頁是共用的就先複製一份（copy-on-write）再寫

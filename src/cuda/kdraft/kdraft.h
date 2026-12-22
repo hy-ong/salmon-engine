@@ -1,5 +1,5 @@
-// qwenark kdraft：DFlash2 drafter（incoai/Qwen3.8-Flash-Next-DFlash2）的 CUDA 版，給 engine 的推測解碼用。
-// 數學對照 qwental 1.8.0 的 kernels/dflash.metal、df_q4.metal 與 src/engine.c 的 df_ctx / df_draft / df_accept（同 Strata dflash2_ref.py）。
+// kdraft：DFlash2 drafter（incoai/Qwen3.8-Flash-Next-DFlash2）的 CUDA 版，給 engine 的推測解碼用。
+// 數學對照 v1.8.0 的 kernels/dflash.metal、df_q4.metal 與 src/engine.c 的 df_ctx / df_draft / df_accept（同 Strata dflash2_ref.py）。
 //
 // 流程（一個 slot = 一個對話）
 //   tap    主模型第 5、15、25、35、45 層的完整輸出（= 那層 MoE 殘差更新之後的 HC 殘差 h，4 條流的平均）→ tap 列 [5][2560] FP16

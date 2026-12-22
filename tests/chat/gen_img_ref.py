@@ -3,8 +3,8 @@
 
 *.hfids：HF processor（Qwen4VLProcessor，processing_qwen4.py）apply_chat_template(tokenize=True, return_dict=True)
          的 input_ids（每個 <|image_pad|> 已展開成 N 個 248056），逗號分隔。
-*.n    ：每張圖的 token 數 N（= image_grid_thw 的乘積 / 4），照「請求裡出現的順序」（qwenark chat.c 的圖片編號：
-         訊息順序、區塊順序；tool 結果重排之前），逗號分隔。HF 照重排之後的順序展開，chattest 用 qwenark 的展開比對 .hfids。
+*.n    ：每張圖的 token 數 N（= image_grid_thw 的乘積 / 4），照「請求裡出現的順序」（salmon-engine chat.c 的圖片編號：
+         訊息順序、區塊順序；tool 結果重排之前），逗號分隔。HF 照重排之後的順序展開，chattest 用 salmon-engine 的展開比對 .hfids。
 （*.txt 與 *.ids（一張圖一個 248056）由 gen_golden.py 產生。）
 
 用法（Spark，VA 的 venv：transformers 5.27.1）：

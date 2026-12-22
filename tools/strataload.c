@@ -1,12 +1,12 @@
-// qwenark: Strata 模型目錄的檢查與載入量測
+// Strata 模型目錄的檢查與載入量測
 //   1. 每個 .strata 的 manifest 摘要、section 表、trunk tensor 依格式的統計（-t 逐個列出）
 //   2. model.c 的對應：用到幾個 tensor、哪些 trunk tensor 沒對應到；expert 目錄（筆數、格式組合、S4 範圍）；PLE 表資訊
 //   3. 抽查：前處理過的 norm / A_neg 與原值、幾個 S8_K / BF16 / expert 權重的解碼值（給 python 的 qwen4_strata_reader 對照）
 //   4. --load：把權重載進 GPU（wload.c：O_DIRECT → pinned → cudaMalloc），量時間與記憶體，--verify N 抽查內容
 // 用法：build/strataload [-t] [--no-check] [--load] [--verify N] [--keep 秒] 模型目錄
-//   qwenark: 目錄有 vision encoder（*Vision.strata / mmproj）時最後多一段「vision」：白名單結果、裝置映像與擺放計畫；
+//   目錄有 vision encoder（*Vision.strata / mmproj）時最後多一段「vision」：白名單結果、裝置映像與擺放計畫；
 //   --vis-load：載進 GPU（vis_dev.c）並量時間，全量比對裝置內容與 CPU 照計畫組出的映像；--vis-dump 檔：把裝置映像寫出（兩種目錄比 sha256）
-//   qwenark: GGUF 模型目錄（OpenUncensored 的 Q8_0 等）走 gguf_main；另有 --views / --plan / --mem 檔案（傾印給 tests/gguf/gguf_vs_ultra.py）
+//   GGUF 模型目錄（OpenUncensored 的 Q8_0 等）走 gguf_main；另有 --views / --plan / --mem 檔案（傾印給 tests/gguf/gguf_vs_ultra.py）
 //   載入前先看 /proc/meminfo：MemAvailable 不夠「權重 + SALMON_GPU_HEADROOM_GB」就不載（GB10 的 OOM 可能讓整台當掉）
 #include "gguf.h"
 #include "gpu.h"
@@ -261,7 +261,7 @@ static void experts_info(const char *tag, const sm_model *m, const sm_layer *Ls,
     (void)m;
 }
 
-// ---------------------------------------------------------------- qwenark: GGUF 模式
+// ---------------------------------------------------------------- GGUF 模式
 // 1. 檔案摘要（版本、metadata 數、tensor 依 ggml type）；2. 視圖與擺放計畫的統計、PLE 表；3. 抽查（照計畫從檔案讀回）；
 // 4. --load：sm_wload_plan 載入（時間、記憶體）、--verify N：計畫的每一段抽查 + 排列類（V head 排回、beta / alpha、ssm_out 欄、conv1d、
 //    ssm_a / dt_bias、eh_proj 切半）由 CPU 依公式重算、router 窄化逐值核對、每層 N 個 expert 的 slab 全量比對；
@@ -529,7 +529,7 @@ static void gsl_verify_perm(gsl_ck *k, int nexp) {
     }
 }
 
-// ---------------------------------------------------------------- qwenark: vision encoder
+// ---------------------------------------------------------------- vision encoder
 static int vis_section(const sm_model *m, bool load, const char *dump) {
     const sm_vis *v = m->vis;
     if (!v) return 0;
@@ -696,8 +696,8 @@ int main(int argc, char **argv) {
     int verify = 0;
     double keep = 0;
     const char *dir = NULL;
-    const char *dump_views = NULL, *dump_plan = NULL, *dump_mem = NULL; // qwenark: GGUF 模式的傾印（tests/gguf/gguf_vs_ultra.py 用）
-    bool vis_load = false; // qwenark: vision encoder 的載入與全量比對
+    const char *dump_views = NULL, *dump_plan = NULL, *dump_mem = NULL; // GGUF 模式的傾印（tests/gguf/gguf_vs_ultra.py 用）
+    bool vis_load = false; // vision encoder 的載入與全量比對
     const char *vis_dump = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--vis-load")) vis_load = true;
@@ -743,7 +743,7 @@ int main(int argc, char **argv) {
     printf("\n");
     if (check) spot(m);
     if (!load) {
-        const int vrc = vis_section(m, vis_load, vis_dump); // qwenark
+        const int vrc = vis_section(m, vis_load, vis_dump);
         sm_model_close(m);
         return unused || vrc ? 1 : 0;
     }
@@ -772,7 +772,7 @@ int main(int argc, char **argv) {
     sm_wload_free(&w);
     sm_gpu_close(g);
     meminfo("釋放後");
-    const int vrc = vis_section(m, vis_load, vis_dump); // qwenark
+    const int vrc = vis_section(m, vis_load, vis_dump);
     sm_model_close(m);
     return vrc;
 }

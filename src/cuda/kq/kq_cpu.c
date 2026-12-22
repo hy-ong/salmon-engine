@@ -1,5 +1,5 @@
-// qwenark kq：CPU 參考解碼（見 kq_cpu.h）。Q5_1 / IQ2_S / IQ3_XXS / IQ3_S 照 ggml-quants.c 的 dequantize_row_*；
-// Q2_0（type 42）照 qwental tools/moe_ref.py 與 kernels/moe_iq.metal：64 值 / 18 B，值 = d·(q − 1)
+// kq：CPU 參考解碼（見 kq_cpu.h）。Q5_1 / IQ2_S / IQ3_XXS / IQ3_S 照 ggml-quants.c 的 dequantize_row_*；
+// Q2_0（type 42）照 v1.8.0 tools/moe_ref.py 與 kernels/moe_iq.metal：64 值 / 18 B，值 = d·(q − 1)
 #include "kq_cpu.h"
 #include "ggml_dq.h"
 #include <math.h>

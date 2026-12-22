@@ -1,4 +1,4 @@
-// Qwen4 的 Gated DeltaNet（30 層；同 qwenark gdn.cu 的數學）。前面接 q4_base.metal。
+// Qwen4 的 Gated DeltaNet（30 層；同 CUDA 後端 gdn.cu 的數學）。前面接 q4_base.metal。
 //   q4_gdn_conv：conv1d（kernel 4）+ SiLU → cv [token][8192]（q 2048 | k 2048 | v 4096）
 //   q4_gdn_gate：la = A_neg·softplus(a + dt_bias)、β = σ(b)
 //   q4_gdn_step：q / k 的 L2 正規化（x·rsqrt(Σx² + eps)，q 另乘 1/√128）；S = e^la·S；δ = β(v − Sᵀk)；S += k δᵀ；o = Sᵀq

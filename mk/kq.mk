@@ -4,7 +4,7 @@
 #   make kq-test-model   用 $(MODEL)：真實 tensor 的 dequant 逐位元比對、matvec / MoE 對 FP64、gguf 套件交叉檢查
 #   make kq-bench        真實 tensor 形狀的 µs 與 GB/s（stream 與 CUDA Graph）
 # GPU 工作都在 flock $(KQ_LOCK) 底下跑（與其他 agent 共用）
-KQ_LOCK ?= $(HOME)/qwenark/build/gpu.lock
+KQ_LOCK ?= $(HOME)/salmon-engine-gpu.lock
 KQ_OBJ  := $(O)/kq.o $(O)/kq_gemm_i8.o $(O)/kq_cpu.o
 KQ_HDRS := src/cuda/kq/kq.h src/cuda/kq/kq_dec.cuh src/cuda/kq/kq_mv.cuh src/cuda/kq/kq_tables.h src/cuda/kq/kq_cpu.h src/cuda/kq/kq_sxmoe.cuh src/cuda/kq/kq_qact.cuh src/cuda/kops/common.cuh
 

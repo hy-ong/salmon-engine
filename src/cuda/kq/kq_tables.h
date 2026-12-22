@@ -1,4 +1,4 @@
-// qwenark: IQ 格式查表，由 qwental kernels/iq_tables.metal（取自 llama.cpp ggml-common.h，MIT License，Copyright (c) 2023-2026 The ggml authors）轉成 C / CUDA 共用
+// IQ 格式查表，由 v1.8.0 kernels/iq_tables.metal（取自 llama.cpp ggml-common.h，MIT License，Copyright (c) 2023-2026 The ggml authors）轉成 C / CUDA 共用
 // 引用前定義 KQ_TAB 為儲存修飾（CPU：static const；CUDA：static __device__ const）
 #pragma once
 #include <stdint.h>

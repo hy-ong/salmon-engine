@@ -1,4 +1,4 @@
-// qwenark kpf：prefill（一次 T 個 token）用的 kernel。decode 用的在 src/cuda/kops（非 matvec）與 src/cuda/kq（量化 matvec / GEMM）。
+// kpf：prefill（一次 T 個 token）用的 kernel。decode 用的在 src/cuda/kops（非 matvec）與 src/cuda/kq（量化 matvec / GEMM）。
 //
 // 共通約定（與 kops.h 相同的部分不再重複）
 //   - 所有指標都是裝置記憶體；函式只送 kernel，不同步、不配置記憶體（暫存由呼叫端給，大小用 *_ws_bytes 查），可以放進 CUDA Graph。

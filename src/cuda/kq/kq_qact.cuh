@@ -1,4 +1,4 @@
-// qwenark kq：activation 量化成 KQ_QX_NS 片 int8（kq_gemm_qx、kq_sxmoe_gate_up 讀的格式，kq.h 的 kq_qx）的 device 端寫法。
+// kq：activation 量化成 KQ_QX_NS 片 int8（kq_gemm_qx、kq_sxmoe_gate_up 讀的格式，kq.h 的 kq_qx）的 device 端寫法。
 // kq 的 kq_qact 與 kops 的 producer（HC、DeltaNet、attention、shared expert 的輸出）都用這個函式寫，同樣的輸入逐位元相同。
 //   每列每 64 個值一組：am = max |x|，inv = am > 0 ? 127 / am : 0，u = x·inv；q1 = rint(u)、e = (u − q1)·254、q2 = rint(e)、
 //   （片數 3 時）q3 = rint((e − q2)·254)，每一步都是明確捨入的運算（不會被併成 FMA）；

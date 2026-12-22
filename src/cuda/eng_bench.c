@@ -1,4 +1,4 @@
-// qwenark engine：各段的時間與讀取量（SALMON_KBENCH / sm_engine_kbench）。
+// CUDA engine：各段的時間與讀取量（SALMON_KBENCH / sm_engine_kbench）。
 // 每一段單獨 capture 成一個 graph（遮罩 kb_mask 只編碼那一段，40 層全部），連續重播 reps 次取平均；
 // 讀取量用權重的實際位元組（routed expert 用每層 8 個的平均），得到每段的 µs / token、GB / token 與有效頻寬。
 #include "eng_core.h"

@@ -1,4 +1,4 @@
-// qwenark kvis：非因果全注意力（flash 的寫法，記憶體 O(N)；數值定義見 kvis.h）。
+// kvis：非因果全注意力（flash 的寫法，記憶體 O(N)；數值定義見 kvis.h）。
 //
 // CTA = 一個 head × NW·16 個 query（warp = 16 列），key 依序每 BKV 個一塊、cp.async 雙緩衝（K hi、K lo、V hi、V lo 各 [BKV][72]，
 // 列距 144 B：ldmatrix 的 8 列落在不同 bank，不用交錯）。Q 片段直接從 global 讀進暫存器（每個 CTA 只讀一次）。

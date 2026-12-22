@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+The project is now **salmon-engine**: qwental (Metal, this repository up to 1.8.0) and qwenark (CUDA, DGX Spark) merged into one Qwen4-35B-A3B engine. The entries for 1.8.0 and earlier keep the names they were written with.
+
+- Server binary: `qwental-serve` / `qwenark-serve` → `salmon-serve`.
+- Environment variables: `QW_*` → `SALMON_*`. The old names are not read.
+- C identifiers: `qw_*` / `QW_*` → `sm_*` / `SM_*`.
+- systemd templates: `deploy/salmon-serve.service`, `deploy/salmon-serve.env.example`.
+- One GPU lock file for every script and make target: `~/salmon-engine-gpu.lock` (before, `~/qwenark/build/gpu.lock` and `~/qwenark-gpu.lock` did not exclude each other).
+- SSD cache files keep their format and fingerprint.
+
 ## 1.8.0 — 2026-11-26
 
 Faster idle follow-ups, cold long prefills and greedy prose, and a guard against NaN / inf. Engine output unchanged: default and INT8 outputs (greedy and seeded sampling, `build/run` and serve) match 1.7.4 bit for bit, and cached / concurrent output still matches running alone (cache fuzz 0 mismatches).

@@ -1,4 +1,4 @@
-// qwenark refcmp：CUDA engine 與 qwental 1.8.0 的黃金參考（tests/ref/README.md，檔案在 refs/）比對。
+// refcmp：CUDA engine 與 v1.8.0 的黃金參考（tests/ref/README.md，檔案在 refs/）比對。
 // 用法：build/refcmp [--refs refs] [--prompts tests/ref/prompts] [模式 …]
 //   trace    prompt 1 的逐層 trace（位置 0、27、28）：每層殘差流、子層輸出、router 的最大誤差
 //   logits   三個 prompt 的 dec logits（prompt 逐 token 餵、之後餵參考的 8 個 greedy token）：top-1、KL、max |Δ|
@@ -10,9 +10,9 @@
 //            之後的 logits 也對 decode（top-1、KL）。驗證是 nb 列一起算，與 decode 只差捨入
 //            p1_zh 與 3000 個 token（> 2048，稀疏 QSA）兩種 context
 //   long     長 context（refs/long 的 8K–47K，code / en / zh）：L − 64 個 token 一次 prefill、之後 decode 63 個，64 列 logits 對
-//            qwental 的 def 參考：top-1、KL、PPL（要 SALMON_CTX ≥ 48192）。long=code_8192,en_32768 只跑指定的
+//            v1.8.0 的 def 參考：top-1、KL、PPL（要 SALMON_CTX ≥ 48192）。long=code_8192,en_32768 只跑指定的
 //   spec     DFlash2 推測解碼：refs/spec 的 p1_zh、p2_en、p3_code、long_code greedy 生成 SPEC_N（512）個 token，推測 == 不推測（逐 token）；
-//            另印與 qwental 輸出（<p>.auto.dump 的 S 行）第一個不同的位置、每輪平均 token 數、tok/s（SPEC_REP 次）。
+//            另印與 v1.8.0 輸出（<p>.auto.dump 的 S 行）第一個不同的位置、每輪平均 token 數、tok/s（SPEC_REP 次）。
 //            spec=p2_en,p3_code 只跑指定的；long_code 要 SALMON_CTX ≥ 33000
 //   pfdet=N  4096 個 token prefill + decode 32 步跑 N 次，logits 逐位元與多數結果相同（決定性）
 //            加 pfdet_steps=K 改 decode 步數；K=0 只做 prefill，比最後一個位置的 logits
@@ -232,7 +232,7 @@ static void mode_ppl(sm_engine *e) {
 // ---------------------------------------------------------------- prefill（kpf；SALMON_PF_FMT 選格式）
 //   refs：prompt 一次 prefill，之後 decode 參考的 greedy token，logits 對 dec 參考（top-1、KL < 0.01）
 //   分段：同一段 token 一次 prefill 與在 64 的倍數處分段 prefill，最後的 logits 與之後 decode 4 步逐位元相同
-//   ppl ：q300 每個計分位置 i 各從頭一次 prefill ids[0 … i]，對 qwenark 的 decode 版 PPL（門檻 0.5%；另列 qwental 參考 1.3207）
+//   ppl ：q300 每個計分位置 i 各從頭一次 prefill ids[0 … i]，對 salmon-engine 的 decode 版 PPL（門檻 0.5%；另列 v1.8.0 參考 1.3207）
 static int pf_run(sm_engine *e, const int32_t *ids, const int *cut, int ncut, float *out, int ndec) {
     sm_engine_reset(e);
     const float *lg = NULL;
@@ -317,8 +317,8 @@ static void mode_prefill(sm_engine *e) {
     }
     int dn = 0;
     const double ppl = exp(s / cnt), ref = 1.3207488470980695, dec = exp(dec_nll(e, &dn));
-    printf("## q300 PPL（每個位置各一次 prefill）\n%d 個 token 計分：mean NLL %.5f，PPL %.4f；qwenark decode 版 %.4f（差 %+.2f%%，門檻 0.5%%）；"
-           "qwental 參考 %.4f（差 %+.2f%%）；%.1f 秒\n", cnt, s / cnt, ppl, dec, (ppl / dec - 1) * 100, ref, (ppl / ref - 1) * 100, sm_now() - t0);
+    printf("## q300 PPL（每個位置各一次 prefill）\n%d 個 token 計分：mean NLL %.5f，PPL %.4f；salmon-engine decode 版 %.4f（差 %+.2f%%，門檻 0.5%%）；"
+           "v1.8.0 參考 %.4f（差 %+.2f%%）；%.1f 秒\n", cnt, s / cnt, ppl, dec, (ppl / dec - 1) * 100, ref, (ppl / ref - 1) * 100, sm_now() - t0);
     if (!(fabs(ppl / dec - 1) < 0.005)) FAILS++;
 }
 
@@ -412,7 +412,7 @@ static bool coll_cb(void *c, int32_t t) {
     if (x->n < x->max) x->t[x->n++] = t;
     return true;
 }
-// qwental 的 dump：S 行（生成的 token）、R 行數與接受數合計
+// v1.8.0 的 dump：S 行（生成的 token）、R 行數與接受數合計
 static int qt_dump(const char *p, int32_t *out, int max, int *rounds, int *acc) {
     char path[1024];
     snprintf(path, sizeof path, "%s/spec/%s.auto.dump", REFS, p);
@@ -471,7 +471,7 @@ static void mode_spec(sm_engine *e, const char *only) {
             int qd = 0;
             while (qd < qn && qd < cb.n && q[qd] == b[qd]) qd++;
             printf("%s（prompt %d）：%s，生成 %d / %d 個%s；不推測 %.1f tok/s、推測 %.1f tok/s（%.2f×）；%d 輪、每輪 %.2f 個 token、接受 %.2f；"
-                   "qwental：%d 輪、每輪 %.2f、接受 %.2f，輸出相同到第 %d 個\n",
+                   "v1.8.0：%d 輪、每輪 %.2f、接受 %.2f，輸出相同到第 %d 個\n",
                    P[p], np, same ? "相同" : "❌ 不同", cb.n, ca.n, same ? "" : "（第一個不同的位置見下）", s0.gen / s0.gen_ms * 1e3,
                    s1.gen / s1.gen_ms * 1e3, (s1.gen / s1.gen_ms) / (s0.gen / s0.gen_ms), s1.rounds, s1.rounds ? (double)s1.gen / s1.rounds : 0.0,
                    s1.rounds ? (double)s1.accepted / s1.rounds : 0.0, qr, qr ? (double)qn / qr : 0.0, qr ? (double)qa / qr : 0.0, qd);
@@ -647,7 +647,7 @@ static void mode_verify(sm_engine *e) {
     free(L);
 }
 
-// ---------------------------------------------------------------- 長 context 對 qwental（refs/long）
+// ---------------------------------------------------------------- 長 context 對 v1.8.0（refs/long）
 // 診斷：top-1 與第二名的 logit 差
 static double margin(const float *l, int *top) {
     int a = argmax(l), b = a ? 0 : 1;
@@ -658,7 +658,7 @@ static double margin(const float *l, int *top) {
 static void mode_long(sm_engine *e, const char *only) {
     static const char *D[3] = {"code", "en", "zh"};
     static const int LS[3] = {8192, 32768, 48128};
-    printf("## 長 context（L − 64 個 token 一次 prefill、之後 decode 63 個；對 qwental def）\n"
+    printf("## 長 context（L − 64 個 token 一次 prefill、之後 decode 63 個；對 v1.8.0 def）\n"
            "| prompt | top-1 相同 | KL 平均 | KL 最大 | PPL ours | PPL ref | PPL 差 | prefill 秒 |\n|---|---|---|---|---|---|---|---|\n");
     int32_t *ids = malloc(sizeof(int32_t) * 65536);
     float *got = malloc((size_t)V * 4);
@@ -679,7 +679,7 @@ static void mode_long(sm_engine *e, const char *only) {
             if (!lg) { printf("%s：prefill 失敗\n", nm); FAILS++; free(ref); free(rn); continue; }
             int top = 0;
             double ks = 0, km = 0, ns = 0, rs = 0;
-            // 診斷（REFCMP_V）：qwental 的 int8 參考當雜訊底線；每列 KL、兩邊 top-2 差；REFCMP_PFROWS 用 prefill 重算指定列
+            // 診斷（REFCMP_V）：v1.8.0 的 int8 參考當雜訊底線；每列 KL、兩邊 top-2 差；REFCMP_PFROWS 用 prefill 重算指定列
             const int dv = getenv("REFCMP_V") != NULL;
             char i8p[1024];
             snprintf(i8p, sizeof i8p, "%s/long/%s.int8.logits.bin", REFS, nm);

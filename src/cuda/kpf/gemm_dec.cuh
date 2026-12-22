@@ -1,4 +1,4 @@
-// qwenark kpf：GEMM 用的快速 GGUF 解碼：區塊 b 的第 o 組 8 個值 → 8 個 FP16（uint4，低位 = 第 0 個）。
+// kpf：GEMM 用的快速 GGUF 解碼：區塊 b 的第 o 組 8 個值 → 8 個 FP16（uint4，低位 = 第 0 個）。
 // 整數量化值用「0x64XX 魔數」直接變成 FP16（1024 + q，不經 I2F），再 hsub2 / hmul2（或 hfma2）乘上子區塊 scale：
 //   每對值 1 次 prmt + 1 次 hsub2 + 1 次 hmul2。子區塊 scale 以 FP32 算好後轉成 FP16（相對誤差 ≤ 2⁻¹¹，與 FP16 tile 的捨入同級；
 //   測試用 float64 的精確權重比對，見 tests/kpf/gemm_check.py）。其他型別退回 kq::dec8 + 轉 FP16。

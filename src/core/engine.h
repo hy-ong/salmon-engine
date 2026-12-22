@@ -1,10 +1,10 @@
-// qwenark: imported from qwental v1.8.0 (src/engine.h, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
-// Qwental 推論 engine（目前：decode 路徑，一次一個 token；prompt 也逐個 token 餵入）
+// from v1.8.0 (src/engine.h, tag v1.8.0 = 7ca8eec).
+// 推論 engine 的 API（目前：decode 路徑，一次一個 token；prompt 也逐個 token 餵入）
 // 後端無關：serve.c / run.c 只經由這個檔用引擎，連結時選後端（src/cuda/engine_cuda.c；Metal 還沒寫，見 src/metal/engine_metal.c）。
 #pragma once
 
-#define SM_VERSION "0.1.0" // qwenark 的版本（qwental 基準：1.8.0）
-#define SM_BASE_VERSION "qwental 1.8.0"
+#define SM_VERSION "0.1.0" // CUDA 引擎沿用的版本號；合併後的第一版是 2.0.0，發版時才改
+#define SM_BASE_VERSION "v1.8.0"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -13,7 +13,7 @@
 
 typedef struct sm_engine sm_engine;
 
-// 開啟模型目錄（qwental：權重 mmap 後直接包成 Metal buffer；qwenark：O_DIRECT 讀進 cudaMalloc）。max_ctx：最多幾個 token。
+// 開啟模型目錄（v1.8.0：權重 mmap 後直接包成 Metal buffer；CUDA：O_DIRECT 讀進 cudaMalloc）。max_ctx：最多幾個 token。
 sm_engine *sm_engine_open(const char *model_dir, int max_ctx, char *err, size_t errlen);
 void sm_engine_close(sm_engine *e);
 const char *sm_engine_backend_name(void); // "cuda" / "metal"（/status 的 profile）
@@ -65,7 +65,7 @@ typedef struct {
 enum { SM_FIN_STOP, SM_FIN_LENGTH, SM_FIN_CALLBACK, SM_FIN_CTX, SM_FIN_YIELD, SM_FIN_ERROR = -1 };
 int sm_engine_generate_ex(sm_engine *e, const int32_t *prompt, int np, const sm_gen *g, sm_tok_cb cb, void *ctx, sm_gen_stats *st);
 void sm_engine_reset(sm_engine *e); // 回到空的 context
-// qwenark: 後端還不能生成時回傳原因（例如 M0 的空殼 engine），可以生成時回傳 NULL
+// 後端還不能生成時回傳原因（例如 M0 的空殼 engine），可以生成時回傳 NULL
 const char *sm_engine_backend_error(const sm_engine *e);
 void sm_engine_set_cache_dir(sm_engine *e, const char *dir); // 持久化前綴快取的目錄
 

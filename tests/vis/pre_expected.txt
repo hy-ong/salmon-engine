@@ -1,5 +1,5 @@
 # name status src_w src_h w h tokens h64(HF resized, HWC) h64(HF pixel_values f32)
-# status: ok | 16bit | format | aspect | decode   (HF behaviour; qwenark rejects 16-bit PNG and non-JPEG/PNG)
+# status: ok | 16bit | format | aspect | decode   (HF behaviour; salmon-engine rejects 16-bit PNG and non-JPEG/PNG)
 big_5000x4000.jpg ok 5000 4000 4576 3648 16302 c054d34733bf9ff7 344dcf41f701ea50
 cmyk_90x70.jpg ok 90 70 320 256 80 3e4596a51a451f4f 347010ab08b58f49
 exact_256x256.png ok 256 256 256 256 64 6f656aa31010ec03 0bd456d8d20f24ba

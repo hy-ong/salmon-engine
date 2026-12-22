@@ -1,5 +1,5 @@
-// qwenark: imported from qwental v1.8.0 (tools/serve.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
-// qwenark HTTP server（qwenark: 原本是 Qwental 的 server；engine 換成 CUDA 版）：Anthropic Messages API（/v1/messages，含串流）與 OpenAI Chat Completions（/v1/chat/completions）
+// from v1.8.0 (tools/serve.c, tag v1.8.0 = 7ca8eec).
+// HTTP server（源自 v1.8.0；engine 在連結時選後端）：Anthropic Messages API（/v1/messages，含串流）與 OpenAI Chat Completions（/v1/chat/completions）
 // 預設最多 16 個請求同時進行（--parallel N 改上限，最多 64；--parallel 1 = 一次一個）。
 // 照當下的請求數與實測速度自動選推測解碼（輪流，≤ 3 個對話時才考慮；SALMON_PAR_SLICE_MAX）或一起 decode（超過 8 個時分組），
 // 一起 decode 的 greedy 輸出與單獨跑逐位元相同（推測解碼的驗證只差捨入，near-tie 處可能分岔）。
@@ -9,13 +9,13 @@
 // 一段約 SALMON_PAR_CHUNK_MS（預設 200）、兩段之間生成至少 max(一段的時間, SALMON_PAR_DECODE_MS（預設 200）)；系統可用記憶體低於
 // SALMON_MEM_LEVEL_MIN %（預設 20）時逐一釋放閒置的 slot。同時在 prefill、共用至少 SALMON_COAL_MIN（預設 2048，0 = 關）個 token 前綴的 prompt
 // 只算一次共用的部分，其他的從那個 slot 複製（coal_plan）。
-// 用法：build/qwenark-serve [--model models/qwen4-ultra] [--port 8080] [--ctx 131072] [--host 127.0.0.1] [--slots 3] [--cache-dir cache] [--stats-file PATH] [--parallel [N]] [--version]
+// 用法：build/salmon-serve [--model models/qwen4-ultra] [--port 8080] [--ctx 131072] [--host 127.0.0.1] [--slots 3] [--cache-dir cache] [--stats-file PATH] [--parallel [N]] [--version]
 // --model：模型目錄（預設 models/qwen4-ultra），src/core/model.c 依目錄內容分辨兩種：
 //   官方：Strata 官方 Qwen4-35B-A3B 的 *Ultra.strata、*MTP.strata、*PLE-Q8_0.gguf（tokenizer 用 tokenizer/tokenizer.json；+ 可選的 *Vision.strata：圖片輸入）；
 //   GGUF：qwen4exp 的 GGUF 主檔（例如 OpenUncensored 的 Qwen4-35B-A3B-Uncensored-Q8_0.gguf）+ 可選的 mtp-*.gguf（+ 可選的 mmproj：圖片輸入），
 //   tokenizer 用主檔內建的（與官方 tokenizer.json 相同：tools/tokcheck.c 的 --cmp）。chat template 兩者都用 src/core/chat.c。
 // --gguf DIR：舊選項，現在等同 --model DIR（以前只設 SALMON_GGUF：影響 tokenizer 來源、權重大小估計與狀態文字，不載權重）。
-// --int8、--int8-qk、--int8-hyper、--fast-head、--exact-spec：qwental 的選項，CUDA engine 沒有實作（從來沒有作用）；照舊接受但忽略，並印一行說明。
+// --int8、--int8-qk、--int8-hyper、--fast-head、--exact-spec：v1.8.0 的選項，CUDA engine 沒有實作（從來沒有作用）；照舊接受但忽略，並印一行說明。
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
@@ -43,14 +43,14 @@
 #include "sysstat.h"
 
 #define SM_MODEL_ID "qwen4-35b-a3b" // 官方模型在 /v1/models 與 /status 的模型名稱
-// /v1/models 與 /status 的模型名稱、顯示名稱與 profile：官方 = SM_MODEL_ID / "Qwen4 35B A3B (qwenark)" / 後端名稱（cuda、metal）；
-// GGUF 模型 = 主檔檔名去掉 .gguf（只留英數與 . _ -）/ "<名稱> (GGUF, qwenark)" / gguf（main 載入後設定）
-static char MODEL_ID[128] = SM_MODEL_ID, MODEL_NAME[192] = "Qwen4 35B A3B (qwenark)";
+// /v1/models 與 /status 的模型名稱、顯示名稱與 profile：官方 = SM_MODEL_ID / "Qwen4 35B A3B (salmon-engine)" / 後端名稱（cuda、metal）；
+// GGUF 模型 = 主檔檔名去掉 .gguf（只留英數與 . _ -）/ "<名稱> (GGUF, salmon-engine)" / gguf（main 載入後設定）
+static char MODEL_ID[128] = SM_MODEL_ID, MODEL_NAME[192] = "Qwen4 35B A3B (salmon-engine)";
 static const char *PROFILE = "";
 static const char dashboard_html[] = { // GET /dashboard（與 /）：即時狀態頁（讀 /status）
 #if defined(__has_embed)
 #embed "dashboard.html"
-#else // qwenark: gcc 13 沒有 #embed：Makefile 把 dashboard.html 轉成位元組清單（build/dashboard_html.inc）
+#else // gcc 13 沒有 #embed：Makefile 把 dashboard.html 轉成位元組清單（build/dashboard_html.inc）
 #include "dashboard_html.inc"
 #endif
 };
@@ -64,7 +64,7 @@ static sm_engine *E;
 static const char NF_MSG[] = "non-finite logits (NaN/inf); conversation state discarded, retry the request";
 static const char *srv_eng_err(int sid, const char *msg) {
     if (sm_engine_par_bad(E, sid)) return NF_MSG;
-    const char *be = sm_engine_backend_error(E); // qwenark: 後端還不能生成時回報原因（M0 的 CUDA engine 是空殼）
+    const char *be = sm_engine_backend_error(E); // 後端還不能生成時回報原因（M0 的 CUDA engine 是空殼）
     return be ? be : msg;
 }
 static sm_tok *TK;
@@ -77,7 +77,7 @@ static int CTX;
 // engine 在下一個 token / prefill 段之間看到 dead 就結束這個請求（GPU 停下、slot 放出來）。
 // 連線執行緒閒著時（排隊、prefill、tool call 還在緩衝）每 PING_S 秒送一個 keepalive，並檢查用戶端是否已經斷線
 enum { PING_S = 10, SNDTIMEO_S = 30, RCVTIMEO_S = 30, REQ_DEADLINE_S = 300 };
-static size_t BODY_MAX = (size_t)256 << 20; // request body 上限（百萬 token 的對話也還有餘裕）；qwenark: --max-body-mb 可調（內嵌圖片也算在裡面）
+static size_t BODY_MAX = (size_t)256 << 20; // request body 上限（百萬 token 的對話也還有餘裕）；--max-body-mb 可調（內嵌圖片也算在裡面）
 #define HDR_MAX ((size_t)1 << 20)
 #define OUT_MAX ((size_t)64 << 20)
 typedef struct {
@@ -348,7 +348,7 @@ static void anth_close_block(gen_ctx *g) {
     if (!g->open_type) return;
     sbuf d = {0};
     if (g->open_type == 1) { // thinking 區塊需要 signature
-        sb_printf(&d, "{\"type\":\"content_block_delta\",\"index\":%d,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"qwenark\"}}", g->block - 1);
+        sb_printf(&d, "{\"type\":\"content_block_delta\",\"index\":%d,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"salmon-engine\"}}", g->block - 1);
         sse(g, "content_block_delta", &d);
         d.n = 0;
     }
@@ -580,7 +580,7 @@ typedef struct job {
     double t1st;       // 單獨跑（推測解碼一段跑完 prompt 與生成）時第一個 token 的時間：/status 在這段還沒回來前就能顯示 TTFT 與 decode 速度
     int brounds, bacc; // 一起推測解碼 / 並發 MTP 的輪數與接受的猜測數（/status、dashboard；單獨推測解碼的在 st.rounds / st.accepted）
     atomic_bool done; // engine 做完了（在 c->mu 裡設，之後 engine 不再碰這個 job）
-    // qwenark: 圖片（chat_begin 前處理好；engine 執行緒 submit → poll → get，prompt 每次送進引擎前 set_images，結束時 release）
+    // 圖片（chat_begin 前處理好；engine 執行緒 submit → poll → get，prompt 每次送進引擎前 set_images，結束時 release）
     int nvi;
     sm_vis_img **vpre; // 前處理好、還沒交給引擎的（submit 之後 NULL）
     int *vh;           // engine 的 handle（−1 = 還沒 submit）
@@ -594,7 +594,7 @@ typedef struct job {
 } job;
 
 // 思考收尾的 token（main 裡 tokenize 好）：到上限時同 Strata 的 REASONING_WRAP_UP，還在思考就停了時同 REASONING_CLOSE
-// qwenark: Qwen4 的 </think> 前後沒有換行（思考</think>回答）
+// Qwen4 的 </think> 前後沒有換行（思考</think>回答）
 static const char *WRAP_TEXT = "\n\nI have thought about this long enough; time to give my answer.</think>";
 static const char *CLOSE_TEXT = "</think>";
 static int32_t WRAP_IDS[64], CLOSE_IDS[16];
@@ -704,7 +704,7 @@ static int persist_offsets(const char *u, size_t n, size_t *offs) {
     return k;
 }
 
-// ---- qwenark: 圖片（vision）
+// ---- 圖片（vision）
 static bool VIS_OK;                   // 模型目錄有 vision 權重（main 啟動時查一次；HTTP 執行緒只讀）
 // 每張圖的 token 上限預設 4096（HF 是 16384）：encoder 是整張圖的全 attention，4096 → 1.74 s、16384 → 21.7 s，編碼期間別人的 decode 約慢一半
 // （INTERFACES 4.5 / 4.6 的 Spark 實測）；4096 涵蓋 2048×2048 以內的圖不縮小
@@ -873,7 +873,7 @@ static void job_free(job *j) {
     free(j);
 }
 
-// qwenark: 帶圖片的請求（HTTP 執行緒）：base64 → probe（token 數）→ context 檢查 → 前處理（解碼、resize、sha）→ token id。
+// 帶圖片的請求（HTTP 執行緒）：base64 → probe（token 數）→ context 檢查 → 前處理（解碼、resize、sha）→ token id。
 // 成功回 true（*np、*ids；j->nvi… 設好）；失敗時已回應錯誤（4xx / 5xx），回 false。context 超過時回 true、ids 只計數（呼叫端照舊回 400）
 static bool vis_begin(job *j, conn *c, const chat_req *r, const sbuf *prompt, int *np, int32_t **ids) {
     const int n = r->nimg;
@@ -990,7 +990,7 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
         ids = np > 0 ? malloc(sizeof(int32_t) * (size_t)np) : NULL;
         if (ids) sm_tok_encode(TK, prompt.p, prompt.n, ids, np);
         tok_unlock();
-    } else if (!vis_begin(j, c, &r, &prompt, &np, &ids)) { // qwenark: 圖片（錯誤已回應）
+    } else if (!vis_begin(j, c, &r, &prompt, &np, &ids)) { // 圖片（錯誤已回應）
         sb_free(&prompt);
         chat_free(&r);
         js_free(b);
@@ -1011,7 +1011,7 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
         return NULL;
     }
     const char *model = js_str(b, "model"); // 回應裡照抄請求的模型名稱（claude-haiku-… 等都接受）
-    j->g = (gen_ctx){.c = c, .stream = js_bool(b, "stream", false), .openai = openai, .model = model && *model ? model : "qwenark"};
+    j->g = (gen_ctx){.c = c, .stream = js_bool(b, "stream", false), .openai = openai, .model = model && *model ? model : "salmon-engine"};
     gen_id(j->g.id, openai ? "chatcmpl-" : "msg_");
     chat_parser_init(&j->g.parser, r.thinking, r.tools);
     int max_tokens = (int)js_num(b, "max_tokens", openai ? js_num(b, "max_completion_tokens", 32768) : 4096);
@@ -1069,7 +1069,7 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
             int k = 0;
             tok_lock();
             for (int i = 0; i < np && k < no; i++) {
-                // qwenark: 圖片的虛擬 id（負數）在拿掉標記的文字裡是一個 "<|image_pad|>"（13 個位元組）：算在每張圖的第一個 id
+                // 圖片的虛擬 id（負數）在拿掉標記的文字裡是一個 "<|image_pad|>"（13 個位元組）：算在每張圖的第一個 id
                 const size_t l = ids[i] < 0 ? (i && ids[i - 1] == ids[i] ? 0 : 13) : (size_t)sm_tok_decode1(TK, ids[i], tb);
                 while (k < no && acc + l > offs[k]) {
                     if (i >= 1024 && i < np && (!npersist || persist[npersist - 1] != i)) persist[npersist++] = i;
@@ -1280,7 +1280,7 @@ static void chat_end(job *j) {
             if (gg->think.n) {
                 sb_puts(&o, "{\"type\":\"thinking\",\"thinking\":");
                 sb_json_str(&o, gg->think.p, gg->think.n, false);
-                sb_puts(&o, ",\"signature\":\"qwenark\"}");
+                sb_puts(&o, ",\"signature\":\"salmon-engine\"}");
                 k++;
             }
             if (gg->text.n) {
@@ -1329,8 +1329,8 @@ static void handle_chat(conn *c, const char *body, size_t blen, bool openai) {
     j->rng = j->gp.seed;
     j->t0 = sm_now(); // 單一請求：沒有排隊
     int fin = SM_FIN_LENGTH;
-    bool vskip = false; // qwenark: 圖片編碼失敗 / 編碼中斷線：不生成
-    if (j->nvi) { // qwenark: 圖片編碼（這個執行緒就是 engine 執行緒）；用戶端斷線就停
+    bool vskip = false; // 圖片編碼失敗 / 編碼中斷線：不生成
+    if (j->nvi) { // 圖片編碼（這個執行緒就是 engine 執行緒）；用戶端斷線就停
         int code = 0, v;
         while ((v = vis_step(j, &code)) == 0 && !conn_dead(c)) {
             const struct timespec ts = {0, 1000000};
@@ -1508,7 +1508,7 @@ static bool rej_overdue(unsigned long long h, double now, double limit) {
 
 static void st_retire(job *j); // /status：生成的 token 數從 active 移到 output_tokens（下面）
 static void par_done(job *j, int fin) {
-    vis_release(j); // qwenark: 這個請求的 prompt 不會再算了
+    vis_release(j); // 這個請求的 prompt 不會再算了
     j->fin = fin;
     j->st.gen = j->got;
     j->st.gen_ms = (sm_now() - j->tg0) * 1e3;
@@ -2075,7 +2075,7 @@ static int vspec_round(job **bj, int nb, job **out) {
     int *accp = acc, *r0p = r0, *ndp = nd;
     int32_t *nxp = nx, (*drp)[8] = dr;
     job **bjp = bj;
-    #pragma omp parallel for schedule(dynamic, 1) // qwenark: dispatch_apply → OpenMP
+    #pragma omp parallel for schedule(dynamic, 1) // dispatch_apply → OpenMP
     for (int i = 0; i < nb; i++)
         accp[i] = sm_engine_spec_accept(lg + (size_t)r0p[i] * SM_VOCAB, drp[i], ndp[i], &bjp[i]->gp, &bjp[i]->rng, &nxp[i]);
     if (sm_engine_par_vaccept(E, acc, nx)) return -1;
@@ -2541,7 +2541,7 @@ static void lt_init(const char *path) { // 載入；path NULL = 不保留
         fprintf(stderr, "[stats] 累計（%s）：%lld 個請求、prompt %lld 個 token、生成 %lld 個 token；%d 天的紀錄\n", LT_PATH, b.done, b.in, b.out, lt_nd);
 }
 // 每 30 秒存一次；SIGTERM / SIGINT 先存再照預設行為結束（launcher 用 SIGTERM 停 server）。沒有保留時什麼都不裝
-// qwenark: dispatch timer / signal source → plat_timer_start（背景執行緒）與 plat_sigwait_start（main 先擋掉 signal，
+// dispatch timer / signal source → plat_timer_start（背景執行緒）與 plat_sigwait_start（main 先擋掉 signal，
 // 之後的執行緒都繼承，只有 sigwait 執行緒收得到；I/O 不在 signal handler 裡做）
 static void lt_tick(void *ctx) { (void)ctx; lt_save(false); }
 static void lt_on_signal(int sig, void *ctx) {
@@ -2618,11 +2618,11 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
     sb_printf(&o, "{\"version\":\"%s\",\"profile\":\"%s\",\"uptime_s\":%.0f,\"parallel\":%d,\"done\":%lld,\"prompt_tokens\":%lld,"
                   "\"cached_tokens\":%lld,\"output_tokens\":%lld,\"queued\":%d,\"cancelled\":%lld,\"errors\":%lld",
               SM_VERSION, PROFILE, sm_now() - T_START, PAR, st_done, st_in, st_cached, out, queued, st_cancel, st_err);
-    // qwenark: 圖片輸入：能不能用、每張圖的 token 上限、收到的圖片數與它們佔的 token 數
+    // 圖片輸入：能不能用、每張圖的 token 上限、收到的圖片數與它們佔的 token 數
     sb_printf(&o, ",\"vision\":{\"available\":%s,\"image_max_tokens\":%d,\"images\":%lld,\"image_tokens\":%lld,\"encoded\":%lld,\"cache_hits\":%lld}",
               VIS_OK ? "true" : "false", IMG_MAX_TOKENS, __atomic_load_n(&st_img, __ATOMIC_RELAXED), __atomic_load_n(&st_img_tok, __ATOMIC_RELAXED),
               __atomic_load_n(&st_vis_enc, __ATOMIC_RELAXED), __atomic_load_n(&st_vis_hit, __ATOMIC_RELAXED));
-    // 系統記憶體（dashboard 顯示 swap 警告）：mem_level = 可用 %（qwenark: MemAvailable / MemTotal），swap_used_gb = 已用 swap
+    // 系統記憶體（dashboard 顯示 swap 警告）：mem_level = 可用 %（MemAvailable / MemTotal），swap_used_gb = 已用 swap
     if (getenv("SALMON_VERIFY_REUSE")) { // 重用狀態的自我檢查（SALMON_VERIFY_REUSE）的累計
         int v[5];
         sm_engine_par_verify_stats(E, v);
@@ -2737,7 +2737,7 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
     respond(c, 200, "application/json", o.p, o.n);
     sb_free(&o);
 }
-static job *vw[SM_PAR_MAX]; // qwenark: 等圖片編碼的請求（engine 執行緒；已經離開佇列、還沒選 slot）
+static job *vw[SM_PAR_MAX]; // 等圖片編碼的請求（engine 執行緒；已經離開佇列、還沒選 slot）
 static int nvw;
 static void *par_loop(void *arg) {
     (void)arg;
@@ -2792,7 +2792,7 @@ static void *par_loop(void *arg) {
             if (!q_head) q_tail = NULL;
         }
         pthread_mutex_unlock(&q_mu);
-        { // qwenark: 帶圖片的請求先編碼（每圈推進一點，別人照常 decode / prefill）；都好了才選 slot、開始 prefill
+        { // 帶圖片的請求先編碼（每圈推進一點，別人照常 decode / prefill）；都好了才選 slot、開始 prefill
             job *in[2 * SM_PAR_MAX];
             int nin = 0, keep = 0;
             for (int i = 0; i < nvw; i++) in[nin++] = vw[i];
@@ -3128,7 +3128,7 @@ static void handle_count(conn *c, const char *body, size_t blen) {
         tok_lock(); // engine 執行緒同時在 decode（tokenizer 有共用的快取）
         np = sm_tok_encode(TK, prompt.p, prompt.n, NULL, 0);
         tok_unlock();
-    } else { // qwenark: 圖片：每張 N + 2 個（N 由檔頭算，不必解碼像素）
+    } else { // 圖片：每張 N + 2 個（N 由檔頭算，不必解碼像素）
         const int n = r.nimg;
         uint8_t **bytes = calloc((size_t)n, sizeof *bytes);
         size_t *nb = calloc((size_t)n, sizeof *nb);
@@ -3164,7 +3164,7 @@ static void handle_count(conn *c, const char *body, size_t blen) {
 static void serve_conn(int fd, bool par) {
     const int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-#ifdef SO_NOSIGPIPE // qwenark: Linux 沒有 SO_NOSIGPIPE；main 已經 signal(SIGPIPE, SIG_IGN)
+#ifdef SO_NOSIGPIPE // Linux 沒有 SO_NOSIGPIPE；main 已經 signal(SIGPIPE, SIG_IGN)
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
     const struct timeval rt = {.tv_sec = RCVTIMEO_S}, st = {.tv_sec = SNDTIMEO_S};
@@ -3189,7 +3189,7 @@ static void serve_conn(int fd, bool par) {
         else if (get && (!strcmp(p, "/v1/models") || !strcmp(p, "/models"))) {
             char m[512];
             snprintf(m, sizeof m, "{\"object\":\"list\",\"data\":[{\"id\":\"%s\",\"object\":\"model\",\"type\":\"model\",\"display_name\":\"%s\","
-                     "\"input_modalities\":[\"text\"%s]}]}", // qwenark: 有 vision 權重時多 "image"
+                     "\"input_modalities\":[\"text\"%s]}]}", // 有 vision 權重時多 "image"
                      MODEL_ID, MODEL_NAME, VIS_OK ? ",\"image\"" : "");
             respond(&c, 200, "application/json", m, strlen(m));
         } else if (!strcmp(p, "/health")) respond(&c, 200, "application/json", "{\"ok\":true}", 11);
@@ -3224,11 +3224,11 @@ int main(int argc, char **argv) {
     const char *host = "127.0.0.1", *cache_dir = "cache"; // 持久化前綴快取（SSD），"" = 不用
     const char *stats_file = NULL; // 累計數字的檔案：NULL = cache_dir/stats.json（cache_dir 是 "" 時不保留），"" = 不保留
     for (int i = 1; i < argc; i++)
-        if (!strcmp(argv[i], "--version")) { printf("qwenark %s\n", SM_VERSION); return 0; }
+        if (!strcmp(argv[i], "--version")) { printf("salmon-engine %s\n", SM_VERSION); return 0; }
     for (int i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
-            printf("qwenark %s: Anthropic / OpenAI compatible server for Qwen4-35B-A3B on DGX Spark (GB10)\n\n"
-                   "usage: qwenark-serve [--model DIR] [--port 8080] [--host 127.0.0.1] [--ctx 131072]\n"
+            printf("salmon-engine %s: Anthropic / OpenAI compatible server for Qwen4-35B-A3B on DGX Spark (GB10)\n\n"
+                   "usage: salmon-serve [--model DIR] [--port 8080] [--host 127.0.0.1] [--ctx 131072]\n"
                    "                     [--cache-dir cache] [--stats-file PATH] [--parallel [N]] [--slots 3] [--anthropic-thinking on_request|always] [--version]\n\n"
                    "  --model DIR     model directory (default models/qwen4-ultra), either the official Strata files\n"
                    "                  (Ultra.strata, MTP.strata, PLE-Q8_0.gguf, tokenizer/) or a qwen4exp GGUF\n"
@@ -3247,10 +3247,10 @@ int main(int argc, char **argv) {
             return 0;
         }
     for (int i = 1; i < argc; i++) {
-        // qwental 的選項：CUDA engine 沒有實作（SALMON_INT8 / SALMON_LM_TC / SALMON_EXACT_SPEC 在 engine 沒有讀取者）。照舊接受（不吃掉下一個參數），只印說明
+        // v1.8.0 的選項：CUDA engine 沒有實作（SALMON_INT8 / SALMON_LM_TC / SALMON_EXACT_SPEC 在 engine 沒有讀取者）。照舊接受（不吃掉下一個參數），只印說明
         if (!strcmp(argv[i], "--int8") || !strcmp(argv[i], "--int8-qk") || !strcmp(argv[i], "--int8-hyper") || !strcmp(argv[i], "--fast-head") ||
             !strcmp(argv[i], "--exact-spec")) {
-            fprintf(stderr, "⚠️  %s 沒有作用（qwental 的選項，CUDA engine 沒有實作），忽略\n", argv[i]);
+            fprintf(stderr, "⚠️  %s 沒有作用（v1.8.0 的選項，CUDA engine 沒有實作），忽略\n", argv[i]);
             continue;
         }
         if (!strcmp(argv[i], "--parallel") && (i + 1 >= argc || argv[i + 1][0] < '0' || argv[i + 1][0] > '9')) { PAR = 16; continue; } // 不給數字：上限 16，實際幾路照當下請求數（要更多就給數字，最多 SM_PAR_MAX）
@@ -3264,7 +3264,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--cache-dir")) cache_dir = argv[i + 1];
         else if (!strcmp(argv[i], "--stats-file")) stats_file = argv[i + 1];
         else if (!strcmp(argv[i], "--parallel")) PAR = atoi(argv[i + 1]);
-        else if (!strcmp(argv[i], "--image-max-tokens")) { // qwenark: 圖片
+        else if (!strcmp(argv[i], "--image-max-tokens")) { // 圖片
             IMG_MAX_TOKENS = atoi(argv[i + 1]);
             if (IMG_MAX_TOKENS < SM_VIS_MIN_TOKENS || IMG_MAX_TOKENS > SM_VIS_MAX_TOKENS) {
                 fprintf(stderr, "❌ --image-max-tokens 要在 %d…%d 之間\n", SM_VIS_MIN_TOKENS, SM_VIS_MAX_TOKENS);
@@ -3321,14 +3321,14 @@ int main(int argc, char **argv) {
         for (; b[n] && n + 1 < sizeof MODEL_ID; n++) MODEL_ID[n] = isalnum((unsigned char)b[n]) || strchr("._-", b[n]) ? b[n] : '_';
         MODEL_ID[n] = 0;
         if (n > 5 && !strcmp(MODEL_ID + n - 5, ".gguf")) MODEL_ID[n - 5] = 0;
-        snprintf(MODEL_NAME, sizeof MODEL_NAME, "%s (GGUF, qwenark)", MODEL_ID);
+        snprintf(MODEL_NAME, sizeof MODEL_NAME, "%s (GGUF, salmon-engine)", MODEL_ID);
         PROFILE = "gguf";
     }
     TK = sm_tok_open_any(MODEL_DIR, gguf ? mm->gguf_path : NULL, err, sizeof err);
     if (!TK) { fprintf(stderr, "❌ %s\n", err); return 1; }
     IM_END = sm_tok_special(TK, "<|im_end|>");
     EOT = sm_tok_special(TK, "<|endoftext|>");
-    // qwenark: 圖片輸入（只看 vision 檔的檔頭；權重第一張圖才載入）。par_loop 還沒開：這裡就是 engine 執行緒
+    // 圖片輸入（只看 vision 檔的檔頭；權重第一張圖才載入）。par_loop 還沒開：這裡就是 engine 執行緒
     sm_vis_set_max_pixels(IMG_MAX_PIXELS); // probe / prep 之後只讀
     VIS_OK = sm_engine_vis_available(E) && sm_tok_special(TK, "<|vision_start|>") >= 0 && sm_tok_special(TK, "<|vision_end|>") >= 0;
     if (VIS_OK) fprintf(stderr, "vision：可以收圖片（JPEG / PNG，每張最多 %d 個 token、%.0f MB、%lld 像素）\n", IMG_MAX_TOKENS, IMG_MAX_BYTES / 1048576.0, IMG_MAX_PIXELS);
@@ -3344,7 +3344,7 @@ int main(int argc, char **argv) {
     SYS_CACHE_DIR = cache_dir;
     { // slot 的記憶體預算：SALMON_SLOT_MEM_GB，或「實體記憶體 − 權重檔 − 24 GB」（至少 4 GB；16 GB 時實測 swap 用滿）
         // 權重檔 = engine 實際開的檔：GGUF = 主檔 + MTP sidecar（主檔含留在 CPU 的 PLE 表）；
-        // Ultra = *Ultra.strata + *MTP.strata + *PLE-Q8_0.gguf（qwental 照 MLX 目錄算 *.safetensors，Ultra 目錄沒有，會算成 0）
+        // Ultra = *Ultra.strata + *MTP.strata + *PLE-Q8_0.gguf（v1.8.0 照 MLX 目錄算 *.safetensors，Ultra 目錄沒有，會算成 0）
         const unsigned long long mem = plat_mem_total();
         const char *wf[3] = {gguf ? mm->gguf_path : mm->ultra_path, gguf ? mm->gguf_mtp_path : mm->mtp_path, gguf ? NULL : mm->ple_tab.path};
         size_t w = 0;
@@ -3355,7 +3355,7 @@ int main(int argc, char **argv) {
         const double gb = getenv("SALMON_SLOT_MEM_GB") ? atof(getenv("SALMON_SLOT_MEM_GB")) : ((double)mem - (double)w - 24e9) / 1e9;
         SLOT_BUDGET = (size_t)((gb < 4 ? 4 : gb) * 1e9);
     }
-    // qwenark: 後端還不能生成（M0 的 CUDA engine 是空殼）時跳過所有預熱；server 照常啟動，生成請求回報錯誤原因
+    // 後端還不能生成（M0 的 CUDA engine 是空殼）時跳過所有預熱；server 照常啟動，生成請求回報錯誤原因
     const char *backend_err = sm_engine_backend_error(E);
     if (backend_err) fprintf(stderr, "⚠️  %s：跳過預熱，生成請求會回 500\n", backend_err);
     // 先跑一次短生成：把 prefill / 驗證用的 kernel 都編好
@@ -3419,7 +3419,7 @@ int main(int argc, char **argv) {
     if (sm_gpu_keepalive_start(sm_engine_gpu(E))) // 預熱之後才開（載入期間一直有工作）
         fprintf(stderr, "GPU keep-alive：閒置時每 %s ms，最多 %s 秒（SALMON_GPU_KEEPALIVE_MS=0 關掉）\n",
                 getenv("SALMON_GPU_KEEPALIVE_MS") ? getenv("SALMON_GPU_KEEPALIVE_MS") : "250", getenv("SALMON_GPU_KEEPALIVE_WINDOW_S") ? getenv("SALMON_GPU_KEEPALIVE_WINDOW_S") : "120");
-    fprintf(stderr, "qwenark %s：模型載入與預熱 %.1f 秒，context %d%s%s%s，監聽 http://%s:%d\n", SM_VERSION, sm_now() - t0, ctx,
+    fprintf(stderr, "salmon-engine %s：模型載入與預熱 %.1f 秒，context %d%s%s%s，監聽 http://%s:%d\n", SM_VERSION, sm_now() - t0, ctx,
             gguf ? "，GGUF " : "", gguf ? mm->gguf_path : "", gguf && !mm->has_mtp ? "（沒有 MTP sidecar）" : "", host, port);
     T_START = sm_now();
     lt_serving();

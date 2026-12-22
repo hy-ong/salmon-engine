@@ -174,9 +174,9 @@ Notes:
 - Raw data: `results.jsonl` (label `C-default`, seeds `q4conc20261208-n<N>-r<R>`), `logs/C-default.*` (run.log with round begin/end epochs and load, bench.log,
   launch.log, mem.tsv, health/status json). Driver `conc.sh`, summary `conc_summary.py` (prints this table), installer copy `upd0229/install.sh`.
 
-## qwenark at ec5850f (2026-12-11), same client and seeds
+## salmon-engine at ec5850f (2026-12-11), same client and seeds
 
-qwenark development commit **ec5850f** (pre-0.1.0 history, not part of this repository), measured on the same Spark on 2026-12-11 (11:10-11:22 UTC). Tree = `git archive ec5850f` (all 350 files md5-identical to the commit),
+salmon-engine (its CUDA backend, then a separate project named qwenark) at development commit **ec5850f** (pre-0.1.0 history, not part of this repository), measured on the same Spark on 2026-12-11 (11:10-11:22 UTC). Tree = `git archive ec5850f` (all 350 files md5-identical to the commit),
 built with `make -j6`. It reads the same official files from the table above: Ultra.strata and PLE-Q8_0.gguf (same sha256) and the **updated** MTP.strata
 (sha256 33251c4b…2248, the file of the concurrency sweep; Strata's A-default single-stream runs used the previous a88c15d2… file). bench.py, the corpora and vs_server.py
 (sha256 9e9b1e0d…) are byte-identical to the ones used above. The Strata columns are the figures above, not re-run. All GPU work under the shared GPU lock;
@@ -184,11 +184,11 @@ no other GPU process during the runs; nobody logged in.
 
 ### Single stream: bench.py (seed q4cmp20261208, the run_cfg.sh commands)
 
-Server with its defaults: `qwenark-serve --model models/qwen4-ultra --port 18590` (16 concurrent requests, ctx 131072, SSD prefix cache in an emptied `cache/`).
+Server with its defaults: `salmon-serve --model models/qwen4-ultra --port 18590` (then named `qwenark-serve`; 16 concurrent requests, ctx 131072, SSD prefix cache in an emptied `cache/`).
 `--cases short,concurrent,long,prefix --long-lens 4096,16384`, then `--cases long --long-lens 32768 --long-repeats 1 --no-warmup`; 0 errors, no reasoning text
 (`enable_thinking=false` works: 17*23 -> content only, 12 tokens; without it `reasoning_content`, 51 tokens).
 
-| metric | qwenark ec5850f | Strata A-default (MTP on) |
+| metric | salmon-engine ec5850f | Strata A-default (MTP on) |
 |---|---:|---:|
 | short code: TTFT (s) | **0.259** (n=3) | 0.631 |
 | short code: decode (tok/s) | **115.9** (runs 114.4 / 115.9 / 116.1) | 88.0 |
@@ -209,11 +209,11 @@ Server with its defaults: `qwenark-serve --model models/qwen4-ultra --port 18590
 | concurrent x4: slowest TTFT (s) / wall (s) | **0.79 / 5.36** | 3.23 / 13.33 |
 
 Single-stream decode vs Strata A-default: code +31.7% (115.9 vs 88.0), prose +20.2% (82.2 vs 68.4), long 4K / 16K / 32K +15.2% / +25.4% / +15.8%.
-qwenark keeps MTP on and its prefill fast at the same time (prefill 3.6x Strata A-default at 4K; also above A-mtpoff's 1790.5 / 1826.6 / 1812.6 tok/s).
+salmon-engine keeps MTP on and its prefill fast at the same time (prefill 3.6x Strata A-default at 4K; also above A-mtpoff's 1790.5 / 1826.6 / 1812.6 tok/s).
 
 ### vs_server.py (Anthropic `/v1/messages`), same command (`ONLY=prose,code,edit,long8k,long32k … vs_server.py URL LABEL 2`), pass0 / pass1
 
-| case | in | out | qwenark TTFT (s) | qwenark prefill | qwenark decode | Strata A-default decode |
+| case | in | out | salmon-engine TTFT (s) | salmon-engine prefill | salmon-engine decode | Strata A-default decode |
 |---|---:|---:|---:|---:|---:|---:|
 | prose | 57 | 400 | 0.13 / 0.13 | 426 / 449 | **70.7 / 70.4** | 66.3 / 60.7 |
 | code | 73 | 400 | 0.13 / 0.13 | 561 / 553 | **110.0 / 109.3** | 86.4 / 83.7 |
@@ -221,15 +221,15 @@ qwenark keeps MTP on and its prefill fast at the same time (prefill 3.6x Strata 
 | long8k | 10300 | 200 | 2.97 / 2.95 | 3467 / 3497 | 85.1 / 88.4 | not comparable |
 | long32k | 45269 | 200 | 12.55 / 12.55 | 3607 / 3607 | 84.6 / 89.9 | not comparable |
 
-long8k and long32k are not compared: vs_server.py builds them from the qwenark source files of the tree it runs in, so the ec5850f tree gives a different prompt
+long8k and long32k are not compared: vs_server.py builds them from the engine source files of the tree it runs in, so the ec5850f tree gives a different prompt
 (10300 / 45269 input tokens) than the `~/qwenark` tree used for Strata on 2026-12-08 (10241 / 44267). prose, code and edit are fixed texts (same input token counts).
 
 ### Concurrency sweep vs Strata C-default (bench.py `--cases concurrent --concurrency N --repeats 1 --seed q4conc20261208-n<N>-r<R>`)
 
-Server: `qwenark-serve --model models/qwen4-ultra --port 18590 --parallel 64 --cache-dir "" --stats-file ""`, one fresh server per round, R = 1-5, N = 1, 8, 16, 32, 64
-(N = 2 and 4 not measured). All requests succeeded (N of N), 256 tokens each, cached tokens 0. Per-round figures are in `docs/INFERD_QWEN4.md`.
+Server: `salmon-serve --model models/qwen4-ultra --port 18590 --parallel 64 --cache-dir "" --stats-file ""`, one fresh server per round, R = 1-5, N = 1, 8, 16, 32, 64
+(N = 2 and 4 not measured). All requests succeeded (N of N), 256 tokens each, cached tokens 0.
 
-| N | qwenark total tok/s (median of 5) | Strata total tok/s (median of 2) | qwenark / Strata | qwenark per-req decode | Strata per-req decode | qwenark TTFT median (s) | Strata TTFT median (s) |
+| N | salmon-engine total tok/s (median of 5) | Strata total tok/s (median of 2) | salmon-engine / Strata | salmon-engine per-req decode | Strata per-req decode | salmon-engine TTFT median (s) | Strata TTFT median (s) |
 |---:|---:|---:|---:|---:|---:|---:|---:|
 | 1 | **96.1** | 72.0 | 1.33x | **106.4** | 87.8 | **0.27** | 0.65 |
 | 8 | **240.6** | 77.4 | 3.11x | **36.3** | 11.3 | **1.18** | 3.62 |
@@ -237,4 +237,4 @@ Server: `qwenark-serve --model models/qwen4-ultra --port 18590 --parallel 64 --c
 | 32 | **366.5** | 93.0 | 3.94x | **14.5** | 6.2 | **3.01** | 27.40 |
 | 64 | **354.4** | 93.7 | 3.78x | **6.4** | 6.0 | **5.60** | 70.77 |
 
-Correctness of the measured build: `tests/q4_vs_strata.sh` defaults + `Q4_NB="16 32 64"` + `Q4_NB_MTP="16 32 64"`: 14 PASS, 0 FAIL (details in `docs/INFERD_QWEN4.md`).
+Correctness of the measured build: `tests/q4_vs_strata.sh` defaults + `Q4_NB="16 32 64"` + `Q4_NB_MTP="16 32 64"`: 14 PASS, 0 FAIL.

@@ -1,4 +1,4 @@
-// qwenark kpf：影子權重的 GEMM（INT8 / FP8 / NVFP4 / MXFP4，與 FP16 影子）的實體化。kernel 本體在 gemm.cuh。
+// kpf：影子權重的 GEMM（INT8 / FP8 / NVFP4 / MXFP4，與 FP16 影子）的實體化。kernel 本體在 gemm.cuh。
 #include "gemm.cuh"
 
 #ifndef KG_KBYL

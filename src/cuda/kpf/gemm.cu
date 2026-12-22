@@ -1,4 +1,4 @@
-// qwenark kpf：GEMM 的 C API（kpf_gemm.h）：檢查參數、選 tile、分派到 gemm_f16.cu / gemm_lp.cu。
+// kpf：GEMM 的 C API（kpf_gemm.h）：檢查參數、選 tile、分派到 gemm_f16.cu / gemm_lp.cu。
 #include <cuda_runtime.h>
 #include "gemm.cuh"
 

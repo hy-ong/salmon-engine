@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# qwenark: 從 Hugging Face 用 HTTP range 抓 safetensors 的部分 tensor，當 gguf_vs_ultra.py --hfref 的參考（GGUF 的直接來源）。
+# 從 Hugging Face 用 HTTP range 抓 safetensors 的部分 tensor，當 gguf_vs_ultra.py --hfref 的參考（GGUF 的直接來源）。
 # 抓：所有 mtp.*（MTP 由 OpenUncensored 修改過，Ultra 的 MTP 是 Qwen 原版，不能當參考），以及主模型裡 ≤ --max-bytes 的 tensor（norm、
 #     A_log、dt_bias、conv1d、router、in_proj_a/b、HC 等；Ultra 的 q_norm / k_norm / 最後的 hc_norm 不是原值）。
 # 每個 tensor 存成 <out>/<name>.raw 與 <name>.json（dtype、shape）。用法：tests/gguf/hf_ref_fetch.py REPO OUT [--max-bytes N]

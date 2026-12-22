@@ -1,6 +1,6 @@
 # Golden reference data from qwental 1.8.0 (milestone M1)
 
-Reference tensors for checking qwenark's CUDA decode path against qwental on the Mac.
+Reference tensors for checking salmon-engine's CUDA decode path against qwental on the Mac.
 
 - Engine: qwental **v1.8.0** (`5dcbf15`, worktree `qwental/build/wt-18`), Metal on an Apple M5 Max, plus the
   dump-only patch in `qwental-trace.patch` (described below).
@@ -10,7 +10,7 @@ Reference tensors for checking qwenark's CUDA decode path against qwental on the
 - Greedy argmax on the CPU: the first maximum wins, so ties go to the lower id.
 
 The large files are in `refs/` at the repo root, which is gitignored (on both the Mac and the Spark; on the Spark that
-is `~/qwenark/refs/`). This directory holds only the scripts, the token ids and the index.
+is `~/salmon-engine/refs/`). This directory holds only the scripts, the token ids and the index.
 
 | file | what |
 |---|---|
@@ -37,7 +37,7 @@ generation prompt is `<|im_start|>assistant\n<think>\n\n</think>\n\n`, so the mo
 | `p3_code` | Write a Python function `fib(n)` that returns the n-th Fibonacci number iteratively. | 30 | `71093,12305,198,727,15336,1393,1590,198` |
 
 The PLE n-gram hash also reads the token history, and qwental starts that history with two EOS tokens (`248044`) before
-token 0 (`hist[0..1]`). qwenark has to do the same to match.
+token 0 (`hist[0..1]`). salmon-engine has to do the same to match.
 
 ## Two ways to decode: `dec` and `pf`
 
@@ -48,7 +48,7 @@ token 0 (`hist[0..1]`). qwenark has to do the same to match.
 The two are **not bitwise equal**. For the 8 decode steps, the largest logit difference is 0.04–0.72 and the largest KL
 is 1.6e-6 (code), 1.5e-3 (zh) and 1.2e-2 (en). The greedy tokens are the same for all three prompts. On prompt 1, the
 residual after layer 0 differs by 5e-5 at the last prompt position and by 8e-4 at position 0, and after layer 47 by 0.026
-and 0.016. So compare qwenark M1 against `dec`. `pf` is there only to show how much a different kernel path moves the
+and 0.016. So compare salmon-engine M1 against `dec`. `pf` is there only to show how much a different kernel path moves the
 numbers.
 
 The dump hooks are pure copies. The trace run's logits are bitwise equal to the clean run's, the prefill-dump run's
@@ -178,7 +178,7 @@ equal.
 | zh_32768 | 11.868 | 12.237 | 92.2% / 0.0140 / 0.145 |
 | zh_48128 | 1.1380 | 1.1234 | 100% / 0.0010 / 0.036 |
 
-PPL over only 64 tokens is noisy; compare qwenark per row (logits, top-1, KL) against the matching config. 18 files,
+PPL over only 64 tokens is noisy; compare salmon-engine per row (logits, top-1, KL) against the matching config. 18 files,
 1.1 GB.
 
 ### DFlash2 speculative decode (`refs/spec/`)

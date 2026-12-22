@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""qwenark kvis：vision encoder 的正確性檢查（需要 numpy；GPU 部分用 build/kvis_run）。
+"""kvis：vision encoder 的正確性檢查（需要 numpy；GPU 部分用 build/kvis_run）。
 
   kernels  合成資料，每個 kernel 兩項：
            實作：對「數值定義」（kvis.h：hi / lo 輸入、三項乘積、線上 softmax 的分塊）在 float64 的模擬，誤差 ≤ 10 × numpy float32 的誤差 → PASS
            精度：對真正數學的 float64 參考（列出與 numpy float32 的比；這一項的門檻在整條路線：hf）
-  hf       整條 encoder 對 VA 的 HF float64 傾印（~/qwenark-va/ref/<img>/）：每層（有 block*_f64 的圖）與 merger 輸出；
+  hf       整條 encoder 對 VA 的 HF float64 傾印（~/salmon-engine-va/ref/<img>/）：每層（有 block*_f64 的圖）與 merger 輸出；
            同一張圖重複編碼逐位元相同；負對照（patch 順序打亂、h/w 對調、不套 RoPE、位置表不插值、merger 用 tanh GELU、只用一半 patch 權重）必須失敗
 
   python3 tests/kvis/kvis_check.py kernels --run build/kvis_run --dir TMP
-  python3 tests/kvis/kvis_check.py hf --run build/kvis_run --dir TMP --vis models/qwen4-ultra/Qwen4-35B-A3B-Vision.strata --img IMAGE --ref ~/qwenark-va/ref
+  python3 tests/kvis/kvis_check.py hf --run build/kvis_run --dir TMP --vis models/qwen4-ultra/Qwen4-35B-A3B-Vision.strata --img IMAGE --ref ~/salmon-engine-va/ref
 判定（相對 L2）：kernels 的實作項 ≤ 10 × numpy float32 對 float64；hf ≤ 10 × HF float32 對 HF float64；負對照的誤差要 > 10 × 門檻。
 """
 import argparse, json, math, os, subprocess, sys

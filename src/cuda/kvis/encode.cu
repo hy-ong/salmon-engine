@@ -1,4 +1,4 @@
-// qwenark kvis：整條 encoder（patch embed → 27 個 block → merger）的排程與暫存配置（數值定義見 kvis.h）。
+// kvis：整條 encoder（patch embed → 27 個 block → merger）的排程與暫存配置（數值定義見 kvis.h）。
 //
 // 暫存（Np = gh·gw，位元組）：
 //   x    FP32 [Np][1152]                        Np·4608   殘差流

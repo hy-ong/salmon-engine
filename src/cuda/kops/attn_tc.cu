@@ -5,7 +5,7 @@
 //   2. k_attn_tc   ：grid (NCH 段, KVH)；一段 = 聯集清單的連續一段，每次 16 個 key（4 個區塊）從分頁的 KV 用 cp.async 載進 shared memory
 //                    （兩份輪流），一次讀取給這批所有 token 的所有 q head 用。列 = (token, q head)：GQA·nb 列補到 16 的倍數（MT 個 m-tile），
 //                    每個 m-tile 4 個 warp（各管 64 維輸出）；S = Q·Kᵀ、遮罩（因果 + 稀疏選取）、online softmax、P·V（P 拆 hi + lo 兩份 FP16）。
-//                    Q 是 FP16（同 qwental 的 q 也是 half），已乘 1/16。
+//                    Q 是 FP16（同 v1.8.0 的 q 也是 half），已乘 1/16。
 //   3. k_attn_merge：合併各段的 (acc, max, sum) + output gate
 // 遮罩（第 z 個 token、key 位置 k、所在區塊 b = k / 4）：k ≤ p0 + z，而且（dense_z、或 k ≥ ⌊(p0 + z + 1) / 4⌋·4、或 b 在 sel_z 裡）。
 #include "select.cuh"

@@ -1,10 +1,10 @@
-// qwenark: imported from qwental v1.8.0 (src/engine.c 的 spec_kmax、sw_policy、sw_cost_on、sw_*，tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (src/engine.c 的 spec_kmax、sw_policy、sw_cost_on、sw_*，tag v1.8.0 = 7ca8eec).
 // DFlash2 視窗策略；規則見 spec_policy.h
 #include "spec_policy.h"
 #include <stdlib.h>
 #include <string.h>
 
-// qwental 的 sw_c、SW_OVH、SW_SKIP、SW_LAZY（相對成本單位，w = 2 一輪 ≈ 15.9 ms）
+// v1.8.0 的 sw_c、SW_OVH、SW_SKIP、SW_LAZY（相對成本單位，w = 2 一輪 ≈ 15.9 ms）
 const sm_sw_cost sm_sw_cost_metal = {
     .c = {0, 0, 1.000, 1.142, 1.274, 1.489, 1.659, 1.804, 2.013}, // w = 2…8
     .ovh = 0.016,
@@ -12,7 +12,7 @@ const sm_sw_cost sm_sw_cost_metal = {
     .lazy = 0.126,
 };
 
-// qwenark: GB10（DGX Spark）實測，SC117 IQ3_S、context 約 300。一輪 = 驗證 w 個（含 tap；run 的 SALMON_VB_BENCH，sm_engine_vb_bench）
+// GB10（DGX Spark）實測，SC117 IQ3_S、context 約 300。一輪 = 驗證 w 個（含 tap；run 的 SALMON_VB_BENCH，sm_engine_vb_bench）
 // + drafter 的上下文、接受判定、猜下一塊（refcmp spec 的 SALMON_SPEC_DUMP 整輪 GPU ms 減驗證，約 5.25 + 0.4·(w − 2) ms）。
 // skip / lazy：猜一塊 2.63 ms（kd_test --bench）、補猜另加一次送出與同步；ovh：輪與輪之間的 CPU 間隔（生成牆鐘 − 各輪 GPU，約 0.3 ms）。
 // 預設（驗證的 dense kq 與 attention 都是 w 列一起算）：驗證 2…8 個 31.8、38.7、40.3、46.0、50.7、55.6、60.7 ms（decode 27.5 ms；

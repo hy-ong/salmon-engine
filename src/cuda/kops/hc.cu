@@ -1,4 +1,4 @@
-// kops：hyper-connection。kops_hc：BF16 權重（hc_norm F32、mix_down / mix_up / inject BF16），同 qwental kernels/hyper_gg.metal 的兩段版：
+// kops：hyper-connection。kops_hc：BF16 權重（hc_norm F32、mix_down / mix_up / inject BF16），同 v1.8.0 kernels/hyper_gg.metal 的兩段版：
 //   hc_down：殘差更新（h + out·js）、分流平方和、mix_down 與 inject 的「未正規化」部分和（RMSNorm 的倒數 r[s] 是每條流一個純量，
 //            Σ_j W[r, j]·h'[j]·r[s]·w[j] = r[s]·Σ_j W[r, j]·h'[j]·w[j]，留給下一個 kernel 乘）
 //   hc_up  ：r[s]、d = Σ_s r[s]·部分和、silu(d / HC) → mix_up → x = mean_s σ(u)·norm(h')，h' 寫回 h，inject 部分和 × r[s] → inj_out

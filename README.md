@@ -1,11 +1,20 @@
-# salmon-engine (merge in progress)
+# salmon-engine
 
-This branch merges two hand-written C23 engines into one Qwen4-35B-A3B engine and Anthropic-compatible server:
+A hand-written C23 engine and Anthropic-compatible server for Qwen4-35B-A3B, with two backends:
 
-- **CUDA** (`src/cuda`): qwenark, for one NVIDIA DGX Spark (GB10, `sm_121a`, aarch64 Linux). Works; everything below describes it.
-- **Metal** (`src/metal`): qwental, for Apple silicon. The Qwen4 engine is not written yet: on macOS `make` builds the shared code (needs Homebrew `zstd`, `jpeg-turbo` and `libomp`), the Metal backend, the hardware benches and the CPU-only tools, but no server.
+- **CUDA** (`src/cuda`): for one NVIDIA DGX Spark (GB10, `sm_121a`, aarch64 Linux). Works; everything below describes it.
+- **Metal** (`src/metal`): for Apple silicon. The Qwen4 engine is not written yet: on macOS `make` builds the shared code (needs Homebrew `zstd`, `jpeg-turbo` and `libomp`), the Metal backend, the hardware benches and the CPU-only tools, but no server.
 
-The backend is picked from the operating system (`BACKEND=metal|cuda` overrides it). Names (`qwenark-serve`, `SALMON_*`, `sm_*`) are unchanged for now. The Qwen3.8-Flash-Next engine for the M5 Max is in the `v1.8.0` tag and the Homebrew formula.
+The backend is picked from the operating system (`BACKEND=metal|cuda` overrides it).
+
+salmon-engine is the merge of qwental (Metal, this repository up to 1.8.0) and qwenark (CUDA). The merged version is not released yet; the first release will be 2.0.0.
+
+The last release, 1.8.0, is qwental: the Qwen3.8-Flash-Next engine for Apple silicon (tag `v1.8.0`). It installs with Homebrew; 2.0.0 will replace these commands:
+
+```
+brew tap hy-ong/qwental https://github.com/hy-ong/qwental
+brew install hy-ong/qwental/qwental
+```
 
 It runs Strata's official Qwen4-35B-A3B files: `Qwen4-35B-A3B-Ultra.strata`, `Qwen4-35B-A3B-PLE-Q8_0.gguf` and `Qwen4-35B-A3B-MTP.strata` (sizes and sha256 in [docs/STRATA_QWEN4.md](docs/STRATA_QWEN4.md)), and the OpenUncensored Qwen4-35B-A3B Q8_0 GGUF (see [GGUF model](#gguf-model-openuncensored-qwen4-35b-a3b-q8_0)).
 
@@ -17,7 +26,7 @@ It runs Strata's official Qwen4-35B-A3B files: `Qwen4-35B-A3B-Ultra.strata`, `Qw
 - Prefill on tensor cores (`src/cuda/kpf`), several waiting prompts in one forward.
 - MTP speculative decoding with the official `MTP.strata` drafter, for one request and for concurrent requests.
 - Concurrent decode of up to 64 conversations in one forward, with continuous batching of prefill and decode; paged KV with prefix pages shared between slots; prefix cache with state snapshots and an SSD tier.
-- `qwenark-serve`: Anthropic `/v1/messages` (streaming, tool use), `/v1/messages/count_tokens`, OpenAI `/v1/chat/completions`, `/v1/models`, `/health`, and a monitor dashboard after Strata's web Monitor (`GET /` and `GET /dashboard`, data from `GET /status`; page in `src/core/dashboard.html`).
+- `salmon-serve`: Anthropic `/v1/messages` (streaming, tool use), `/v1/messages/count_tokens`, OpenAI `/v1/chat/completions`, `/v1/models`, `/health`, and a monitor dashboard after Strata's web Monitor (`GET /` and `GET /dashboard`, data from `GET /status`; page in `src/core/dashboard.html`).
 - Image input (JPEG, PNG) with the model's own vision encoder on the GPU, in both model directories (see [Vision](#vision)).
 
 ## Vision
@@ -49,12 +58,12 @@ Images are sent inline as base64:
 
 ## Correctness
 
-- Against Strata: `make q4-verify` (`tests/q4_vs_strata.sh`) runs the same prompts through qwenark and `strata-q4-lite` on the same Ultra artifact. Pass = greedy output equal (or Strata's top-2 gap < 0.05 at the first difference) and teacher-forced KL mean < 0.01, up to the first EOS.
+- Against Strata: `make q4-verify` (`tests/q4_vs_strata.sh`) runs the same prompts through salmon-engine and `strata-q4-lite` on the same Ultra artifact. Pass = greedy output equal (or Strata's top-2 gap < 0.05 at the first difference) and teacher-forced KL mean < 0.01, up to the first EOS.
 - Concurrent vs alone: up to 8 conversations must be bit-identical to running alone; above 8, distribution-equivalent (KL mean < 0.01, same threshold). Checked with a different prompt per conversation (`tests/par_prompts.sh`). nb 16 / 32 / 64, plain and with concurrent MTP, are currently bit-identical too.
 
 ## Build and test (on the Spark)
 
-The code is built and tested only on the Spark, with CUDA 13.0 at `/usr/local/cuda-13.0`. GPU jobs take `flock` on the shared lock (`GPU_LOCK`, default `~/qwenark/build/gpu.lock`).
+The code is built and tested only on the Spark, with CUDA 13.0 at `/usr/local/cuda-13.0`. GPU jobs take `flock` on the shared lock (`GPU_LOCK`, default `~/salmon-engine-gpu.lock`).
 
 ```
 make -j16                 # all binaries in build/
@@ -62,36 +71,36 @@ make test                 # no model needed: chattest, chat golden files, serve_
 make test-model           # needs MODEL (default models/qwen4-ultra): tokenizer, chattest with the tokenizer, strataload mapping check
 make q4-verify            # against official Strata and batch == alone; Q4_NB="16 32 64" / Q4_NB_MTP="16 32 64" add larger batches
 make load-bench           # load the weights into GPU memory and time it
-build/qwenark-serve --model models/qwen4-ultra --port 8080 --parallel 64
+build/salmon-serve --model models/qwen4-ultra --port 8080 --parallel 64
 ```
 
-`--parallel` sets the number of concurrent requests (default 16, at most 64). Measure concurrency with `--parallel 64`; the default 16 caps it. `build/qwenark-serve --help` lists the other options.
+`--parallel` sets the number of concurrent requests (default 16, at most 64). Measure concurrency with `--parallel 64`; the default 16 caps it. `build/salmon-serve --help` lists the other options.
 
 The model directory (`models/`, gitignored) holds `*Ultra.strata`, `*PLE-Q8_0.gguf`, an optional `*MTP.strata`, an optional `*Vision.strata` (image input), and the `tokenizer/` directory.
 
 ## GGUF model (OpenUncensored Qwen4-35B-A3B Q8_0)
 
-qwenark also runs the Q8_0 GGUF of [OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF](https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF) natively: point `--model` at the directory with the downloaded files. The weights are used as they are in the file (Q8_0, BF16, F32); no other weight file is written and nothing is re-quantized. Format facts, verification and the performance breakdown are in [docs/GGUF_QWEN4.md](docs/GGUF_QWEN4.md).
+salmon-engine also runs the Q8_0 GGUF of [OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF](https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF) natively: point `--model` at the directory with the downloaded files. The weights are used as they are in the file (Q8_0, BF16, F32); no other weight file is written and nothing is re-quantized. Format facts, verification and the performance breakdown are in [docs/GGUF_QWEN4.md](docs/GGUF_QWEN4.md).
 
 ```
 models/ou-gguf/
   Qwen4-35B-A3B-Uncensored-Q8_0.gguf        # required (59.4 GB, includes the PLE table)
   mtp-Qwen4-35B-A3B-Uncensored-Q8_0.gguf    # optional: MTP speculative decoding
   mmproj-Qwen4-35B-A3B-Uncensored-BF16.gguf # optional: image input (see Vision)
-build/qwenark-serve --model models/ou-gguf --port 8080 --parallel 64
+build/salmon-serve --model models/ou-gguf --port 8080 --parallel 64
 ```
 
 - The directory kind is detected from the GGUF metadata; the official directory works exactly as before. Do not put `*Ultra.strata` and the GGUF in the same directory.
 - Supported: everything listed under "What works" (prefill, MTP for one and for concurrent requests, concurrent decode up to 64, prefix / SSD cache, the server API). The tokenizer is read from the GGUF and is identical to the official `tokenizer.json`; the chat template is the same as for the official model. `/v1/models` and `/status` report `Qwen4-35B-A3B-Uncensored-Q8_0`, profile `gguf`.
 - Image input works with the mmproj file in the directory (see [Vision](#vision)).
 - Not supported: the card's Q6_K and Q4_K_M files and the BF16 / Q4_K_M MTP files (the tensor whitelist accepts only the Q8_0 main file and the Q8_0 MTP file).
-- The files were made with llama.cpp at commit `59b7165` (model card); qwenark reads them directly and needs no llama.cpp.
+- The files were made with llama.cpp at commit `59b7165` (model card); salmon-engine reads them directly and needs no llama.cpp.
 - Memory: 38.5 GB of weights on the GPU plus the 21.8 GB PLE table (also in GPU memory, loaded separately); load it with at least 85 GB available.
 - Consistency measured so far: kernels bit-exact against CPU references; concurrent decode and concurrent MTP bit-exact to running alone (nb 2-64); MTP output equal to no MTP; SSD cache read-back bit-exact; single-path decode against llama.cpp within llama.cpp's own CPU/GPU noise. Details and known limitations in [docs/GGUF_QWEN4.md](docs/GGUF_QWEN4.md).
 
 **The GGUF and the official Ultra files have different weights and quantization (Q8_0 / BF16 against Ultra's mixed quantization). The table compares the same engine running the two files; it is not a comparison of quality or of engines.**
 
-Concurrency sweep, bench.py `--cases concurrent --concurrency N --repeats 1 --seed q4conc20261208-n<N>-r<R>`, `qwenark-serve --parallel 64 --cache-dir "" --stats-file ""`, MTP on, one fresh server per model and round running N = 1-64, rounds R = 1-4 alternating GGUF / Ultra in the same session (2026-12-13, 1872cf5 + a046bca). Medians of 4 rounds; all requests succeeded, 256 tokens each, 0 cached tokens.
+Concurrency sweep, bench.py `--cases concurrent --concurrency N --repeats 1 --seed q4conc20261208-n<N>-r<R>`, `salmon-serve --parallel 64 --cache-dir "" --stats-file ""`, MTP on, one fresh server per model and round running N = 1-64, rounds R = 1-4 alternating GGUF / Ultra in the same session (2026-12-13, 1872cf5 + a046bca). Medians of 4 rounds; all requests succeeded, 256 tokens each, 0 cached tokens.
 
 | N | GGUF total tok/s | Ultra total tok/s | GGUF / Ultra | GGUF per-req decode | Ultra per-req decode | GGUF TTFT median (s) | Ultra TTFT median (s) |
 |---:|---:|---:|---:|---:|---:|---:|---:|
@@ -121,7 +130,7 @@ The prefill numbers are from the build at 1872cf5; the GGUF prefill numerics are
 
 ## Claude Code
 
-`qwenark-serve` can run as an always-on systemd service and serve Claude Code. Templates are in `deploy/`: `qwenark-serve.service` (replace `@USER@` and `@DIR@`), `qwenark-serve.env.example` (model, address, port, context, concurrency, cache directory, slot memory limit) and `prestart.sh`, which waits until the listen address exists and enough memory is free before the model loads. Build a committed revision into its own directory (`git archive`), point `@DIR@/current` at it, and restart the service to switch.
+`salmon-serve` can run as an always-on systemd service and serve Claude Code. Templates are in `deploy/`: `salmon-serve.service` (replace `@USER@` and `@DIR@`), `salmon-serve.env.example` (model, address, port, context, concurrency, cache directory, slot memory limit) and `prestart.sh`, which waits until the listen address exists and enough memory is free before the model loads. Build a committed revision into its own directory (`git archive`), point `@DIR@/current` at it, and restart the service to switch.
 
 The server has no API key. Listen only on a private address (for example the Tailscale one); `--host` binds one IPv4 address. The example env uses port 80, so the dashboard opens at `http://<host>/`; the unit grants `CAP_NET_BIND_SERVICE` for that.
 
@@ -181,8 +190,8 @@ What Claude Code sends and how the server handles it (checked with Claude Code 2
 | `mk/` | `cuda.mk`, `metal.mk` and the CUDA kernel libraries |
 | `tools/`, `tests/`, `bench/` | model checks and unit-test programs; tests; benches (`bench/spark` GB10, `bench/metal` Apple silicon) |
 
-Every file imported from qwental starts with a provenance line. Changes made for qwenark are marked `qwenark:`. The code comments are in Chinese, as in qwental.
+Files that come from 1.8.0 start with a provenance line (`from v1.8.0 (path, tag ...)`); where a comment compares with `v1.8.0`, it means the Metal engine of that tag, whose C prefix was `qw_` and whose environment variables were `QW_*`. The code comments are in Chinese.
 
 ## License
 
-MIT (see `LICENSE`). Parts derive from qwental, and the `.strata` reader, the MTP forward and the dashboard follow Strata (MIT); the notices are in the files.
+MIT (see `LICENSE`). The `.strata` reader, the MTP forward and the dashboard follow Strata (MIT); the notices are in the files.

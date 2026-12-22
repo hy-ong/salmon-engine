@@ -1,6 +1,6 @@
 # Image input for Qwen4-35B-A3B
 
-qwenark reads images (JPEG, PNG) in both model directories with the model's own vision encoder, running natively on the GPU. This page lists the facts behind the implementation and how each part was checked against Hugging Face transformers (the reference). How to use it is in the README ([Vision](../README.md#vision)). No speed comparison with other engines is made here.
+salmon-engine reads images (JPEG, PNG) in both model directories with the model's own vision encoder, running natively on the GPU. This page lists the facts behind the implementation and how each part was checked against Hugging Face transformers (the reference). How to use it is in the README ([Vision](../README.md#vision)). No speed comparison with other engines is made here.
 
 Reference used throughout: HF `Qwen/Qwen4-35B-A3B` at revision c93e56b88723044caa5fb44d752795e41f7a0cc8, transformers 5.27.1 (`qwen4_moe`), torch 2.10.0+cu130, torchvision 0.25.0+cu130, on the Spark (`tests/vis/README.md`).
 
@@ -60,7 +60,7 @@ llama.cpp's `mtmd` (build b12973) differs from HF in four places, so it was used
 3. Its resize is not torchvision's antialiased bicubic.
 4. It does not apply EXIF orientation.
 
-With the token limits matched, its merger output differs from HF by 1.5e-2 to 9.6e-2 relative L2 on ordinary images (HF's own BF16 run: 2.8e-2 to 1.1e-1), and by about 0.8-0.98 on EXIF-rotated images (`tests/vis/hf_llcpp_cmp.py`, 8853265). Its image positions agree with HF and with qwenark (s -> s + max(gh, gw)); its single-token logits are too noisy for a decisive comparison (text-only KL to qwenark 0.17).
+With the token limits matched, its merger output differs from HF by 1.5e-2 to 9.6e-2 relative L2 on ordinary images (HF's own BF16 run: 2.8e-2 to 1.1e-1), and by about 0.8-0.98 on EXIF-rotated images (`tests/vis/hf_llcpp_cmp.py`, 8853265). Its image positions agree with HF and with salmon-engine (s -> s + max(gh, gw)); its single-token logits are too noisy for a decisive comparison (text-only KL to salmon-engine 0.17).
 
 ## Server
 

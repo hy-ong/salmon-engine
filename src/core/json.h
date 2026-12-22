@@ -1,4 +1,4 @@
-// qwenark: imported from qwental v1.8.0 (src/json.h, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (src/json.h, tag v1.8.0 = 7ca8eec).
 // 小型 JSON：解析成樹（保留物件 key 的順序）、輸出（緊湊或 Python json.dumps 的預設格式）
 #pragma once
 #include <stdbool.h>

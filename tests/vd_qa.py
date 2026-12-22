@@ -155,7 +155,7 @@ def judge(out, log, label):
 def jll(out, d):
     from transformers import AutoTokenizer
 
-    tk = AutoTokenizer.from_pretrained(os.environ.get("HF", os.path.expanduser("~/qwenark-va/hf")), trust_remote_code=True)
+    tk = AutoTokenizer.from_pretrained(os.environ.get("HF", os.path.expanduser("~/salmon-engine-va/hf")), trust_remote_code=True)
     meta = json.load(open(os.path.join(out, "qa.json")))
     nok = 0
     print("| 題 | llama.cpp 回答 | 判定 |")
@@ -174,6 +174,6 @@ if __name__ == "__main__":
     if c == "mk":
         mk(sys.argv[2], sys.argv[3])
     elif c == "judge":
-        judge(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else "qwenark")
+        judge(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else "salmon-engine")
     elif c == "jll":
         jll(sys.argv[2], sys.argv[3])

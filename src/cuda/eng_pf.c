@@ -1,4 +1,4 @@
-// qwenark engine：Qwen4（Strata Ultra）的 prefill。一段 T 個 token（同一個 slot 的連續位置）一次 forward，
+// CUDA engine：Qwen4（Strata Ultra）的 prefill。一段 T 個 token（同一個 slot 的連續位置）一次 forward，
 // 順序同 eng_core.c 的 encode（Strata q4-lite 的 run_layer）：
 //   PLE 查表 + key / value 投影 → embed → 40 層 [（第 1 層）殘差 + PLE → attn HC → DeltaNet / QSA → mlp HC → MoE]
 //   → mixer HC（只算最後一個 token）→ lm_head（同上）

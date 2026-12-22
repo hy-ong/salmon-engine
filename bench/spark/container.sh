@@ -8,6 +8,6 @@ set -u
 cd "$(dirname "$0")"
 CFG=${1:?config label}
 IMG=${2:-nvidia/cuda:13.5.0-devel-ubuntu24.04}
-sudo docker run --rm --name qwenark-bench --gpus all --user "$(id -u):$(id -g)" \
+sudo docker run --rm --name salmon-engine-bench --gpus all --user "$(id -u):$(id -g)" \
   -e HOME=/tmp -v "$PWD":/bench -w /bench "$IMG" \
   bash -c 'make -s -j8 TK=$(ls -d /usr/local/cuda-13.* | head -1 | sed "s#.*/cuda-##") >/dev/null; ./run.sh '"$CFG"' codegen'

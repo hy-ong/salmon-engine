@@ -1,4 +1,4 @@
-// qwenark: .strata 讀取器（說明與 Strata 原始碼的 MIT 授權聲明見 strata.h）
+// .strata 讀取器（說明與 Strata 原始碼的 MIT 授權聲明見 strata.h）
 #include "strata.h"
 #include <fcntl.h>
 #include <stdio.h>

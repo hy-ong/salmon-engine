@@ -1,6 +1,6 @@
-// 非有限值防護的 GPU 單元測試（不用模型；移植 qwental 1.8.0 的 tools/nfcheck.c，kernel 換成 qwenark 的）：
+// 非有限值防護的 GPU 單元測試（不用模型；移植 v1.8.0 的 tools/nfcheck.c，kernel 換成 CUDA 後端的）：
 //   1. kpf_gemm_act F16（prefill 的 FP16 activation）：範圍內的有限值與 (_Float16) 逐位元相同；超出範圍的夾到 ±65504（不是 inf）；
-//      印出 NaN 進去出來是什麼（同 qwental 的 hsat）
+//      印出 NaN 進去出來是什麼（同 v1.8.0 的 hsat）
 //   2. eng_nf_scan（src/cuda/eng_nf.cu）：乾淨的列不設旗標；任一位置有 inf / −inf / NaN 的列設旗標
 //   3. kpf_gemm_act I8（SALMON_INT8 的 dense 輸入量化）：乾淨的輸入不設旗標；有 NaN / inf 的列設旗標（kpf_gemm_set_nf）。
 //      印出 NaN 列量化後的 scale 與值（是有限的：這就是 SALMON_INT8 時 NaN 在掃描看得到之前就消失的地方）

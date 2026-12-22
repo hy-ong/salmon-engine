@@ -1,4 +1,4 @@
-// qwenark kpf：BF16 權重的 GEMM 與 GGUF 的 hyper-connection（prefill；kpf_q4.h 的 kpf_bf_*）。
+// kpf：BF16 權重的 GEMM 與 GGUF 的 hyper-connection（prefill；kpf_q4.h 的 kpf_bf_*）。
 //
 // 權重是 GGUF 的 BF16 原樣（[N][K]，不轉換、不旋轉）。activation 是 FP32（在 global），GEMM 讀進來時才（必要時先套用逐元素的變換）
 // 拆成兩個 BF16：hi = bf16_rn(a)、lo = bf16_rn(a − hi)（|a − hi − lo| ≤ 2⁻¹⁸·|a|），各做一次 mma.m16n8k16（BF16 × BF16、FP32 累加）。

@@ -1,5 +1,5 @@
-// qwenark engine：MTP（multi-token prediction，nextn 層）drafter 的推測解碼（單一對話：generate_ex / par_solo）。
-// eng_spec.c 的 eng_df_* 在選了 MTP 時轉到這裡（SALMON_DRAFT=mtp | dflash2）。對照 qwental 1.8.0 src/engine.c 的 mtp_draft_from（一個位置）
+// CUDA engine：MTP（multi-token prediction，nextn 層）drafter 的推測解碼（單一對話：generate_ex / par_solo）。
+// eng_spec.c 的 eng_df_* 在選了 MTP 時轉到這裡（SALMON_DRAFT=mtp | dflash2）。對照 v1.8.0 src/engine.c 的 mtp_draft_from（一個位置）
 // 與 sm_engine_mtp_chain（連續猜）。
 //
 // 權重：llama.cpp nextn 版面的 GGUF（例如 SC117 的 mtp-Qwen3.8-Flash-Next-Q8_0.gguf）裡 blk.N.* 的那一層：

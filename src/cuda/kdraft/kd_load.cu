@@ -1,4 +1,4 @@
-// kdraft 的載入：DF2P 打包檔（Strata tools/dflash2_pack.py；qwental src/dflash.c 讀的同一個檔）→ 裝置記憶體的 tile 版面。
+// kdraft 的載入：DF2P 打包檔（Strata tools/dflash2_pack.py；v1.8.0 src/dflash.c 讀的同一個檔）→ 裝置記憶體的 tile 版面。
 //   版面（16 列一個 tile，值與位元組數不變，見 kdraft.cu 開頭）：
 //   Q4_0  tile (T, bp)：lane l = (g = l/4, t = l%4) 的 uint4 = 列 16T+g、16T+g+8 × 區塊 2bp、2bp+1 的第 4t…4t+3 個 nibble 位元組；
 //         uint2 = 這 4 個 (列, 區塊) 的 FP16 d（列 g 區塊 0、列 g+8 區塊 0、列 g 區塊 1、列 g+8 區塊 1）

@@ -1,4 +1,4 @@
-// kops：PLE 的 GPU 部分（同 qwental kernels/gg_ple.metal 的 gp_hcnorm_w32 / gp_ple_gate 與 engine.metal 的 k_ple_conv，合成一個 kernel）
+// kops：PLE 的 GPU 部分（同 v1.8.0 kernels/gg_ple.metal 的 gp_hcnorm_w32 / gp_ple_gate 與 engine.metal 的 k_ple_conv，合成一個 kernel）
 // 與等 CPU 查表完成的 kops_ple_wait。
 #include "common.cuh"
 

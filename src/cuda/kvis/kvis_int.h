@@ -1,4 +1,4 @@
-// qwenark kvis：encoder 內部各 kernel 的啟動函式（encode.cu 與 tests/kvis 用；不是對外 API）。
+// kvis：encoder 內部各 kernel 的啟動函式（encode.cu 與 tests/kvis 用；不是對外 API）。
 #pragma once
 #include "kvis.h"
 #include <cuda_runtime.h>

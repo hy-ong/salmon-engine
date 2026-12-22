@@ -1,4 +1,4 @@
-// qwenark kpf：tensor core 的共用小工具（cp.async、ldmatrix、mma.sync、FP8 / FP4 的量化與打包）。自足，只依賴 CUDA 標頭。
+// kpf：tensor core 的共用小工具（cp.async、ldmatrix、mma.sync、FP8 / FP4 的量化與打包）。自足，只依賴 CUDA 標頭。
 // 片段排列（PTX ISA 9.7.16.5）：以「位元組」看，f16 m16n8k16、s8 / e4m3 m16n8k32、e2m1 m16n8k64 的 A / B 片段完全相同
 //   （A：4 個 b32，列 g / g+8、每列 32 位元組中第 4t..4t+3 與 16+4t..；B：2 個 b32，行 g），所以同一套 ldmatrix 位址通用。
 // 區塊縮放（9.7.16.3）：scale_A 由每個 quad 的 lane 0（列 g）與 lane 1（列 g+8）提供（thread-id-a = 0），

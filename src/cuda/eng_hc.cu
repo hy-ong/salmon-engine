@@ -1,4 +1,4 @@
-// qwenark engine：hyper-connection 的 FP8 影子權重（SALMON_HC_FP8=1，預設關閉）。
+// CUDA engine：hyper-connection 的 FP8 影子權重（SALMON_HC_FP8=1，預設關閉）。
 // 算式與 kops/hc.cu 的 k_hc_down / k_hc_up 相同（殘差更新、分流 RMSNorm、mix_down / inject 的部分和 → silu → mix_up → mix），
 // 只有 mix_down、mix_up 改讀 FP8 E4M3（每列一個 FP32 scale = absmax / 448）：讀取量從 13.1 MB 變 6.6 MB（每次 HC）。
 // inject（[4][10240]，80 KB）照樣讀 BF16。

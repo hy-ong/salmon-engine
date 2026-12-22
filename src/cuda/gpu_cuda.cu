@@ -1,4 +1,4 @@
-// qwenark CUDA 後端（gpu.h 的實作）。nvcc -arch=sm_121a 編譯，C 的部分只看到 gpu.h。
+// CUDA 後端（gpu.h 的實作）。nvcc -arch=sm_121a 編譯，C 的部分只看到 gpu.h。
 // kernel 直接編進執行檔：每個 kernel 在下面的 kernel 表登記名稱，sm_kernel_get 依名稱找（不用 NVRTC / cubin 檔）。
 #include "gpu.h"
 #include <cuda_runtime.h>

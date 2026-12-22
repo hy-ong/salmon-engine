@@ -1,5 +1,5 @@
 #!/bin/sh
-# qwenark: chat 排版的回歸測試。tests/chat/golden/ 是 Qwen4 協定版的 build/chatcheck 對 tests/chat/*.json 排出來的 prompt（.txt）
+# chat 排版的回歸測試。tests/chat/golden/ 是 Qwen4 協定版的 build/chatcheck 對 tests/chat/*.json 排出來的 prompt（.txt）
 # 與 stderr 的 thinking / effort 行（.meta）；*.unasked.* 是 CHAT_THINK_UNASKED=1 的版本。
 # （協定本身對官方 encoding_qwen4.py 的比對在 tests/chat/q4，由 build/chattest 檢查）
 # anthropic_*.json 用 Anthropic 格式（-a），其他用 OpenAI 格式。

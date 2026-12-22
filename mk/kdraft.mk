@@ -19,12 +19,12 @@ $(BUILD)/kd_test: tests/kdraft/kd_test.cu $(KDRAFT_LIB) $(KOPS_LIB) $(KDRAFT_HDR
 KDRAFT_PACK  ?= models/dflash2-incoai/qwen3.8-flash-next-dflash2.q4_0-selq4.pack
 KDRAFT_VOCAB ?= models/dflash2-incoai/draft_vocab.bin
 KDRAFT_REF   ?= refs/kdraft
-KDRAFT_LOCK  ?= $(HOME)/qwenark/build/gpu.lock
+KDRAFT_LOCK  ?= $(HOME)/salmon-engine-gpu.lock
 KDRAFT_PY    ?= python3
 
 .PHONY: kdraft kdraft-test kdraft-ref kdraft-bench
 kdraft: $(KDRAFT_LIB) $(BUILD)/kd_test
-# 對照 qwental（Metal）的 DFlash2：path、前 16 名、平均猜中數
+# 對照 v1.8.0（Metal）的 DFlash2：path、前 16 名、平均猜中數
 kdraft-test: kdraft
 	for p in p1_zh p2_en p3_code; do \
 	  flock $(KDRAFT_LOCK) ./$(BUILD)/kd_test --pack $(KDRAFT_PACK) --vocab $(KDRAFT_VOCAB) --gguf $(MODEL) --taps $(KDRAFT_REF)/$$p.taps \

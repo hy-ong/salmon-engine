@@ -1,5 +1,5 @@
-// qwenark: imported from qwental v1.8.0 (src/model.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
-// qwenark: 模型權重對照（Strata 的 .strata；說明見 model.h）：開檔、建區域、依層號組出 tensor 名稱並檢查格式與形狀、norm 前處理
+// from v1.8.0 (src/model.c, tag v1.8.0 = 7ca8eec).
+// 模型權重對照（Strata 的 .strata；說明見 model.h）：開檔、建區域、依層號組出 tensor 名稱並檢查格式與形狀、norm 前處理
 #include "model.h"
 #include "gguf.h"
 #include "vis_load.h"
@@ -304,7 +304,7 @@ static void check_cfg(ctx *c, const sm_strata *s) {
     };
     for (size_t i = 0; i < sizeof want / sizeof *want; i++) {
         const double v = js_num(tc, want[i].k, -1);
-        if (v != want[i].v) { fail(c, "manifest config.text_config.%s = %g，qwenark 是 %d", want[i].k, v, want[i].v); return; }
+        if (v != want[i].v) { fail(c, "manifest config.text_config.%s = %g，salmon-engine 是 %d", want[i].k, v, want[i].v); return; }
     }
     if (js_num(tc, "partial_rotary_factor", 0) * SM_ATT_HD != SM_ROPE_DIM) { fail(c, "manifest 的 partial_rotary_factor 與 RoPE 維度 %d 不符", SM_ROPE_DIM); return; }
     if (js_num(s->man, "fwht_block", 0) != SQ_FWHT) { fail(c, "manifest fwht_block = %g（要 128）", js_num(s->man, "fwht_block", 0)); return; }
@@ -338,10 +338,10 @@ static char *pick(ctx *c, const char *dir, const char *suf) {
     return r;
 }
 
-void sm_model_close_gguf(sm_model *m); // qwenark: model_gguf.c
+void sm_model_close_gguf(sm_model *m); // model_gguf.c
 
 sm_model *sm_model_open(const char *dir, char *err, size_t errlen) {
-    if (sm_model_gguf_probe(dir)) { // qwenark: GGUF 目錄（model_gguf.c；同時有 *Ultra.strata 時在那裡報錯）
+    if (sm_model_gguf_probe(dir)) { // GGUF 目錄（model_gguf.c；同時有 *Ultra.strata 時在那裡報錯）
         return sm_model_open_gguf(dir, err, errlen);
     }
     sm_model *m = calloc(1, sizeof *m);
@@ -355,7 +355,7 @@ sm_model *sm_model_open(const char *dir, char *err, size_t errlen) {
     m->ultra_path = pick(&c, dir, "Ultra.strata");
     m->mtp_path = pick(&c, dir, "MTP.strata");
     ple_path = pick(&c, dir, "PLE-Q8_0.gguf");
-    vis_path = pick(&c, dir, "Vision.strata"); // qwenark: 可選的 vision encoder
+    vis_path = pick(&c, dir, "Vision.strata"); // 可選的 vision encoder
     if (c.ok && !m->ultra_path) fail(&c, "%s 裡沒有 *Ultra.strata", dir);
     if (c.ok && !ple_path) fail(&c, "%s 裡沒有 *PLE-Q8_0.gguf", dir);
     if (!c.ok) goto out;
@@ -466,7 +466,7 @@ sm_model *sm_model_open(const char *dir, char *err, size_t errlen) {
         m->has_mtp = c.ok;
     }
 
-    if (c.ok && vis_path && !(m->vis = sm_vis_open_strata(vis_path, err, errlen))) c.ok = false; // qwenark: vision（只驗證，不載入）
+    if (c.ok && vis_path && !(m->vis = sm_vis_open_strata(vis_path, err, errlen))) c.ok = false; // vision（只驗證，不載入）
 
     if (c.ok) { // 記憶體區域：依名稱排序（st_find 用 bsearch），再把指標填回各欄位；多出來的部分還回去
         qsort(c.mem->tensors, (size_t)c.mem->ntensors, sizeof(st_tensor), cmp_tname);
@@ -494,12 +494,12 @@ out:
 
 void sm_model_close(sm_model *m) {
     if (!m) return;
-    if (m->src == SM_SRC_GGUF) { sm_model_close_gguf(m); return; } // qwenark
+    if (m->src == SM_SRC_GGUF) { sm_model_close_gguf(m); return; }
     st_model_close(m->st);
     sm_strata_close(m->ultra);
     sm_strata_close(m->mtp_file);
     sm_gguf_ple_close(&m->ple_tab);
-    sm_vis_close(m->vis); // qwenark
+    sm_vis_close(m->vis);
     free(m->ultra_path);
     free(m->mtp_path);
     free(m);

@@ -1,5 +1,5 @@
-// qwenark: imported from qwental v1.8.0 (src/gguf.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
-// qwenark: GGUF 讀取（說明見 gguf.h）
+// from v1.8.0 (src/gguf.c, tag v1.8.0 = 7ca8eec).
+// GGUF 讀取（說明見 gguf.h）
 #include "gguf.h"
 #include <fcntl.h>
 #include <stdio.h>
@@ -161,7 +161,7 @@ static uint64_t tbytes(const gtensor *t) {
     return rows * (t->dims[0] / (uint64_t)qb) * (uint64_t)bb;
 }
 
-// ---- qwenark: Strata 的 PLE n-gram 表（獨立 GGUF，arch strata-ple）
+// ---- Strata 的 PLE n-gram 表（獨立 GGUF，arch strata-ple）
 bool sm_gguf_ple_open(const char *path, sm_ple_tab *o, char *err, size_t errlen) {
     memset(o, 0, sizeof *o);
     gfile g;
@@ -220,7 +220,7 @@ void sm_gguf_ple_close(sm_ple_tab *o) {
     memset(o, 0, sizeof *o);
 }
 
-// ---------------------------------------------------------------- qwenark: metadata / tensor 表的傾印（tools/ggufload.c 用）
+// ---------------------------------------------------------------- metadata / tensor 表的傾印（tools/ggufload.c 用）
 static const char *gtype_name(uint32_t t) {
     static const char *const n[] = {"u8", "i8", "u16", "i16", "u32", "i32", "f32", "bool", "str", "arr", "u64", "i64", "f64"};
     return t <= 12 ? n[t] : "?";
@@ -339,7 +339,7 @@ bool sm_gguf_dump(const char *path, FILE *out, bool tensors, char *err, size_t e
     return true;
 }
 
-// ---------------------------------------------------------------- qwenark: 通用 GGUF 讀取（說明見 gguf.h）
+// ---------------------------------------------------------------- 通用 GGUF 讀取（說明見 gguf.h）
 static const int gv_size[13] = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
 
 static void gkv_free(sm_gkv *k) {

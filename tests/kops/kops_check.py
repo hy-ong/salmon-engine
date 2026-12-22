@@ -3,7 +3,7 @@
 # Strata 的慣例：S_K 矩陣存的是 W·H（H = 每 128 一塊的正規化 Walsh–Hadamard），S_K matvec 的輸入先做 FWHT-128；零中心的 norm 用 1 + w；
 # GDN 的 head 是 HF 順序（value head h → key head h >> 1）；PLE 查表後做 FWHT-128。FWHT 的參考 fwht() 照 Strata 的 CPU fwht128
 # （engine/src/q4lite/q4_moe_cpu.cpp，MIT）的蝶形順序用 float32 算，與 kops 逐位元比較。
-# 其餘參考的算式改寫自 qwental tools/hc_ref.py、dn_ref.py、moe_ref.py、gguf_ple_ref.py 與 Strata engine 的 q4_glue.cu / q4_gdn.cu。
+# 其餘參考的算式改寫自 v1.8.0 tools/hc_ref.py、dn_ref.py、moe_ref.py、gguf_ple_ref.py 與 Strata engine 的 q4_glue.cu / q4_gdn.cu。
 # 用法：python -I tests/kops/kops_check.py --run build/kops_run --dir build/kops_test [--ple <Qwen4-35B-A3B-PLE-Q8_0.gguf>] [op …]
 #       --ple：另用真實的 PLE 表抽查雜湊與查表（只讀用到的列）
 # （GPU 的部分要在 flock 底下跑；Makefile 的 kops-test / kops-test-synth 會加）
@@ -425,7 +425,7 @@ def t_attn():
             for t in range(nb):
                 P = j * nb + t
                 q = np.stack([rope(rms(qg[P, h * 512:h * 512 + 256], qn), P) for h in range(QH)])
-                q = h16(q / 16) * 16 # kernel 的 Q 是 FP16（× 1/16；同 qwental 的 q 也是 half）
+                q = h16(q / 16) * 16 # kernel 的 Q 是 FP16（× 1/16；同 v1.8.0 的 q 也是 half）
                 gate = np.stack([qg[P, h * 512 + 256:h * 512 + 512] for h in range(QH)])
                 GQA = QH // KVH
                 def att(toks):
@@ -664,7 +664,7 @@ def t_plespec():
         ok = bitsame(acc, Bh) and bitsame(rd(d, 'A_st.f32'), rd(d, 'B_st.f32'))
         check('ple_spec', 'verify %d→accept %d, %d→%d, decode' % (n1, k1, n2, k2), ok,
               '接受的 h、conv 狀態與逐 token 逐位元相同' if ok else 'h 差 %.3g' % np.abs(acc - Bh).max())
-# 接受判定：CPU 的演算法（qwental sm_engine_spec_accept）照抄成 python
+# 接受判定：CPU 的演算法（v1.8.0 sm_engine_spec_accept）照抄成 python
 def rng_next(x):
     M = (1 << 64) - 1
     x = (x + 0x9e3779b97f4a7c15) & M

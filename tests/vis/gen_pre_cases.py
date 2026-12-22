@@ -96,7 +96,7 @@ print("resize cases:", len(pairs))
 # ---- per-image expectations from the HF reference dumps
 with open(os.path.join(out, "pre_expected.txt"), "w") as f:
     f.write("# name status src_w src_h w h tokens h64(HF resized, HWC) h64(HF pixel_values f32)\n")
-    f.write("# status: ok | 16bit | format | aspect | decode   (HF behaviour; qwenark rejects 16-bit PNG and non-JPEG/PNG)\n")
+    f.write("# status: ok | 16bit | format | aspect | decode   (HF behaviour; salmon-engine rejects 16-bit PNG and non-JPEG/PNG)\n")
     for name in sorted(os.listdir(ref_dir)):
         mp = os.path.join(ref_dir, name, "meta.json")
         if not os.path.isfile(mp):

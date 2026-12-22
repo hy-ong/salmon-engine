@@ -1,4 +1,4 @@
-// qwenark engine：MTP drafter 裝置上的狀態與小 kernel（src/cuda/eng_mtp_k.cu；用法見 eng_mtp.h / eng_mtp.c）
+// CUDA engine：MTP drafter 裝置上的狀態與小 kernel（src/cuda/eng_mtp_k.cu；用法見 eng_mtp.h / eng_mtp.c）
 #pragma once
 #include <stdint.h>
 

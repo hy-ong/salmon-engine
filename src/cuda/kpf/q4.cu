@@ -1,4 +1,4 @@
-// qwenark kpf：Qwen4 prefill 用的小 op（kpf_q4.h）。
+// kpf：Qwen4 prefill 用的小 op（kpf_q4.h）。
 #include "kpf_q4.h"
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>

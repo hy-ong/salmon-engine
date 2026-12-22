@@ -1,4 +1,4 @@
-// qwenark M1：decode 用的非 matvec kernel（hyper-connection、DeltaNet、attention / QSA、router、lm_head 後處理、PLE）。
+// kops：decode 用的非 matvec kernel（hyper-connection、DeltaNet、attention / QSA、router、lm_head 後處理、PLE）。
 // 量化 matvec / MoE 在 src/cuda/kq/（m1/kq 分支），這裡只有 BF16 / F32 的小矩陣（mixer 的 hyper-connection、router（F32）、indexer、PLE 投影、ssm_beta_alpha）。
 //
 // 共通約定
@@ -15,7 +15,7 @@
 //     kops_gdn_step / kops_attn 的 rot、kops_silu_mul_fwht、kops_embed（S8_K）、PLE 查表）。BF16 矩陣（router、shared_expert_gate、
 //     in_proj_a / b）吃未旋轉的 x。
 //   - 回傳 0 = 成功，否則是 cudaError_t 的數值（kops_err_str 轉成文字）。
-//   - 運算式依 qwental 1.7 的 Metal kernel（kernels/hyper_gg.metal、gdn_decode.metal、qsa_dec.metal、moe_gg.metal、gg_ple.metal、
+//   - 運算式依 v1.7 的 Metal kernel（kernels/hyper_gg.metal、gdn_decode.metal、qsa_dec.metal、moe_gg.metal、gg_ple.metal、
 //     engine.metal）；加總順序不保證逐位元相同。
 #pragma once
 #include <stdbool.h>
@@ -272,7 +272,7 @@ typedef struct {
 int kops_router(kops_stream s, int nb, kops_w Wr, kops_w Wsg, const float *x, float *logits, int32_t *ids, float *wts, float *w10,
                 float *sg, kops_moe_sel *sel);
 
-// MoE 的加權合併（給 m1/kq 的 expert kernel 用；同 qwental moe_cmb_gg，依名次順序加總再加 shared）：
+// MoE 的加權合併（給 m1/kq 的 expert kernel 用；同 v1.8.0 moe_cmb_gg，依名次順序加總再加 shared）：
 // out[t][i] = Σ_k wts[t][k]·Pe[t][k][i] + wts[t][TOPK]·Psh[t][i]。Pe [nb][TOPK][D]（第 k 名 expert 的 down 輸出）、Psh [nb][D]
 int kops_moe_combine(kops_stream s, int nb, const float *Pe, const float *Psh, const float *wts, float *out);
 
@@ -284,7 +284,7 @@ int kops_argmax(kops_stream s, int nb, const float *logits, int n, int ld, int32
 // 前 k 名（k ≤ 256），依值由大到小（同值取編號小的）：ids / vals [nb][k]；k > n 時第 n 名起是 0x7fffffff / NaN
 int kops_topk(kops_stream s, int nb, const float *logits, int n, int ld, int k, int32_t *ids, float *vals, void *ws);
 
-// ---------------------------------------------------------------- 推測解碼的接受判定（裝置上，同 qwental sm_engine_spec_accept）
+// ---------------------------------------------------------------- 推測解碼的接受判定（裝置上，同 v1.8.0 sm_engine_spec_accept）
 // logits [nd + 1][n]（列距 ld；第 t 列 = 餵了第 t 個 token 之後）、draft [nd]（猜測，裝置記憶體），nd + 1 ≤ KOPS_NBMAX。
 // temperature ≤ 0：greedy（argmax 逐一比對）；否則前 top_k（≤ 0 或 > 256 → 256）→ softmax(logit / T) → top-p → 依機率接受、
 // 拒絕時從 (p − one-hot)+ 重抽，rng（splitmix64，裝置上的 uint64）前進。

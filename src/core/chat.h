@@ -1,5 +1,5 @@
-// qwenark: imported from qwental v1.8.0 (src/chat.h, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
-// 對話格式：把訊息排成 Qwen4 的 prompt（qwenark: 等同官方的 encoding_qwen4.py），並解析模型輸出（思考、文字、tool call）
+// from v1.8.0 (src/chat.h, tag v1.8.0 = 7ca8eec).
+// 對話格式：把訊息排成 Qwen4 的 prompt（等同官方的 encoding_qwen4.py），並解析模型輸出（思考、文字、tool call）
 #pragma once
 #include <stdbool.h>
 #include "json.h"
@@ -21,7 +21,7 @@ typedef struct {
 
 enum { CHAT_SYSTEM, CHAT_USER, CHAT_ASSISTANT, CHAT_TOOL };
 
-// qwenark: 請求裡的一張圖（只收內嵌的 base64：OpenAI image_url / input_image 的 data URL、Anthropic image 的 source.type base64）。
+// 請求裡的一張圖（只收內嵌的 base64：OpenAI image_url / input_image 的 data URL、Anthropic image 的 source.type base64）。
 // 位元組的解碼與驗證在 serve.c。b64、mime 指向請求 body 的 js 字串：body 要活得比 chat_req 久
 typedef struct {
     const char *b64; // base64 本文（還沒驗證）
@@ -33,12 +33,12 @@ typedef struct {
 typedef struct {
     chat_msg *m;
     int n;
-    // qwenark: 圖片（出現在 system / user / tool / assistant 的內容區塊；encoding_qwen4.py 的 _render_content 四種角色都排）。
+    // 圖片（出現在 system / user / tool / assistant 的內容區塊；encoding_qwen4.py 的 _render_content 四種角色都排）。
     // 內容裡圖片的位置放 SM_TOK_IMG + 十進位編號（img 的索引）+ ";"，前後各是一個 segment；chat_render 照原樣排，
     // sm_tok_encode_img 展開成 <|vision_start|> + N 個虛擬 id + <|vision_end|>。排出的順序可能與索引不同（tool 結果重排）
     chat_img *img;
     int nimg;
-    char ierr[256]; // qwenark: 解析時遇到不收的圖片 / 影片：第一個錯誤（chat_from_* 回 false 時放進 err）
+    char ierr[256]; // 解析時遇到不收的圖片 / 影片：第一個錯誤（chat_from_* 回 false 時放進 err）
     // OpenAI 形式的工具陣列 [{"type":"function","function":{...}}]（擁有），可為 NULL。
     // 外層帶 "defer_loading":true 的是延後載入的工具（Anthropic tool search）：不排進 prompt 的 <tools>，但解析器認得它
     js *tools;
@@ -52,13 +52,13 @@ typedef struct {
 // 預設 false（"on_request"：不思考——Claude Code 的標題、話題判斷等小請求不用花 token 想）；serve.c 可用旗標改成 true
 extern bool chat_think_unasked;
 
-// qwenark: 每個 CHAT_SYSTEM 訊息（開頭或對話中途的 system / developer）各自是一個 system 回合（encoding_qwen4.py）。
+// 每個 CHAT_SYSTEM 訊息（開頭或對話中途的 system / developer）各自是一個 system 回合（encoding_qwen4.py）。
 // 同一個訊息的多個內容區塊之間有 SM_TOK_SEG（各自 tokenize）。
 chat_msg *chat_add(chat_req *r, int role);
 void chat_free(chat_req *r);
 
 // Anthropic Messages API 的 request body → chat_req；err 為錯誤訊息
-// qwenark: 圖片用 http(s) URL、file_id、不是 base64 的 data URL，或有影片（video / video_url / input_video）時也失敗（err 說明原因；serve 回 400）
+// 圖片用 http(s) URL、file_id、不是 base64 的 data URL，或有影片（video / video_url / input_video）時也失敗（err 說明原因；serve 回 400）
 bool chat_from_anthropic(const js *body, chat_req *r, char *err, size_t errlen);
 // OpenAI Chat Completions 的 request body → chat_req
 bool chat_from_openai(const js *body, chat_req *r, char *err, size_t errlen);
@@ -67,7 +67,7 @@ bool chat_from_openai(const js *body, chat_req *r, char *err, size_t errlen);
 // 每個 segment 前面有 SM_TOK_SEG（tok.h，sm_tok_encode 在那裡切開 = 逐段 tokenize）；資料 segment（訊息內容、思考、工具定義、
 // tool call）裡的特殊 token 字面前面會插 SM_TOK_PLAIN，sm_tok_encode 把它們當一般文字編碼；協定本身的標記照常是特殊 token。
 // 要看「人讀的」prompt（記錄、比對 encoding_qwen4.py 的 render_string）用 chat_unmark 拿掉兩種標記
-// （qwenark: 圖片標記換成 render_string 的 "<|vision_start|><|image_pad|><|vision_end|>"）。
+// （圖片標記換成 render_string 的 "<|vision_start|><|image_pad|><|vision_end|>"）。
 void chat_render(const chat_req *r, sbuf *out);
 void chat_unmark(sbuf *s);
 

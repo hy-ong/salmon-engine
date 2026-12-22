@@ -1,4 +1,4 @@
-// qwenark kq：GGUF 量化權重的 decode kernel（dequant、matvec、MoE expert matvec）。實作在 kq.cu，CPU 參考解碼在 kq_cpu.c。
+// kq：GGUF 量化權重的 decode kernel（dequant、matvec、MoE expert matvec）。實作在 kq.cu，CPU 參考解碼在 kq_cpu.c。
 //
 // 慣例
 //   - W 是 GGUF 原樣的區塊（列主序：N 列，每列 K 個值 = K / 區塊值數 個區塊）；MoE 的 expert 依序排（[E][列][每列位元組]）

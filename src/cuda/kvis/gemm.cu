@@ -1,4 +1,4 @@
-// qwenark kvis：GEMM（Y = A·Wᵀ + b 與各種收尾；數值定義見 kvis.h）。
+// kvis：GEMM（Y = A·Wᵀ + b 與各種收尾；數值定義見 kvis.h）。
 //
 // A 是 hi / lo 兩個 BF16 平面（[M][lda]），W 是模型的 BF16 原值 [N][K]。CTA = BM 列 × BN 個輸出，warp 排成 WM × WN；
 // 一步 = 32 個 K：cp.async 多級（A hi、A lo、W 各一塊 [rows][32]，16 位元組一格、XOR 交錯），ldmatrix 讀片段，

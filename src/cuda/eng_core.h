@@ -1,4 +1,4 @@
-// qwenark engine 內部：模型綁定、slot（每個對話的 GPU 狀態）、一步 forward 的編碼與 CUDA Graph 快取（eng_core.c），
+// CUDA engine 內部：模型綁定、slot（每個對話的 GPU 狀態）、一步 forward 的編碼與 CUDA Graph 快取（eng_core.c），
 // engine_cuda.c 在上面實作 engine.h 的 API（單一對話、並發、快照、SSD 快取）。
 #pragma once
 #include <cuda_runtime_api.h>
@@ -314,7 +314,7 @@ bool eng_sync(eng *E);
 // decode 迴圈：slot s，第一個 token 在 tok_d[0]（已在 hist），每步依 *sp 取樣（kops_sample；rng 在 sps_d[0] 前進），一直生成到停止條件（ring）。
 // 送出就回傳
 bool eng_loop_launch(eng *E, eng_slot *s, const kops_samp *sp);
-// ---- 推測解碼的驗證（同 qwental vb_encode + sm_engine_spec_accept）
+// ---- 推測解碼的驗證（同 v1.8.0 vb_encode + sm_engine_spec_accept）
 // 驗證：slot S 從目前位置起餵 nb 個 token（tok[0] = 目前的 token、tok[1 …] = 猜測），一個 forward。
 // 遞迴狀態（DeltaNet、conv、PLE conv）不寫回，改寫進待重放緩衝區；位置不動（KV 與 hist 寫到 pos … pos + nb − 1，之後會被蓋過）。
 // 第 t 列 logits（E->logits；EF_LOGITS 時也複製到 lg_h）與逐 token decode 餵完 tok[0 … t] 之後的 logits 逐位元相同（refcmp verify：

@@ -1,6 +1,6 @@
 # tests/q4_vs_strata.sh 的比對工具（要 numpy）。
 #   jobs  DIR NAME...  ：由 DIR/NAME.ids（prompt）與 DIR/NAME.strata.log（Strata greedy）寫 DIR/NAME.full.ids 與 DIR/jobs.jsonl
-#   cmp   DIR NAME     ：greedy 前 64 個 token、teacher-forced（Strata 的前 256 個 logits）KL(strata||qwenark)，印一行並判 PASS / FAIL
+#   cmp   DIR NAME     ：greedy 前 64 個 token、teacher-forced（Strata 的前 256 個 logits）KL(strata||salmon-engine)，印一行並判 PASS / FAIL
 # 判定只算到 Strata greedy 的第一個 EOS（<|im_end|> / <|endoftext|>，含預測 EOS 的那一列）：EOS 之後的分布很平，
 # 微小的數值差就讓 KL 亂跳、top-1 互換，沒有意義。全 64 列的數字照印、不判定。
 # 門檻（同 tests/q4_vs_strata.sh）：範圍內 greedy 全同，或第一個不同處 Strata 的 top-2 差 < 0.05；範圍內 KL 平均 < 0.01
@@ -68,7 +68,7 @@ def cmp(d, n):
         gs = float(tlg[r, 0] - tlg[r, 1])
         s2 = np.sort(L[r])[-2:]
         qr = q[r] if r < len(q) else None
-        msg += f'；第一個不同在第 {r} 個（strata {s[r]} / qwenark {qr}，top-2 差 strata {gs:.4f}、qwenark {float(s2[1] - s2[0]):.4f}）'
+        msg += f'；第一個不同在第 {r} 個（strata {s[r]} / salmon-engine {qr}，top-2 差 strata {gs:.4f}、salmon-engine {float(s2[1] - s2[0]):.4f}）'
         if r < E:
             ok = ok and gs < 0.05
     print(('PASS ' if ok else 'FAIL ') + msg)

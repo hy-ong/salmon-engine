@@ -1,4 +1,4 @@
-// qwenark kq：matvec 專用的快速解碼（kq_dec.cuh 的 dec8 是逐位元對 CPU 的版本，給 dequant 用）。
+// kq：matvec 專用的快速解碼（kq_dec.cuh 的 dec8 是逐位元對 CPU 的版本，給 dequant 用）。
 // 每個 lane 每次拿 8 個值，分成兩組 4 個（quad）：第 h 組在區塊裡的欄是 c[h]…c[h] + 3。
 //   FOLD 格式（只有 scale，沒有 min）：q[8] 是整數值（float），s[2] 是兩組各自的 scale；內積 = Σ_h s[h]·Σ q·x
 //   DIRECT 格式：q[8] 就是權重（Q4_K / Q5_K 用 fmaf(d, q, −m)，跟 dequant 的 mul 再 sub 差在捨入）

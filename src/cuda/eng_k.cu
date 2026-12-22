@@ -1,4 +1,4 @@
-// qwenark engine 的小 kernel（介面見 eng.h）
+// CUDA engine 的小 kernel（介面見 eng.h）
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <math.h>

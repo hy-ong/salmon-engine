@@ -1,10 +1,10 @@
-// Qwen4 的 QSA attention（10 層；同 qwenark attn.cu / attn_tc.cu 的數學）。前面接 q4_base.metal。
+// Qwen4 的 QSA attention（10 層；同 CUDA 後端 attn.cu / attn_tc.cu 的數學）。前面接 q4_base.metal。
 //   q4_attn_prep ：q / k 的 RMSNorm + RoPE、k / v 寫進 cache；indexer q 的 RMSNorm + RoPE；raw k（BF16）、湊滿 4 個 token 算區塊 key
 //   q4_qsa_score ：score[n] = Σ_h max(iq_h · kblk_n, 0) / √128（位置 + 1 > 2048 的 token 才需要）
 //   q4_qsa_topk  ：分數最高的 512 個區塊（同分取位置小的），依位置排序
 //   q4_attn      ：attention 核心，分 16 段各自做 online softmax
 //   q4_attn_merge：合併各段，乘 output gate σ(g)
-// KV cache：單一對話、每層一塊連續記憶體（元素型別同 qwenark：K / V / 區塊 key FP16、raw k BF16；qwenark 的 64 token 分頁是給多對話共用前綴的）
+// KV cache：單一對話、每層一塊連續記憶體（元素型別同 CUDA 後端：K / V / 區塊 key FP16、raw k BF16；CUDA 後端的 64 token 分頁是給多對話共用前綴的）
 //   K、V [cap][2][256]、rawk [cap][128]、kblk [cap / 4][128]
 // token 是 grid 的一維，每個 token 的結果與一次幾個 token 無關
 #define Q4_NCH 16

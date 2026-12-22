@@ -1,4 +1,4 @@
-// Qwen4 的 hyper-connection（BF16 權重、原始基底；同 qwenark hc_bf16.cu 的數學）。前面接 q4_base.metal 與 q4_dense.metal（q4_js）。
+// Qwen4 的 hyper-connection（BF16 權重、原始基底；同 CUDA 後端 hc_bf16.cu 的數學）。前面接 q4_base.metal 與 q4_dense.metal（q4_js）。
 //   h' = h + out·js（js[s] = 2σ(raw[s] / 4)，raw 是上一個 HC 的 inject 輸出）
 //   hn = h' · rsqrt(mean(h'²) + eps) · norm（每條流各自的 RMS）
 //   [t 256 | raw_out 4] = down_inject [260][8192] · hn；d = silu(t / 4)；u = up [8192][256] · d；x[i] = Σ_s σ(u[s][i])·hn[s][i] / 4

@@ -1,7 +1,7 @@
-// qwenark: imported from qwental v1.8.0 (tools/tokcheck.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (tools/tokcheck.c, tag v1.8.0 = 7ca8eec).
 // tokenizer 對照：把檔案編碼成 token id（逗號分隔印出），並檢查解碼後是否還原原文
 // 用法：build/tokcheck 檔案 [-q]（SALMON_TOK_GGUF=GGUF 檔或目錄，或 tokenizer.json 所在 / Strata 模型目錄，預設 models/qwen4-iq3s）
-// qwenark: 比對模式 build/tokcheck --cmp GGUF檔 tokenizer.json [語料檔…]：GGUF metadata 的 tokenizer 對官方 tokenizer.json，
+// 比對模式 build/tokcheck --cmp GGUF檔 tokenizer.json [語料檔…]：GGUF metadata 的 tokenizer 對官方 tokenizer.json，
 //   比 vocab（每個 id 的位元組）、merges（逐條）、特殊 token（added_tokens 的 id 與 token_type）、語料的編碼結果；只報差異，不決定用哪個
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,7 +11,7 @@
 #include "plat.h"
 #include "tok.h"
 
-// qwenark: ---------------------------------------------------------------- 比對模式
+// ---------------------------------------------------------------- 比對模式
 static char *cmp_slurp(const char *path, size_t *n) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
@@ -100,7 +100,7 @@ static int cmp_main(int argc, char **argv) {
         else if (sm_gguf_int(g, keys[k], &v)) printf("%s %lld（%s）；", keys[k] + 15, (long long)v, v >= 0 && (uint64_t)v < nv ? tok[v] : "?");
     }
     printf("\n");
-    // 5. 語料：兩邊的 qwenark tokenizer 各自編碼（GGUF 版 = sm_tok_open_gguf，tokenizer.json 版 = sm_tok_open_any(目錄)）
+    // 5. 語料：兩邊的 salmon-engine tokenizer 各自編碼（GGUF 版 = sm_tok_open_gguf，tokenizer.json 版 = sm_tok_open_any(目錄)）
     sm_tok *a = sm_tok_open_gguf(argv[2], err, sizeof err);
     char dir[4096];
     snprintf(dir, sizeof dir, "%s", argv[3]);
@@ -108,7 +108,7 @@ static int cmp_main(int argc, char **argv) {
     if (sl) *sl = 0; else snprintf(dir, sizeof dir, ".");
     sm_tok *b = a ? sm_tok_open_any(dir, NULL, err, sizeof err) : NULL;
     if (!a || !b) { fprintf(stderr, "%s\n", err); return 2; }
-    printf("qwenark tokenizer：GGUF 版 vocab %d、tokenizer.json 版 vocab %d\n", sm_tok_vocab(a), sm_tok_vocab(b));
+    printf("salmon-engine tokenizer：GGUF 版 vocab %d、tokenizer.json 版 vocab %d\n", sm_tok_vocab(a), sm_tok_vocab(b));
     int dbad = 0;
     const int nvb = sm_tok_vocab(b);
     for (int id = 0; id < nvb; id++) {
@@ -144,11 +144,11 @@ static int cmp_main(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
-    if (argc >= 4 && !strcmp(argv[1], "--cmp")) return cmp_main(argc, argv); // qwenark: 比對模式
+    if (argc >= 4 && !strcmp(argv[1], "--cmp")) return cmp_main(argc, argv); // 比對模式
     if (argc < 2) { fprintf(stderr, "用法：%s 檔案 [-q]\n", argv[0]); return 2; }
     char err[512];
     double t0 = sm_now();
-    sm_tok *t = sm_tok_open_any(getenv("SALMON_TOK_GGUF") ? getenv("SALMON_TOK_GGUF") : "models/qwen4-iq3s", NULL, err, sizeof err); // qwenark: Qwen4 GGUF 或 tokenizer.json
+    sm_tok *t = sm_tok_open_any(getenv("SALMON_TOK_GGUF") ? getenv("SALMON_TOK_GGUF") : "models/qwen4-iq3s", NULL, err, sizeof err); // Qwen4 GGUF 或 tokenizer.json
     if (!t) { fprintf(stderr, "%s\n", err); return 1; }
     const double tl = sm_now() - t0;
     FILE *f = fopen(argv[1], "rb");

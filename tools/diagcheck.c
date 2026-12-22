@@ -1,4 +1,4 @@
-// qwenark: imported from qwental v1.8.0 (tools/diagcheck.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (tools/diagcheck.c, tag v1.8.0 = 7ca8eec).
 // diag.h（src/plat）的測試：每個情境開一個子程序（diag_install 之後故意出事），收它的 stderr 與結束狀態
 // 用法：build/diagcheck（全部通過回傳 0）
 #include "diag.h"
@@ -30,7 +30,7 @@ static void scenario(const char *name) {
     else if (!strcmp(name, "mem")) { // 配置並碰 3 GB：定時紀錄應該寫一行（變化 ≥ 2 GB）；再 diag_mem("…") 一定寫
         const size_t sz = 3ull << 30;
         volatile char *p = malloc(sz); // volatile：不讓編譯器把配置與寫入整個拿掉
-        for (size_t i = 0; i < sz; i += 4096) p[i] = 1; // qwenark: Linux 的 page 是 4 KB（macOS 16 KB），每頁都要碰到 RSS 才會到 3 GB
+        for (size_t i = 0; i < sz; i += 4096) p[i] = 1; // Linux 的 page 是 4 KB（macOS 16 KB），每頁都要碰到 RSS 才會到 3 GB
         diag_mem(NULL);
         diag_mem(NULL); // 沒變：不寫
         diag_mem("[mem] 測試");

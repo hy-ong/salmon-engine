@@ -10,7 +10,7 @@
 
 Every tower run here is HF's own vision tower in fp32 on CPU; only the input pixels / merger GELU change.
 
-usage: hf_llcpp_cmp.py --hf <dir> --ref <ref dir> --emb <llcpp emb dir> --src <qwenark repo> [--only a,b] [--device cuda]
+usage: hf_llcpp_cmp.py --hf <dir> --ref <ref dir> --emb <llcpp emb dir> --src <salmon-engine repo> [--only a,b] [--device cuda]
 """
 import argparse, atexit, ctypes, json, os, shutil, subprocess, tempfile
 import numpy as np

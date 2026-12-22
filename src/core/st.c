@@ -1,4 +1,4 @@
-// qwenark: imported from qwental v1.8.0 (src/st.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (src/st.c, tag v1.8.0 = 7ca8eec).
 // safetensors 讀取器實作（說明見 st.h）
 #include "st.h"
 #include <ctype.h>
@@ -256,7 +256,7 @@ st_file *st_open(const char *path, char *err, size_t errlen) {
     f->map = map;
     f->size = (size_t)sb.st_size;
     f->path = strdup(path);
-    f->src_path = strdup(path); // qwenark: 整個檔案從 0 開始 map
+    f->src_path = strdup(path); // 整個檔案從 0 開始 map
     f->src_off = 0;
     for (int i = 0; i < f->ntensors; i++) {
         st_tensor *t = &f->tensors[i];

@@ -1,4 +1,4 @@
-// qwenark: imported from qwental v1.8.0 (src/engine.c 的 sm_engine_generate_ex 後綴猜測段落，tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (src/engine.c 的 sm_engine_generate_ex 後綴猜測段落，tag v1.8.0 = 7ca8eec).
 // 後綴猜測（prompt lookup，同 Strata 的 suffix drafter）：最近 ≥ 3 個 token 在前文出現過時，提出前文接在後面的一串。
 // 改程式碼、照抄前文時這比 DFlash2 準得多。只用 CPU、很便宜（SALMON_SUFFIX=0 關）。
 // 一輪的用法（DFlash2 開著時）：
@@ -7,7 +7,7 @@
 //   nd = df_have ? DFlash2 的視窗（spec_policy）: 0; dr[0..nd) = path[0..nd);
 //   src = sm_suf_use(&cfg, &s, dr, &nd) ? 1 : 0;     // 用後綴時 dr / nd 換成後綴的
 //   df_skip = sm_suf_df_skip(&cfg, &s, src == 1, gacc); // 這輪不猜下一塊；下一輪 df_have = !df_skip
-// qwenark: 從 generate_ex 的迴圈抽成獨立函式；SALMON_DF_ORACLE（除錯用、關掉後綴）與 MTP 的 n-gram 分支沒有搬。
+// 從 generate_ex 的迴圈抽成獨立函式；SALMON_DF_ORACLE（除錯用、關掉後綴）與 MTP 的 n-gram 分支沒有搬。
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>

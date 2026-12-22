@@ -1,5 +1,5 @@
-// qwenark: spec_policy.c（qwental v1.8.0 的 DFlash2 視窗策略）的單元測試；純 CPU。
-// 期望值由 qwental 原碼（main:src/engine.c 的 sw_*）跑同樣的輸入得到。
+// spec_policy.c（v1.8.0 的 DFlash2 視窗策略）的單元測試；純 CPU。
+// 期望值由 v1.8.0 原碼（main:src/engine.c 的 sw_*）跑同樣的輸入得到。
 // 編譯：cc -std=c23 -O2 -Wall -Wextra -D_GNU_SOURCE -Isrc tests/spec_policy_unit.c src/core/spec_policy.c -o build/spec_policy_unit && build/spec_policy_unit
 #include "spec_policy.h"
 #include <math.h>

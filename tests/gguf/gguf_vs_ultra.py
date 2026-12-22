@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# qwenark: GGUF 模式（src/core/model_gguf.c）的權重層級交叉檢查：sm_model 視圖（引擎實際會吃的位元組）對 Strata 官方 Ultra。
+# GGUF 模式（src/core/model_gguf.c）的權重層級交叉檢查：sm_model 視圖（引擎實際會吃的位元組）對 Strata 官方 Ultra。
 #
 # 輸入是 build/strataload 的傾印（不在這裡重寫對照，而是檢查 C 端真的做出來的視圖與擺放計畫）：
 #   build/strataload --no-check --views V --plan P --mem M models/ou-gguf

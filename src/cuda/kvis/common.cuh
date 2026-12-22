@@ -1,4 +1,4 @@
-// qwenark kvis：vision encoder kernel 的共用小工具（cp.async、ldmatrix、BF16 mma、hi / lo 拆分）。自足，只依賴 CUDA 標頭。
+// kvis：vision encoder kernel 的共用小工具（cp.async、ldmatrix、BF16 mma、hi / lo 拆分）。自足，只依賴 CUDA 標頭。
 //
 // 數值定義的基礎：FP32 的值 a 拆成兩個 BF16：hi = bf16_rn(a)、lo = bf16_rn(a − hi)。|a − hi| ≤ 2⁻⁹|a|、|a − hi − lo| ≤ 2⁻¹⁸|a|
 // （a − hi 在 FP32 是精確的：hi 是 a 的前 8 位有效位元）。BF16 權重 w 本身精確，所以 a·w ≈ hi·w + lo·w，相對誤差 ≤ 2⁻¹⁸。

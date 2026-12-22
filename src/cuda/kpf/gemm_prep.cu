@@ -1,4 +1,4 @@
-// qwenark kpf：GEMM 的前處理。activation FP32 → F16 / I8 / E4M3 / NVF4 / MXF4（kpf_gemm_act），
+// kpf：GEMM 的前處理。activation FP32 → F16 / I8 / E4M3 / NVF4 / MXF4（kpf_gemm_act），
 // GGUF 權重 → 低精度影子（kpf_gemm_shadow_make）。兩者用同一個「一列量化」函式（每列一個 block）。
 #include <cuda_runtime.h>
 #include "kpf_gemm.h"

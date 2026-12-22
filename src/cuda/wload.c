@@ -1,4 +1,4 @@
-// qwenark: 權重載入（磁碟 → GPU；說明見 wload.h）
+// 權重載入（磁碟 → GPU；說明見 wload.h）
 #include "wload.h"
 #include "plat.h"
 #include <errno.h>
@@ -243,7 +243,7 @@ int sm_wload_verify(const sm_wload *w, int nsample, size_t len, unsigned seed) {
     return bad;
 }
 
-// ---------------------------------------------------------------- qwenark: GGUF 擺放計畫的載入（說明見 wload.h）
+// ---------------------------------------------------------------- GGUF 擺放計畫的載入（說明見 wload.h）
 #include <cuda_runtime_api.h>
 #include <stdarg.h>
 

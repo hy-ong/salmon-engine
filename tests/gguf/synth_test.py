@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# qwenark: GGUF 模式的白名單 / metadata 檢查（src/core/model_gguf.c）用合成的「只有標頭」GGUF 測：
+# GGUF 模式的白名單 / metadata 檢查（src/core/model_gguf.c）用合成的「只有標頭」GGUF 測：
 #   以真的主檔、MTP 檔的檔頭（metadata 與 tensor 表）為底，資料區是稀疏檔（ftruncate 到原大小，不佔磁碟），每個案例改一個地方，
 #   build/strataload --no-check 必須失敗且錯誤訊息含預期的字；原樣（正對照）與多一個 mmproj 必須成功。
 # 用法（Spark，repo 根目錄）：tests/gguf/synth_test.py [--build build] [--model models/ou-gguf] [--out build/gguf_synth]
@@ -153,7 +153,7 @@ def _(d):
     base(d, ts=ts)
 
 
-@case('多一個 tensor', '多出 qwenark 不認得的 tensor blk.0.extra.weight')
+@case('多一個 tensor', '多出 salmon-engine 不認得的 tensor blk.0.extra.weight')
 def _(d):
     ts = copy.deepcopy(MTS)
     last = max(ts, key=lambda t: t[3])

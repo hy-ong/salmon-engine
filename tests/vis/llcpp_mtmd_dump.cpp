@@ -1,4 +1,4 @@
-// llama.cpp (b12973) mtmd side evidence for qwenark vision: encode one image with llama.cpp's own pipeline
+// llama.cpp (b12973) mtmd side evidence for salmon-engine vision: encode one image with llama.cpp's own pipeline
 // (stb_image decode, its smart_resize + Pillow-style bicubic, clip graph with the mmproj) and dump the image
 // embeddings.  The text model is opened vocab-only (mtmd only needs its hparams), so the 59 GB weights are not loaded.
 //

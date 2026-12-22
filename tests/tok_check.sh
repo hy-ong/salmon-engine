@@ -1,6 +1,6 @@
 #!/bin/sh
-# qwenark: GGUF tokenizer 測試。tests/tok/ref/*.ids 是官方 Qwen4 tiktoken tokenizer 對 tests/tok/corpus/ 每個檔案編出的 token id
-# （tests/tok/gen_ref.py 產生）；這裡用 qwenark 的 tokcheck 讀 Qwen4 GGUF（或 tokenizer.json）的 tokenizer 重編一次，id 要完全相同、解碼要還原原文。
+# GGUF tokenizer 測試。tests/tok/ref/*.ids 是官方 Qwen4 tiktoken tokenizer 對 tests/tok/corpus/ 每個檔案編出的 token id
+# （tests/tok/gen_ref.py 產生）；這裡用 salmon-engine 的 tokcheck 讀 Qwen4 GGUF（或 tokenizer.json）的 tokenizer 重編一次，id 要完全相同、解碼要還原原文。
 # 用法：sh tests/tok_check.sh build/tokcheck models/qwen4-iq3s
 set -u
 BIN=${1:-build/tokcheck}

@@ -1,4 +1,4 @@
-// qwenark: imported from qwental v1.8.0 (src/st.h, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (src/st.h, tag v1.8.0 = 7ca8eec).
 // safetensors 讀取器：整個檔案 mmap，只解析 JSON header，不複製資料。
 //
 // 檔案格式：
@@ -27,7 +27,7 @@ typedef struct {
     uint64_t nbytes;
     const void *data; // mmap 後的位址
     int gq;           // GGUF 的量化區塊：ggml type + 1（0 = 一般 dtype）。資料是原始區塊位元組（dtype ST_U8）
-    int sq;           // qwenark: Strata 的 S_K 區塊：格式碼 1–8（strata.h 的 SQ_*；0 = 一般 dtype）。資料是 superblock 位元組（dtype ST_U8）
+    int sq;           // Strata 的 S_K 區塊：格式碼 1–8（strata.h 的 SQ_*；0 = 一般 dtype）。資料是 superblock 位元組（dtype ST_U8）
 } st_tensor;
 
 typedef struct {
@@ -38,7 +38,7 @@ typedef struct {
     uint64_t data_start;
     st_tensor *tensors;
     int ntensors;
-    // qwenark: map 的內容在磁碟上的來源（GPU loader 用 O_DIRECT 直接讀檔，不經 mmap）：
+    // map 的內容在磁碟上的來源（GPU loader 用 O_DIRECT 直接讀檔，不經 mmap）：
     // map[0] = src_path 的第 src_off 位元組；src_path = NULL 表示只在記憶體裡（例如 GGUF 轉換出來的小 tensor）
     char *src_path;
     uint64_t src_off;

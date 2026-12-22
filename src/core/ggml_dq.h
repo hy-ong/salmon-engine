@@ -1,4 +1,4 @@
-// qwenark: imported from qwental v1.8.0 (src/ggml_dq.h, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (src/ggml_dq.h, tag v1.8.0 = 7ca8eec).
 // GGUF 區塊的 CPU 解碼（照 ggml 的 dequantize_row_*）：載入時把 dense 權重轉成 INT8 用（requant.c 的 sm_gguf_c8）
 #pragma once
 #include <stdbool.h>

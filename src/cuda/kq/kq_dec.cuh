@@ -1,4 +1,4 @@
-// qwenark kq：device 端的 GGUF 區塊解碼。dec8<T>(b, o, w)：區塊 b 的第 o 組 8 個連續值 → w[8]（FP32）。
+// kq：device 端的 GGUF 區塊解碼。dec8<T>(b, o, w)：區塊 b 的第 o 組 8 個連續值 → w[8]（FP32）。
 // 運算順序與 CPU（ggml_dq.c / kq_cpu.c）相同，乘加用 __fmul_rn / __fadd_rn / __fsub_rn 擋住 FMA 合併，所以逐位元相同。
 // b 可以在 global 或 shared memory，只要 2 位元組對齊（GGUF 的區塊大小都是偶數）。
 #pragma once

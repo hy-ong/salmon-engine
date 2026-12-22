@@ -1,4 +1,4 @@
-// qwenark: imported from qwental v1.8.0 (src/chat.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (src/chat.c, tag v1.8.0 = 7ca8eec).
 #include "chat.h"
 #include <pthread.h>
 #include <stdint.h>
@@ -85,13 +85,13 @@ static js *call_args(const js *raw) {
 
 static const char *DOC_NOTE = "[document omitted: this model cannot read attached documents]";
 
-// qwenark: 同一個訊息的多個內容區塊：區塊之間插 segment 邊界（encoding_qwen4.py 的 list content 每個 part 各自 tokenize）
+// 同一個訊息的多個內容區塊：區塊之間插 segment 邊界（encoding_qwen4.py 的 list content 每個 part 各自 tokenize）
 static void part_sep(sbuf *out, bool *first) {
     if (!*first) sb_puts(out, SM_TOK_SEG);
     *first = false;
 }
 
-// qwenark: 圖片與影片的內容區塊（encoding_qwen4.py 的 _render_content：image / image_url → 圖片；video / video_url → 影片）。
+// 圖片與影片的內容區塊（encoding_qwen4.py 的 _render_content：image / image_url → 圖片；video / video_url → 影片）。
 // 只收內嵌的 base64，其他來源與影片記下錯誤（r->ierr；chat_from_* 最後回報，serve 回 400）
 static bool is_image(const char *ty) { return ty && (!strcmp(ty, "image") || !strcmp(ty, "image_url") || !strcmp(ty, "input_image")); }
 static bool is_video(const char *ty) { return ty && (!strcmp(ty, "video") || !strcmp(ty, "video_url") || !strcmp(ty, "input_video")); }
@@ -147,7 +147,7 @@ static void img_block(chat_req *r, const js *b, sbuf *out) {
     else img_url(r, NULL, 0, out);
 }
 
-// 內容：字串，或區塊陣列（text 區塊各自一個 segment，同 encoding_qwen4.py 的 list content；qwenark: 圖片自己一個 segment）
+// 內容：字串，或區塊陣列（text 區塊各自一個 segment，同 encoding_qwen4.py 的 list content；圖片自己一個 segment）
 static void content_text(chat_req *r, const js *c, sbuf *out) {
     if (!c) return;
     if (c->t == JS_STR) { sb_put(out, c->s, c->len); return; }
@@ -183,7 +183,7 @@ static void trim(const char *s, size_t n, const char **o, size_t *on) {
     *on = n;
 }
 
-// qwenark: 同 trim，但 segment 邊界標記也一起跳過（encoding_qwen4.py 去掉 assistant 內容頭尾的空白時，空掉的 segment 不算）
+// 同 trim，但 segment 邊界標記也一起跳過（encoding_qwen4.py 去掉 assistant 內容頭尾的空白時，空掉的 segment 不算）
 static void trim_seg(const char *s, size_t n, const char **o, size_t *on) {
     for (;;) {
         if (n && strchr(" \t\n\r\v\f", s[0])) { s++; n--; }
@@ -200,7 +200,7 @@ static void trim_seg(const char *s, size_t n, const char **o, size_t *on) {
 }
 
 // ---------------------------------------------------------------- 思考強度
-// qwenark: Qwen4 認得 xhigh、high（預設）、low、off（encoding_qwen4.py）。客戶端的各種寫法對到這四種：
+// Qwen4 認得 xhigh、high（預設）、low、off（encoding_qwen4.py）。客戶端的各種寫法對到這四種：
 // none / off / minimal / disabled / false → off；low → low；medium、high → high；xhigh、max、maximum → xhigh。
 // 回傳 1 = 開（*effort 設好）、0 = 關、-1 = 不認得
 static int map_effort(const char *s, const char **effort) {
@@ -312,7 +312,7 @@ static void stable_order(js *tools) {
     free(items);
 }
 
-// qwenark: 解析時記下的圖片錯誤 → 失敗（chat_req 清掉）
+// 解析時記下的圖片錯誤 → 失敗（chat_req 清掉）
 static bool img_check(chat_req *r, char *err, size_t errlen) {
     if (!r->ierr[0]) return true;
     snprintf(err, errlen, "%s", r->ierr);
@@ -333,7 +333,7 @@ static void anth_tool(sbuf *b, const js *t, bool deferred) {
     sb_puts(b, "}");
 }
 
-// tool_result 的內容：字串或區塊陣列（text；image → 圖片（qwenark）；tool_reference → 延後載入的工具定義，同 Strata #4663）
+// tool_result 的內容：字串或區塊陣列（text；image → 圖片；tool_reference → 延後載入的工具定義，同 Strata #4663）
 static void tool_result_text(chat_req *r, const js *c, const js *tools, sbuf *out) {
     if (!c) return;
     if (c->t != JS_ARR) { content_text(r, c, out); return; }
@@ -456,7 +456,7 @@ bool chat_from_anthropic(const js *body, chat_req *r, char *err, size_t errlen) 
                 if (!ty) continue;
                 if (!strcmp(ty, "thinking") && js_str(b, "thinking")) sb_puts(&a->reasoning, js_str(b, "thinking"));
                 else if (!strcmp(ty, "text") && js_str(b, "text")) { part_sep(&a->content, &first); sb_puts(&a->content, js_str(b, "text")); }
-                else if (!strcmp(ty, "image")) { part_sep(&a->content, &first); img_block(r, b, &a->content); } // qwenark: 照 encoding_qwen4.py
+                else if (!strcmp(ty, "image")) { part_sep(&a->content, &first); img_block(r, b, &a->content); } // 照 encoding_qwen4.py
                 else if (is_video(ty)) img_fail(r, "video input is not supported");
                 else if (!strcmp(ty, "tool_use")) add_call(a, js_str(b, "name"), call_args(js_get(b, "input")), js_str(b, "id"));
             }
@@ -517,7 +517,7 @@ bool chat_from_openai(const js *body, chat_req *r, char *err, size_t errlen) {
 
 // ---------------------------------------------------------------- 特殊 token 字面
 // 訊息內容（資料 segment）裡的 "<|...|>"、<think>、</think>、<tts_…>、<tool_call>、</tool_call>、<tool_response>、</tool_response>
-// 前面插 SM_TOK_PLAIN。qwenark: Qwen4 的資料一律 allow_special=False（encoding_qwen4.py），assistant 自己的內容、tool call 也一樣。
+// 前面插 SM_TOK_PLAIN。Qwen4 的資料一律 allow_special=False（encoding_qwen4.py），assistant 自己的內容、tool call 也一樣。
 static bool lit_at(const char *s, size_t n, const char *lit) {
     const size_t l = strlen(lit);
     return n >= l && !memcmp(s, lit, l);
@@ -545,7 +545,7 @@ static void put_esc(sbuf *o, const char *s, size_t n) {
 }
 
 void chat_unmark(sbuf *s) {
-    if (s->n >= 4 && memmem(s->p, s->n, SM_TOK_IMG, 4)) { // qwenark: 圖片標記 → render_string 的寫法（變長：另外排一份）
+    if (s->n >= 4 && memmem(s->p, s->n, SM_TOK_IMG, 4)) { // 圖片標記 → render_string 的寫法（變長：另外排一份）
         static const char V[] = "<|vision_start|><|image_pad|><|vision_end|>";
         sbuf o = {0};
         for (size_t i = 0; i < s->n;) {
@@ -570,7 +570,7 @@ void chat_unmark(sbuf *s) {
     if (s->p) s->p[o] = 0;
 }
 
-// ---------------------------------------------------------------- 排出 prompt（qwenark: Qwen4 的 encoding_qwen4.py）
+// ---------------------------------------------------------------- 排出 prompt（Qwen4 的 encoding_qwen4.py）
 // 每個 segment 前面插 SM_TOK_SEG（sm_tok_encode 在那裡切開 = 逐段 tokenize）。sp：協定標記（特殊 token 照認）；dt：資料（跳脫特殊 token 字面）
 static void sp(sbuf *o, const char *s) {
     sb_puts(o, SM_TOK_SEG);
@@ -1245,7 +1245,7 @@ static void pump(chat_parser *p, chat_ev_cb cb, void *ctx, bool final, bool cut)
                 return;
             }
             // 引號或反引號後面、後面也是同一個引號的 </think> 是在引用這個標籤（Strata #537）。
-            // qwenark: Qwen4 的 </think> 前後沒有換行（"…"</think>答案），所以看後面是不是收尾的引號，不看是不是換行
+            // Qwen4 的 </think> 前後沒有換行（"…"</think>答案），所以看後面是不是收尾的引號，不看是不是換行
             const char before = i ? s[i - 1] : p->tr.last;
             if (before == '"' || before == '\'' || before == '`') {
                 const size_t after = (size_t)i + L(THINK_END);

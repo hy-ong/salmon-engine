@@ -1,4 +1,4 @@
-// qwenark: Linux 平台層（說明見 plat.h；執行緒、定時器、signal 在 plat_posix.c）
+// Linux 平台層（說明見 plat.h；執行緒、定時器、signal 在 plat_posix.c）
 #include "plat.h"
 #include <dlfcn.h>
 #include <fcntl.h>

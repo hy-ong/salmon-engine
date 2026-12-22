@@ -1,4 +1,4 @@
-// qwenark kpf：GGUF Q8_0 dense GEMM 的「預先排好的權重複本」版（dense 原型；數值同 kpf_q4_gemm 的 Q8_0，逐位元）。
+// kpf：GGUF Q8_0 dense GEMM 的「預先排好的權重複本」版（dense 原型；數值同 kpf_q4_gemm 的 Q8_0，逐位元）。
 //
 // 權重複本（pk）：每 128 列 × 每步（64 個 K）一塊 WT = 8704 位元組，依 (列塊, 步) 連續存：
 //   - payload 128 列 × 64 位元組：每列 4 個 16 位元組格，邏輯格 q（c = q >> 1 是 k32 段、h = q & 1）的第 4t + i 個位元組

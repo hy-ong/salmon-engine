@@ -1,4 +1,4 @@
-// qwenark kq 正確性測試
+// kq 正確性測試
 //   build/kq_test                    不用模型：隨機區塊 dequant（逐位元對 CPU）、隨機權重 matvec / MoE（對 FP64）
 //   build/kq_test --model DIR        另外跑真實 tensor：dequant 逐位元、matvec 與 MoE 對 FP64
 //   build/kq_test --strata 檔 層,…        另外跑 .strata 檔選定層的 expert slab：dequant 逐位元、kq_sxmoe 對 FP64（可重複）

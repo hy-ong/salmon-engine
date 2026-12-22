@@ -2,9 +2,9 @@
 # NVMe + page-cache characterization: fio direct I/O and mmap/GPU paths.
 #   ./storage.sh <config-label> [size-GiB]
 # Writes a test file under ../io/ (never touches other data), then reads it.
-# Needs the qwenark-fio:local image:
+# Needs the salmon-engine-fio:local image:
 #   printf 'FROM ubuntu:24.04\nRUN apt-get update && apt-get install -y fio && rm -rf /var/lib/apt/lists/*\n' \
-#     | sudo docker build -t qwenark-fio:local -
+#     | sudo docker build -t salmon-engine-fio:local -
 set -u
 cd "$(dirname "$0")"
 CFG=${1:?config label}
@@ -16,7 +16,7 @@ mkdir -p "$OUT" "$IO"
 TK=$(ls -d /usr/local/cuda-13.0 >/dev/null 2>&1 && echo 13.0 || echo 13.5)
 # fio is not installed on the host (stock DGX OS); run it from a throwaway
 # container that bind-mounts only the io/ directory.
-FIO=${FIO:-"sudo docker run --rm --name qwenark-fio -v $IO:$IO qwenark-fio:local fio"}
+FIO=${FIO:-"sudo docker run --rm --name salmon-engine-fio -v $IO:$IO salmon-engine-fio:local fio"}
 
 if [ ! -f "$F" ] || [ "$(stat -c %s "$F")" -ne $((SZ << 30)) ]; then
   echo "creating $SZ GiB test file"

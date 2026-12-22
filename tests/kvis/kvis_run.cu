@@ -1,4 +1,4 @@
-// qwenark kvis 測試工具：跑單一 kernel 或整條 encoder，輸入輸出都是目錄裡的原始檔（給 tests/kvis/kvis_check.py 用）。
+// kvis 測試工具：跑單一 kernel 或整條 encoder，輸入輸出都是目錄裡的原始檔（給 tests/kvis/kvis_check.py 用）。
 //   kvis_run offs  VISION_STRATA                       印出裝置映像裡各 tensor 的 (off, bytes)（vis_load 的版面）
 //   kvis_run gemm  DIR M N K EP APATCH CFG [GH GW PFLAGS]
 //        A.f32 [M][K 或 768]、W.bf16 [N][K]、b.bf16 [N]（沒有 = 無 bias）、pos.bf16（EP 4）、Y0.f32（EP 1 的初值）→ Y.f32 或 Hh.bf16 / Hl.bf16

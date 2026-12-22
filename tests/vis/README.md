@@ -14,12 +14,12 @@ transformers 5.27.1、torch 2.10.0、torchvision 0.25.0，aarch64 CPU）。
 | `hf_fast_slow_cmp.py` | HF 的兩個 image processor（torchvision 後端 vs PIL 後端）在同一份 RGB 上的差異 |
 | `llcpp_mtmd_dump.cpp`、`hf_llcpp_cmp.py` | llama.cpp mtmd 旁證：傾印它的 image embedding，並把它與 HF 的差距逐項拆開（解碼器、EXIF、resize、GELU、數值） |
 
-## 指令（Spark，`~/qwenark-va`）
+## 指令（Spark，`~/salmon-engine-va`）
 
 ```sh
 python3 -m venv --system-site-packages venv && venv/bin/pip install transformers==5.27.1   # torch/torchvision 用系統（~/.local）的
 python3 tests/vis/hf_fetch_visual.py Qwen/Qwen4-35B-A3B c93e56b88723044caa5fb44d752795e41f7a0cc8 hf/visual.safetensors
-python3 tests/vis/cmp_vis_weights.py hf/visual.safetensors <Vision.strata> <mmproj.gguf> ~/qwenark-ref/llama.cpp/gguf-py
+python3 tests/vis/cmp_vis_weights.py hf/visual.safetensors <Vision.strata> <mmproj.gguf> ~/salmon-engine-ref/llama.cpp/gguf-py
 venv/bin/python tests/vis/hf_ref.py --hf hf --img tests/vis/img --out ref [--skip-tower] [--layers a,b] [--f64 a,b] [--device cuda]
 venv/bin/python tests/vis/gen_pre_cases.py hf ref tests/vis
 ./build/pre_test tests/vis [ref]        # 給 ref 時另外比對解碼（＋EXIF 方向）後的 RGB 與 HF 的 rgb_u8
@@ -43,7 +43,7 @@ venv/bin/python tests/vis/gen_pre_cases.py hf ref tests/vis
 
 `preprocessor_config.json` 寫的是 `"image_processor_type": "Qwen2VLImageProcessorFast"`；transformers 5.27 把 `…Fast`
 當成舊名，載入 torchvision 後端的 `Qwen2VLImageProcessor`（`AutoProcessor` 預設也是它，`hf_ref.py` 的傾印就是它的輸出）。
-所以以 torchvision 後端為準，qwenark 對齊的就是它。PIL 後端（`Qwen2VLImageProcessorPil`，`use_fast=False`／`backend="pil"`）
+所以以 torchvision 後端為準，salmon-engine 對齊的就是它。PIL 後端（`Qwen2VLImageProcessorPil`，`use_fast=False`／`backend="pil"`）
 在同一份 RGB 上跟它不一樣，27 張圖沒有一張逐位元相同：
 - resize：Pillow 的 bicubic（22-bit 權重）對 torch 的 uint8 antialias（int16 權重），0–1% 的 resize 後像素差 1–2 LSB；
 - normalize：PIL 後端分兩步算（`_preprocess` 先 `rescale` 再 `normalize`，不是融合的一步），像素相同時 float 誤差最大

@@ -1,4 +1,4 @@
-// qwenark kq 測試共用：簡單的 GGUF 目錄索引（只讀 tensor 表）、隨機區塊、CUDA 小工具
+// kq 測試共用：簡單的 GGUF 目錄索引（只讀 tensor 表）、隨機區塊、CUDA 小工具
 #pragma once
 #include "kq.h"
 #include "kq_cpu.h"

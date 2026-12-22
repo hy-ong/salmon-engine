@@ -1,4 +1,4 @@
-// kops：MoE router（F32 或 BF16 權重；同 qwental kernels/moe_gg.metal 的 moe_router_bf + gg_select）
+// kops：MoE router（F32 或 BF16 權重；同 v1.8.0 kernels/moe_gg.metal 的 moe_router_bf + gg_select）
 #include "router.cuh"
 
 namespace kops {

@@ -1,8 +1,8 @@
-// qwenark: imported from qwental v1.8.0 (tests/serve_sched_unit.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (tests/serve_sched_unit.c, tag v1.8.0 = 7ca8eec).
 // serve.c 排程 / 進場控制 / 持久化點 / /status 的單元測試（不載模型、不用 GPU）。
-// 編譯（engine 只是連結進來，不會開）：make build/serve_sched_unit（qwenark: engine 是 src/cuda/engine_cuda.c，連 build/obj/gpu_cuda.o）
+// 編譯（engine 只是連結進來，不會開）：make build/serve_sched_unit（engine 是 src/cuda/engine_cuda.c，連 build/obj/gpu_cuda.o）
 //   build/serve_sched_unit [ccapture 目錄]   （給 Claude Code 抓下來的請求目錄時另外檢查主對話 / subagent 的共用前綴）
-#define main qwental_serve_main
+#define main salmon_serve_main
 #include "serve.c"
 #undef main
 #include <assert.h>

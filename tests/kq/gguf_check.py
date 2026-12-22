@@ -1,5 +1,5 @@
 # kq 的 CPU 參考解碼（kq_cpu.c + ggml_dq.c）對照 gguf 套件（llama.cpp 的 Python 實作）：每種格式取第一個 tensor 的前 64 列
-# Q2_0（type 42）gguf 套件沒有：照 qwental tools/moe_ref.py 的公式。
+# Q2_0（type 42）gguf 套件沒有：照 v1.8.0 tools/moe_ref.py 的公式。
 # 用法：python3 tests/kq/gguf_check.py GGUF目錄 build/kq_test
 import glob, os, struct, subprocess, sys, tempfile
 import numpy as np

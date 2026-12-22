@@ -1,4 +1,4 @@
-// qwenark: imported from qwental v1.8.0 (src/engine.c 的 sm_engine_generate_ex 後綴猜測段落，tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (src/engine.c 的 sm_engine_generate_ex 後綴猜測段落，tag v1.8.0 = 7ca8eec).
 // 後綴猜測與「後綴 / DFlash2」的取捨；用法見 spec_suffix.h
 #include "spec_suffix.h"
 #include <stdlib.h>

@@ -1,8 +1,8 @@
-# systemd unit template for an always-on qwenark-serve (see README "Claude Code").
+# systemd unit template for an always-on salmon-serve (see README "Claude Code").
 # Replace @USER@ and @DIR@ (the deploy directory), copy to /etc/systemd/system/, then
-#   sudo systemctl daemon-reload && sudo systemctl enable --now qwenark-serve
+#   sudo systemctl daemon-reload && sudo systemctl enable --now salmon-serve
 [Unit]
-Description=qwenark serve (Anthropic / OpenAI API)
+Description=salmon-serve (Anthropic / OpenAI API)
 After=network-online.target tailscaled.service
 Wants=network-online.target
 StartLimitIntervalSec=0
@@ -11,7 +11,7 @@ StartLimitIntervalSec=0
 Type=simple
 User=@USER@
 WorkingDirectory=@DIR@
-EnvironmentFile=@DIR@/qwenark-serve.env
+EnvironmentFile=@DIR@/salmon-serve.env
 # waits until SALMON_HOST is on an interface and MemAvailable >= SALMON_MIN_AVAIL_GB (at most 10 minutes)
 ExecStartPre=@DIR@/prestart.sh
 # lets the server bind a port below 1024 (SALMON_PORT=80) without running as root

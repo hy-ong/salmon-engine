@@ -1,4 +1,4 @@
-// qwenark: imported from qwental v1.8.0 (tools/chattest.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (tools/chattest.c, tag v1.8.0 = 7ca8eec).
 // chat.c 的單元測試：輸出解析（tool call 的各種寫法、思考裡的 call、截斷）、特殊 token 字面的跳脫、Qwen4 黃金檔（tests/chat/q4）。
 // 不碰 GPU、不載入模型。在 repo 根目錄執行。
 // 用法：build/chattest [GGUF 檔或目錄]
@@ -288,7 +288,7 @@ static void render_tests(void) {
 #undef P
 }
 
-// ---------------------------------------------------------------- qwenark: 圖片區塊的解析
+// ---------------------------------------------------------------- 圖片區塊的解析
 static bool parse_body(const char *body, bool anth, chat_req *r, js **b, char *err, size_t errlen) {
     *b = js_parse(body, strlen(body), err, errlen);
     if (!*b) return false;
@@ -369,7 +369,7 @@ static char *slurp(const char *path, size_t *n) {
     return s;
 }
 
-// qwenark: 帶圖的 prompt 的 token id：每張圖 vid = 248056（<|image_pad|>）、N = ns[k]（NULL = 每張 1 個：HF 未展開的 input_ids）
+// 帶圖的 prompt 的 token id：每張圖 vid = 248056（<|image_pad|>）、N = ns[k]（NULL = 每張 1 個：HF 未展開的 input_ids）
 static int32_t *encode_img(const sm_tok *t, const char *marked, int nimg, const int *ns, int *n) {
     sm_tok_img im[16];
     for (int k = 0; k < nimg && k < 16; k++) im[k] = (sm_tok_img){.vid = 248056, .n = ns ? ns[k] : 1};
@@ -398,7 +398,7 @@ static int cmp_ids(const char *wids, const int32_t *ids, int n, int *nw_out) {
 }
 
 // 每個 *.json：拿掉標記的 prompt 要等於 *.txt；有 tokenizer 時 encode 要逐 id 等於 *.ids
-// qwenark: img_*（帶圖）另外：*.anthropic.json（同一段對話的 Anthropic 寫法）排出的 prompt 也要等於 *.txt；
+// img_*（帶圖）另外：*.anthropic.json（同一段對話的 Anthropic 寫法）排出的 prompt 也要等於 *.txt；
 // 有 tokenizer 時，照 *.n 的 N 展開要逐 id 等於 HF processor 的 *.hfids（gen_img_ref.py）
 static void golden_tests(const sm_tok *t) {
     static const char *const cases[] = {"plain", "multiturn", "tools", "toolcall", "think_literal", "nfd_system", "sys_tools",
@@ -555,7 +555,7 @@ static void tok_tests(sm_tok *t) {
     CHECK(count_id(pid, np, sm_tok_special(t, "<tool_response>")) == 0, "<tool_response> 數");
     CHECK(count_id(pid, np, sm_tok_special(t, "<|endoftext|>")) == 0, "<|endoftext|> 數");
     printf("tokenizer：prompt %d 個 token，特殊 token 只出現在協定的位置\n", np);
-    // qwenark: 圖片標記：沒有圖片時的文字與 sm_tok_encode 相同；格式錯、重複、少了、超出都失敗
+    // 圖片標記：沒有圖片時的文字與 sm_tok_encode 相同；格式錯、重複、少了、超出都失敗
     {
         sm_tok_img im[2] = {{.vid = -5, .n = 3}, {.vid = -7, .n = 2}};
         const int nt = sm_tok_encode_img(t, p, strlen(p), im, 0, NULL, 0);
@@ -585,7 +585,7 @@ int main(int argc, char **argv) {
     sm_tok *t = NULL;
     if (argc > 1) {
         char err[512];
-        t = sm_tok_open_any(argv[1], NULL, err, sizeof err); // qwenark: GGUF 或 tokenizer.json
+        t = sm_tok_open_any(argv[1], NULL, err, sizeof err); // GGUF 或 tokenizer.json
         if (!t) { fprintf(stderr, "tokenizer：%s\n", err); fails++; }
     }
     golden_tests(t);

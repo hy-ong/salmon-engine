@@ -1,4 +1,4 @@
-// qwenark engine 的非有限值掃描（介面見 eng_nf.h）
+// CUDA engine 的非有限值掃描（介面見 eng_nf.h）
 #include <cuda_runtime.h>
 #include <math.h>
 #include "eng_nf.h"

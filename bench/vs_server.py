@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# qwenark: imported from qwental v1.8.0 (bench/vs_server.py, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+# from v1.8.0 (bench/vs_server.py, tag v1.8.0 = 7ca8eec).
 # 對任何 Anthropic 相容 server 量測：首 token 時間（prefill）與解碼速度。用法：bench/vs_server.py <url> <標籤> [輪數]
 # 每個 prompt 前面加隨機字串，避免 prefix cache 讓 prefill 數字失真
 import json, os, random, sys, time, urllib.request
@@ -21,7 +21,7 @@ PROMPTS = [
     ("code", "Write a complete Python implementation of an LRU cache class with get, put, delete and resize methods, with docstrings and type hints, followed by unittest tests.", 400),
     ("edit", open(os.path.join(ROOT, "prompts/code_edit.txt"), encoding="utf-8").read() + "\nOutput the full modified module.", 400),
     ("json", "Generate a JSON array of 12 fictional employee records. Each record must have the fields id (integer), name, email, department, title, salary (integer), start_date (YYYY-MM-DD), skills (array of strings) and manager_id (integer or null). Output only the JSON, pretty-printed with 2-space indentation.", 400),
-    # qwenark: qwental 的 kernels/*.metal、src/engine.c 不存在，改用 qwenark 的 CUDA 原始碼（內容不同，long8k / long32k 的數字不能與 qwental 直接比）
+    # v1.8.0 的 kernels/*.metal、src/engine.c 不存在，改用 CUDA 後端的原始碼（內容不同，long8k / long32k 的數字不能與 v1.8.0 直接比）
     ("long8k", src(["src/cuda/gpu_cuda.cu", "src/core/chat.c"], 30000) + "\n\nSummarize what this code does in 5 bullet points.", 200),
     ("long32k", src(["src/cuda/eng_core.c", "src/cuda/engine_cuda.c", "src/core/serve.c"], 110000) + "\n\nSummarize what this code does in 5 bullet points.", 200),
 ]

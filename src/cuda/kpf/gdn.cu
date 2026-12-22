@@ -1,5 +1,5 @@
 // kpf：chunked Gated DeltaNet prefill（見 kpf_gdn.h）。算式同 src/cuda/kops/gdn.cu（conv1d + SiLU、la / β、q / k 無權重 RMSNorm、
-// delta rule 遞迴、gated RMSNorm），遞迴改成 chunk 64 的 WY 形式（qwental kernels/gdn.metal 的 gdn_prep / gdn_scan）。
+// delta rule 遞迴、gated RMSNorm），遞迴改成 chunk 64 的 WY 形式（v1.8.0 kernels/gdn.metal 的 gdn_prep / gdn_scan）。
 //
 // 一個序列的一個 value head 一個 block（8 warp；grid = 32 × 序列數），warp w 負責 dv 的第 16w … 16w + 15 列。狀態以轉置 Sᵀ [dv][dk] 存在 mma 的累加器裡
 // （每個執行緒 64 個 float），所以 Sᵀ 可以直接當下一個 mma 的 A 運算元（累加器 → FP16 A fragment 不必搬動），

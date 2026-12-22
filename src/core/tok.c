@@ -1,4 +1,4 @@
-// qwenark: imported from qwental v1.8.0 (src/tok.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (src/tok.c, tag v1.8.0 = 7ca8eec).
 // Qwen byte-level BPE tokenizer。
 // 流程：特殊 token 整段比對 → 正規表示式切詞（手寫，等同 tokenizer.json 的 pattern）→ 每段 bytes 轉 byte-level 字元 → BPE 合併
 #include "tok.h"
@@ -35,7 +35,7 @@ struct sm_tok {
     uint8_t ch2byte[512]; // byte-level 字元（碼位 < 512）→ byte
     special sp[64];
     int nsp;
-    bool nfc; // qwenark: 編碼前做 NFC（Qwen4 的 tiktoken tokenizer 不做）
+    bool nfc; // 編碼前做 NFC（Qwen4 的 tiktoken tokenizer 不做）
 };
 
 // ---------------------------------------------------------------- 雜湊
@@ -228,7 +228,7 @@ sm_tok *sm_tok_open(const char *dir, char *err, size_t errlen) {
     snprintf(path, sizeof path, "%s/tokenizer.json", dir);
     char *tj = slurp(path, NULL);
     if (!tj) { snprintf(err, errlen, "讀不到 %s", path); sm_tok_close(t); return NULL; }
-    { // qwenark: normalizer 是 NFC 才做 NFC（null = 不做）
+    { // normalizer 是 NFC 才做 NFC（null = 不做）
         const char *nz = strstr(tj, "\"normalizer\"");
         if (nz) {
             nz += 12;
@@ -284,7 +284,7 @@ sm_tok *sm_tok_open(const char *dir, char *err, size_t errlen) {
     return t;
 }
 
-// qwenark: ---------------------------------------------------------------- tokenizer.json 單檔（Strata 附的 HF tokenizer）
+// ---------------------------------------------------------------- tokenizer.json 單檔（Strata 附的 HF tokenizer）
 // model.vocab（字串 → id）、model.merges（"a b" 或 ["a", "b"]，依 rank 排）、added_tokens（全部當特殊 token，同 sm_tok_open；
 // 對應 GGUF 的 token_type 3 與 4）。normalizer 是 NFC（或 Sequence 裡有 NFC）才做 NFC，null 不做。
 static bool hf_nfc(const js *nz) {
@@ -455,7 +455,7 @@ static sm_tok *tok_gguf_file(const char *path, char *err, size_t errlen) {
         snprintf(err, errlen, "%s：tokenizer 不是 byte-level BPE（tokenizer.ggml.model = %s）或缺 merges / token_type", path, model);
     else {
         t = calloc(1, sizeof *t);
-        t->nfc = strcmp(pre, "qwen4") != 0; // qwenark: Qwen4（tiktoken）不做 NFC；之前的 Qwen（tokenizer.json 的 normalizer 是 NFC）要做
+        t->nfc = strcmp(pre, "qwen4") != 0; // Qwen4（tiktoken）不做 NFC；之前的 Qwen（tokenizer.json 的 normalizer 是 NFC）要做
         t->str = calloc(ntok, sizeof(char *));
         t->slen = calloc(ntok, sizeof(int));
         for (uint64_t i = 0; i < ntok; i++) {
@@ -491,7 +491,7 @@ sm_tok *sm_tok_open_gguf(const char *path, char *err, size_t errlen) {
     int nn = 0;
     for (struct dirent *de; (de = readdir(d)) && nn < 64;) {
         const size_t l = strlen(de->d_name);
-        if (l > 5 && de->d_name[0] != '.' && !strcmp(de->d_name + l - 5, ".gguf")) { // qwenark: 略過 ._*（macOS 的 AppleDouble）等隱藏檔
+        if (l > 5 && de->d_name[0] != '.' && !strcmp(de->d_name + l - 5, ".gguf")) { // 略過 ._*（macOS 的 AppleDouble）等隱藏檔
             char p[2048];
             snprintf(p, sizeof p, "%s/%s", path, de->d_name);
             names[nn++] = strdup(p);
@@ -511,12 +511,12 @@ sm_tok *sm_tok_open_any(const char *model_dir, const char *gguf, char *err, size
     char p[1100];
     snprintf(p, sizeof p, "%s/vocab.json", model_dir);
     if (access(p, R_OK) == 0) return sm_tok_open(model_dir, err, errlen);
-    // qwenark: Strata 模型目錄的 tokenizer/tokenizer.json，或 model_dir 本身的 tokenizer.json（只有這一個檔）
+    // Strata 模型目錄的 tokenizer/tokenizer.json，或 model_dir 本身的 tokenizer.json（只有這一個檔）
     snprintf(p, sizeof p, "%s/tokenizer/tokenizer.json", model_dir);
     if (access(p, R_OK) == 0) return tok_open_hf(p, err, errlen);
     snprintf(p, sizeof p, "%s/tokenizer.json", model_dir);
     if (access(p, R_OK) == 0) return tok_open_hf(p, err, errlen);
-    return sm_tok_open_gguf(gguf ? gguf : model_dir, err, errlen); // qwenark: 沒給 gguf 時 model_dir 本身當 GGUF 目錄（models/qwen4-iq3s）
+    return sm_tok_open_gguf(gguf ? gguf : model_dir, err, errlen); // 沒給 gguf 時 model_dir 本身當 GGUF 目錄（models/qwen4-iq3s）
 }
 
 void sm_tok_close(sm_tok *t) {
@@ -781,7 +781,7 @@ int sm_tok_encode(const sm_tok *t, const char *text, size_t len, int32_t *out, i
             break;
         }
     // SM_TOK_PLAIN 標記：拿掉標記本身，並記下它後面那個位置不比對特殊 token（訊息內容裡的 "<|im_end|>" 等照一般文字編碼）
-    // qwenark: SM_TOK_SEG 標記：拿掉標記本身，記下這個位置是 segment 邊界（nosp 的 bit 1）：pretoken 不跨過它、特殊 token 也不跨過它
+    // SM_TOK_SEG 標記：拿掉標記本身，記下這個位置是 segment 邊界（nosp 的 bit 1）：pretoken 不跨過它、特殊 token 也不跨過它
     char *plain = NULL;
     uint8_t *nosp = NULL;
     if (len >= 4 && (memmem(text, len, SM_TOK_PLAIN, 4) || memmem(text, len, SM_TOK_SEG, 4))) {
@@ -835,7 +835,7 @@ int sm_tok_encode(const sm_tok *t, const char *text, size_t len, int32_t *out, i
     return pos;
 }
 
-// qwenark: 帶圖片的 prompt（tok.h）
+// 帶圖片的 prompt（tok.h）
 int sm_tok_encode_img(const sm_tok *t, const char *text, size_t len, sm_tok_img *im, int nim, int32_t *out, int cap) {
     const int32_t vs = sm_tok_special(t, "<|vision_start|>"), ve = sm_tok_special(t, "<|vision_end|>");
     if (nim < 0 || (nim > 0 && (vs < 0 || ve < 0))) return -1;

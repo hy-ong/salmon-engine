@@ -1,4 +1,4 @@
-// qwenark kvis：vision encoder（Qwen4MoeVisionModel：patch embed → 27 層 ViT block → merger）的 CUDA 實作。
+// kvis：vision encoder（Qwen4MoeVisionModel：patch embed → 27 層 ViT block → merger）的 CUDA 實作。
 //
 // 數值定義（每個 kernel 都照這個，結果只跟這張圖有關：跟同一個 stream 上的其他工作、跟其他圖、跟呼叫次數無關，同一張圖重複編碼逐位元相同）：
 //   - 權重：載入的 BF16 原值（vis_load.h 的裝置映像），不轉換。

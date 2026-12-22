@@ -1,4 +1,4 @@
-// qwenark kq：Strata 的 routed expert（kq.h 的 kq_sxmoe）。由 kq.cu 在匿名 namespace 裡 include（用它的 launch、PDL、al16 與
+// kq：Strata 的 routed expert（kq.h 的 kq_sxmoe）。由 kq.cu 在匿名 namespace 裡 include（用它的 launch、PDL、al16 與
 // kq_dec.cuh 的 sraw / s_eff / h2f / sp1）。只支援 Qwen4 的形狀：D = 2048、I = 512、topk ≤ 8。
 //
 // 數值定義：每格（token n 的第 k 個 expert）的結果只跟權重與這格的輸入有關，跟 NB、跟同一批還有哪些格子、跟 kernel 形狀都無關

@@ -1,4 +1,4 @@
-// qwenark kq：CPU 參考解碼。ggml_dq.c 有的格式（F32、F16、BF16、Q8_0、Q4_K、Q5_K、Q6_K、IQ4_NL、IQ4_XS）直接呼叫它；
+// kq：CPU 參考解碼。ggml_dq.c 有的格式（F32、F16、BF16、Q8_0、Q4_K、Q5_K、Q6_K、IQ4_NL、IQ4_XS）直接呼叫它；
 // 它沒有的（Q5_1、IQ2_S、IQ3_XXS、IQ3_S、Q2_0）照 llama.cpp ggml-quants.c 的 dequantize_row_*（MIT）同樣的運算順序寫在這裡。
 // 編譯時不可以把乘加合併（-ffp-contract=off），才會跟 GPU 的 kq_dequant 逐位元相同。
 #pragma once

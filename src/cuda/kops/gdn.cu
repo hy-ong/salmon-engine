@@ -1,4 +1,4 @@
-// kops：Gated DeltaNet 的 decode（同 qwental kernels/gdn_decode.metal 的 gdn_fstep 與 dn_proj.metal 的收尾：
+// kops：Gated DeltaNet 的 decode（同 v1.8.0 kernels/gdn_decode.metal 的 gdn_fstep 與 dn_proj.metal 的收尾：
 // conv + SiLU、衰減 / β、q / k 正規化、遞迴、gated RMSNorm）。head 順序是 HF 的（Strata 檔）：value head h → key head h / (VH / KH) = h >> 1。
 #include "common.cuh"
 

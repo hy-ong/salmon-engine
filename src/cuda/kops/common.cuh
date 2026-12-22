@@ -143,7 +143,7 @@ __device__ __forceinline__ kops_qx qx_row(const kops_qx &q, size_t r, int K) {
 static inline kops_qx qx_arg(const kops_qx *p) { return p ? *p : kops_qx{}; } // host：NULL → 全 NULL（不寫）
 
 // RoPE（rotate_half、前 64 維、theta 1e7）：第 d 對（d < 32）的 (cos, sin)，位置 pos。
-// qwental：f = pow(theta, −2d/64)·pos；這裡用 FP64 算角度再轉 float（位置大時 float 的 f·pos 誤差大）
+// v1.8.0：f = pow(theta, −2d/64)·pos；這裡用 FP64 算角度再轉 float（位置大時 float 的 f·pos 誤差大）
 __device__ __forceinline__ void rope_cs(int d, int pos, float &c, float &s) {
     const double inv = exp2(-(double)(2 * d) / 64.0 * 23.253496664211536); // log2(1e7)
     const double f = inv * (double)pos;

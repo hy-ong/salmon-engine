@@ -1,4 +1,4 @@
-// qwenark: imported from qwental v1.8.0 (src/ggml_dq.c, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
+// from v1.8.0 (src/ggml_dq.c, tag v1.8.0 = 7ca8eec).
 // GGUF 區塊的 CPU 解碼，照 ggml（MIT）的 dequantize_row_*：同樣的運算順序，結果與 gguf 套件逐值相同
 #include "ggml_dq.h"
 #include <stdint.h>

@@ -1,6 +1,6 @@
-# qwenark plan
+# salmon-engine plan: CUDA backend
 
-qwenark is the CUDA counterpart of [qwental](https://github.com/hy-ong/qwental): a hand-written engine and Anthropic-compatible server on one DGX Spark (GB10, sm_121a), aimed at serving Claude Code locally. It reuses qwental's backend-agnostic C and replaces the Metal backend and kernels with CUDA.
+The CUDA backend (`src/cuda`) runs on one DGX Spark (GB10, sm_121a) and is aimed at serving Claude Code locally. It shares the backend-independent C in `src/core` with the Metal backend.
 
 ## Scope
 
@@ -9,13 +9,13 @@ qwenark is the CUDA counterpart of [qwental](https://github.com/hy-ong/qwental):
 - Targets:
   - single-stream decode faster than Strata (official defaults, MTP on);
   - total throughput under 1-64 concurrent requests higher than inferd (official defaults).
-- Competitor and qwenark measurements: [STRATA_QWEN4.md](STRATA_QWEN4.md), [INFERD_QWEN4.md](INFERD_QWEN4.md). This file carries no numbers.
+- Measurements against Strata: [STRATA_QWEN4.md](STRATA_QWEN4.md). This file carries no numbers.
 
 ## Correctness
 
 - **Against Strata:** `tests/q4_vs_strata.sh` (`make q4-verify`). Up to Strata's first EOS:
   - greedy equal, or Strata's top-2 gap < 0.05 at the first difference;
-  - teacher-forced KL(strata‖qwenark) mean < 0.01.
+  - teacher-forced KL(strata‖salmon-engine) mean < 0.01.
 - **Concurrent vs alone:**
   - ≤ 8 conversations: bit-identical to running alone.
   - \> 8 conversations: distribution-equivalent (KL mean < 0.01, top-2 gap < 0.05 at the first difference).
@@ -62,11 +62,11 @@ From the development `git log` (the commit ids below are from the pre-0.1.0 hist
 
 ## Measuring
 
-- Serve concurrency is measured with `qwenark-serve --parallel 64`. The default `--parallel` is 16, which caps N = 32 / 64.
-- Competitors run with their official defaults only. The workload and scripts are the ones described in STRATA_QWEN4.md and INFERD_QWEN4.md.
+- Serve concurrency is measured with `salmon-serve --parallel 64`. The default `--parallel` is 16, which caps N = 32 / 64.
+- Competitors run with their official defaults only. The workload and scripts are the ones described in STRATA_QWEN4.md.
 
 ## Working rules
 
 - Built and tested only on the Spark (CUDA 13.0 at `/usr/local/cuda-13.0`).
-- The Spark is shared. Before GPU runs, check `nvidia-smi`, `who` and `docker ps`. Run one model-loading job at a time under `flock` on `~/qwenark/build/gpu.lock` (Makefile `GPU_LOCK`).
+- The Spark is shared. Before GPU runs, check `nvidia-smi`, `who` and `docker ps`. Run one model-loading job at a time under `flock` on `~/salmon-engine-gpu.lock` (Makefile `GPU_LOCK`).
 - Model files live in `models/` (gitignored).

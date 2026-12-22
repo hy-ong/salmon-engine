@@ -4,11 +4,11 @@
 #      而且各自等於 CPU 照計畫組出的映像（strataload 內全量比對）
 #   2. 負對照：mkbad.py 做的壞檔（白名單 / metadata / 值的檢查）都被拒絕；同一支腳本做的「好」sparse 檔被接受
 # 用法（Spark，repo 根目錄）：tests/kvis/vis_load.sh <Ultra 目錄> <GGUF 目錄> <暫存目錄>
-#   GPU 工作自己經過 ~/qwenark-gpu/gpu_run.sh（lo）；暫存目錄放兩份 0.9 GB 的映像與 sparse 的壞檔，跑完刪掉
+#   GPU 工作自己經過 ~/salmon-engine-gpu/gpu_run.sh（lo）；暫存目錄放兩份 0.9 GB 的映像與 sparse 的壞檔，跑完刪掉
 set -u
 U=$1 G=$2 T=$3
 B=${BUILD:-build}
-GPU="$HOME/qwenark-gpu/gpu_run.sh lo vb"
+GPU="$HOME/salmon-engine-gpu/gpu_run.sh lo vb"
 mkdir -p "$T"
 fail=0
 make -s "$B/strataload" || exit 1

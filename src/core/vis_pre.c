@@ -1,4 +1,4 @@
-// qwenark: vision 前處理（CPU）。說明與對齊範圍見 vis_pre.h；對照的上游原始碼：
+// vision 前處理（CPU）。說明與對齊範圍見 vis_pre.h；對照的上游原始碼：
 //   PyTorch v2.10.0 aten/src/ATen/native/cpu/UpSampleKernel.cpp（uint8 antialias：_compute_indices_min_size_weights_aa、
 //     _compute_index_ranges_int16_weights、basic_loop_aa_horizontal/vertical<uint8_t>、separable_upsample_generic_Nd_kernel_impl）
 //   torchvision v0.25.0 csrc/io/image/cpu/exif.h（EXIF 方向的讀法與 8 種轉換）、decode_png.cpp（eXIf）

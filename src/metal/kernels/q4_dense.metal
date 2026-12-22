@@ -5,8 +5,8 @@
 //   q4_embed               ：token_embd（Q8_0）的一列 → 4 條殘差流
 //   q4_resid               ：h[t][s] += out[t]·js[t][s]（PLE 之前把延後的殘差補上）
 //   q4_nonfinite           ：每列有沒有 NaN / inf（看位元，fast-math 下 isnan 會被拿掉）
-// 數學同 qwenark 的 kq_gemm（Q8_0）、kops_bf16_mv、kops_silu_mul_qx、kops_embed、kops_resid。activation 是 FP32：
-// qwenark 把它量化成三片 int8 是為了 INT8 tensor core，Apple GPU 直接用 FP32 乘 int8 的指令比較少，也沒有量化誤差。
+// 數學同 CUDA 後端的 kq_gemm（Q8_0）、kops_bf16_mv、kops_silu_mul_qx、kops_embed、kops_resid。activation 是 FP32：
+// CUDA 後端 把它量化成三片 int8 是為了 INT8 tensor core，Apple GPU 直接用 FP32 乘 int8 的指令比較少，也沒有量化誤差。
 // token 是 grid 的一維，一個 threadgroup 只算一個 token：每列的結果與一次幾個 token 無關
 
 #define Q4_MV_ACC 1u   // y += 結果

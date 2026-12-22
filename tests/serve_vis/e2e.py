@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""qwenark-serve 的圖片端到端檢查（tests/serve_e2e.sh 第 11 項呼叫；只用標準函式庫）。
+"""salmon-serve 的圖片端到端檢查（tests/serve_e2e.sh 第 11 項呼叫；只用標準函式庫）。
 
 用法：python3 tests/serve_vis/e2e.py URL
   /status 的 vision.available = true：單圖、多圖、圖文交錯、兩種 API、串流／非串流、count_tokens、多輪對話的快取、

@@ -1,4 +1,4 @@
-// qwenark kvis：逐列的小 kernel：LayerNorm → hi / lo、FP32 → hi / lo、RoPE + q / k / v 的 hi / lo 重排（數值定義見 kvis.h）
+// kvis：逐列的小 kernel：LayerNorm → hi / lo、FP32 → hi / lo、RoPE + q / k / v 的 hi / lo 重排（數值定義見 kvis.h）
 #include "common.cuh"
 #include "kvis_int.h"
 #include <math.h>

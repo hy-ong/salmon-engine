@@ -41,7 +41,7 @@ $(O)/serve.o: src/core/dashboard.html
 
 # server 與命令列工具：等 src/metal/engine_metal.c 補齊才連結得過（連結器會列出還缺的函式），所以不在 all 裡
 ENGINE  := $(filter-out $(O)/serve.o $(O)/run.o,$(CORE_O)) $(PLAT_O) $(METAL_O)
-$(BUILD)/qwenark-serve: $(O)/serve.o $(ENGINE)
+$(BUILD)/salmon-serve: $(O)/serve.o $(ENGINE)
 	$(CC) $^ -o $@ $(LDJPEG) $(LDZSTD) $(LDOMP) $(LDLIBS)
 $(BUILD)/run: $(O)/run.o $(ENGINE)
 	$(CC) $^ -o $@ $(LDJPEG) $(LDZSTD) $(LDOMP) $(LDLIBS)

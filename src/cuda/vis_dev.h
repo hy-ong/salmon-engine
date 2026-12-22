@@ -1,4 +1,4 @@
-// qwenark: vision encoder 的權重從磁碟載進 GPU（版面與擺放計畫見 src/core/vis_load.h）
+// vision encoder 的權重從磁碟載進 GPU（版面與擺放計畫見 src/core/vis_load.h）
 #pragma once
 #include "gpu.h"
 #include "vis_load.h"

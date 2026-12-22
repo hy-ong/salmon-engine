@@ -1,4 +1,4 @@
-// qwenark kpf：Strata S_K 權重的精確 INT8 tensor core GEMM（prefill；kpf_q4.h 的 kpf_q4_qa / kpf_q4_gemm / kpf_q4_moe）。
+// kpf：Strata S_K 權重的精確 INT8 tensor core GEMM（prefill；kpf_q4.h 的 kpf_q4_qa / kpf_q4_gemm / kpf_q4_moe）。
 //
 // 做法（同 Strata engine 的 prefill：q4_moe_i8_dev.inc；Strata 是 MIT License，Copyright (c) 2026 Niko1221 and the Strata
 // contributors。這裡是重寫，沒有照抄程式碼）：

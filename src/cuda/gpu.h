@@ -1,4 +1,4 @@
-// qwenark GPU 介面：所有 CUDA 呼叫都藏在 gpu_cuda.cu 裡，其他部分只用這個 C API。
+// CUDA GPU 介面：所有 CUDA 呼叫都藏在 gpu_cuda.cu 裡，其他部分只用這個 C API。
 // （Metal 版在 src/metal/gpu.h；serve.c / run.c 用到的 sm_pool_*、sm_gpu_keepalive_start、sm_profile_* 在兩邊共用的 src/core/gpu_api.h）
 //
 // 依 docs/SPARK.md 的量測：

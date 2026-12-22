@@ -1,4 +1,4 @@
-// qwenark: vision encoder 的權重（說明見 vis_load.h）
+// vision encoder 的權重（說明見 vis_load.h）
 #include "vis_load.h"
 #include "gguf.h"
 #include "json.h"
@@ -179,12 +179,12 @@ static bool vcfg_ok(const js *vc, char *err, size_t errlen) {
     };
     if (!vc || vc->t != JS_OBJ) { ferr(err, errlen, "vision：manifest 沒有 vision_config"); return false; }
     for (size_t i = 0; i < sizeof want / sizeof *want; i++)
-        if (js_num(vc, want[i].k, -1) != want[i].v) { ferr(err, errlen, "vision：vision_config.%s = %g，qwenark 是 %d", want[i].k, js_num(vc, want[i].k, -1), want[i].v); return false; }
+        if (js_num(vc, want[i].k, -1) != want[i].v) { ferr(err, errlen, "vision：vision_config.%s = %g，salmon-engine 是 %d", want[i].k, js_num(vc, want[i].k, -1), want[i].v); return false; }
     const char *act = js_str(vc, "hidden_act"), *mt = js_str(vc, "model_type");
     if (!act || strcmp(act, "gelu_pytorch_tanh")) { ferr(err, errlen, "vision：vision_config.hidden_act = %s（要 gelu_pytorch_tanh）", act ? act : "?"); return false; }
     if (!mt || strcmp(mt, "qwen4_moe_vision")) { ferr(err, errlen, "vision：vision_config.model_type = %s（要 qwen4_moe_vision）", mt ? mt : "?"); return false; }
     const js *ds = js_get(vc, "deepstack_visual_indexes");
-    if (!ds || ds->t != JS_ARR || ds->n != 0) { ferr(err, errlen, "vision：vision_config.deepstack_visual_indexes 不是 []（qwenark 不支援 deepstack）"); return false; }
+    if (!ds || ds->t != JS_ARR || ds->n != 0) { ferr(err, errlen, "vision：vision_config.deepstack_visual_indexes 不是 []（salmon-engine 不支援 deepstack）"); return false; }
     return true;
 }
 
@@ -243,7 +243,7 @@ sm_vis *sm_vis_open_strata(const char *path, char *err, size_t errlen) {
     for (const js *t = ts->kid; t; t = t->next) {
         const char *nm = js_str(t, "name"), *dt = js_str(t, "dtype");
         const centry *c = nm ? cfind(e, ne, nm) : NULL;
-        if (!c) { ferr(err, errlen, "vision：多出 qwenark 不認得的 tensor %s", nm ? nm : "?"); goto bad; }
+        if (!c) { ferr(err, errlen, "vision：多出 salmon-engine 不認得的 tensor %s", nm ? nm : "?"); goto bad; }
         if (used[c - e]) { ferr(err, errlen, "vision：tensor %s 重複", nm); goto bad; }
         used[c - e] = true;
         const js *sh = js_get(t, "shape");
@@ -348,7 +348,7 @@ sm_vis *sm_vis_open_gguf(const sm_gguf *g, char *err, size_t errlen) {
     if (ds) { // 有這個 key 時要 27 個 false
         bool ok = ds->type == SM_GV_ARR && ds->atype == SM_GV_BOOL && ds->n == QV_DEPTH;
         for (uint64_t i = 0; ok && i < ds->n; i++) ok = !((const uint8_t *)ds->arr)[i];
-        if (!ok) { ferr(err, errlen, "vision：%s 有 deepstack 層（qwenark 不支援）", g->path); goto bad; }
+        if (!ok) { ferr(err, errlen, "vision：%s 有 deepstack 層（salmon-engine 不支援）", g->path); goto bad; }
     }
     for (int b = 0; b < QV_DEPTH && c.ok; b++) {
         const qv_block *B = &v->blk[b];
@@ -382,7 +382,7 @@ sm_vis *sm_vis_open_gguf(const sm_gguf *g, char *err, size_t errlen) {
     gnar(&c, v, v->mfc2_b, 1, NE(QV_OUT), "mm.2.bias");
     if (!c.ok) goto bad;
     for (int i = 0; i < g->nt; i++)
-        if (!c.used[i]) { ferr(err, errlen, "vision：%s 多出 qwenark 不認得的 tensor %s", g->path, g->t[i].name); goto bad; }
+        if (!c.used[i]) { ferr(err, errlen, "vision：%s 多出 salmon-engine 不認得的 tensor %s", g->path, g->t[i].name); goto bad; }
     if (g->nt != QV_NT_GGUF) { ferr(err, errlen, "vision：%s 的 tensor 數 %d（要 %d）", g->path, g->nt, QV_NT_GGUF); goto bad; }
     v->ntensors = g->nt;
     finish_plan(v);

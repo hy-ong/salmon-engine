@@ -1,20 +1,20 @@
 #!/bin/bash
-# qwenark-serve 的端到端檢查（從 qwental 的 tests/serve_e2e.sh 移植；DGX Spark、Linux aarch64）。需要 curl、python3（只用標準函式庫）。
+# salmon-serve 的端到端檢查（從 v1.8.0 的 tests/serve_e2e.sh 移植；DGX Spark、Linux aarch64）。需要 curl、python3（只用標準函式庫）。
 #
 # 兩種用法：
 #   1. 用已經在跑的 server（不載入模型）：
 #        SALMON_URL=http://127.0.0.1:8081 tests/serve_e2e.sh      或   tests/serve_e2e.sh --url http://127.0.0.1:8081
 #        tests/serve_e2e.sh 8081                               （舊用法：127.0.0.1 上的 port）
-#   2. 沒給 URL：自己開一個 build/qwenark-serve --model models/qwen4-ultra（隨機的空 port、暫存的 cache 目錄），
-#      用 flock $HOME/qwenark/build/gpu.lock 包住（同一時間只載入一個模型），等 /health，結束時（trap）停掉。
+#   2. 沒給 URL：自己開一個 build/salmon-serve --model models/qwen4-ultra（隨機的空 port、暫存的 cache 目錄），
+#      用 flock $HOME/salmon-engine-gpu.lock 包住（同一時間只載入一個模型），等 /health，結束時（trap）停掉。
 #
 # 環境變數：
 #   SALMON_URL            已經在跑的 server（設了就不自己開）
 #   SALMON_MODEL_DIR      自己開時的模型目錄（--model；官方 Ultra 或 GGUF 目錄都可以；預設 models/qwen4-ultra；worktree 沒有 models/ 時用主 checkout 的）。
 #                     舊名 SALMON_GGUF_DIR 照舊可用
-#   SALMON_SERVE          server 執行檔（預設 build/qwenark-serve）
+#   SALMON_SERVE          server 執行檔（預設 build/salmon-serve）
 #   SALMON_SERVE_ARGS     自己開時另外加的參數（例如 "--int8"）
-#   SALMON_GPU_LOCK       GPU 鎖檔（預設 $HOME/qwenark/build/gpu.lock）
+#   SALMON_GPU_LOCK       GPU 鎖檔（預設 $HOME/salmon-engine-gpu.lock）
 #   SALMON_LOAD_TIMEOUT   等 server 起來的秒數（含等鎖；預設 900）
 #   SALMON_E2E_LONG=0     跳過約 60K token 的長 prompt 項目（5 keepalive、6 取消）
 #   SALMON_E2E_CONC=N     第 9 項同時送幾個（預設 20，> --parallel 的 16）
@@ -50,7 +50,7 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 if [ -z "$URL" ]; then
-    SERVE=${SALMON_SERVE:-$ROOT/build/qwenark-serve}
+    SERVE=${SALMON_SERVE:-$ROOT/build/salmon-serve}
     [ -x "$SERVE" ] || { echo "no $SERVE (run make first), or set SALMON_URL to a running server"; exit 1; }
     GGUF=${SALMON_MODEL_DIR:-${SALMON_GGUF_DIR:-models/qwen4-ultra}}
     case $GGUF in /*) ;; *)
@@ -62,7 +62,7 @@ if [ -z "$URL" ]; then
         fi ;;
     esac
     [ -d "$GGUF" ] || { echo "model dir $GGUF not found (set SALMON_MODEL_DIR)"; exit 1; }
-    LOCK=${SALMON_GPU_LOCK:-$HOME/qwenark/build/gpu.lock}
+    LOCK=${SALMON_GPU_LOCK:-$HOME/salmon-engine-gpu.lock}
     command -v flock >/dev/null || { echo "flock not found (util-linux)"; exit 1; }
     PORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
     URL=http://127.0.0.1:$PORT
@@ -274,7 +274,7 @@ else
     skip "tool_result follow-up (first tool call failed)"
 fi
 
-# 11. 圖片（qwenark：tests/serve_vis/e2e.py）：模型目錄有 vision 權重時測單圖、多圖、圖文交錯、兩種 API、串流／非串流、token 數、
+# 11. 圖片（tests/serve_vis/e2e.py）：模型目錄有 vision 權重時測單圖、多圖、圖文交錯、兩種 API、串流／非串流、token 數、
 #     多輪對話的快取、錯誤輸入的狀態碼、純文字與帶圖並發；沒有時測帶圖請求回 400。SALMON_E2E_VISION=0 跳過
 if [ "${SALMON_E2E_VISION:-1}" != 0 ]; then
     if python3 "$ROOT/tests/serve_vis/e2e.py" "$U" >"$T/11" 2>&1; then vrc=0; else vrc=1; fi

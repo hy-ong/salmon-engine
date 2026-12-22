@@ -1,8 +1,8 @@
 <!doctype html>
 <!--
-qwenark dashboard (GET / and /dashboard): the Monitor view of Strata's web app (strata serve, terminal 0.1.77:
-serve/web/index.html, app.js, app.css, tokens.css, components.css, sprite.svg) rebuilt on qwenark-serve's GET /status,
-plus a "Parallel slots" section for qwenark's concurrent decoding. One self-contained file: no network beyond this server.
+salmon-engine dashboard (GET / and /dashboard): the Monitor view of Strata's web app (strata serve, terminal 0.1.77:
+serve/web/index.html, app.js, app.css, tokens.css, components.css, sprite.svg) rebuilt on salmon-serve's GET /status,
+plus a "Parallel slots" section for salmon-engine's concurrent decoding. One self-contained file: no network beyond this server.
 
 The layout, styles, icons and much of the rendering logic are adapted from Strata, under this license:
 
@@ -32,12 +32,12 @@ SOFTWARE.
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>qwenark</title>
+<title>salmon-engine</title>
 <link rel="icon" href="data:,">
 <script>
   // the theme before the first paint: the saved choice, else the system's
   try {
-    document.documentElement.dataset.theme = localStorage.getItem("qwenark.theme") ||
+    document.documentElement.dataset.theme = localStorage.getItem("salmon-engine.theme") ||
       (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
   } catch (e) {}
 </script>
@@ -182,7 +182,7 @@ html,body{margin:0;background:var(--st-bg);color:var(--st-ink);font-family:var(-
 .facts dt{color:var(--st-ink-muted)}
 .facts dd{margin:0;color:var(--st-ink-soft);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .notice{padding:10px 14px;background:var(--st-danger-tint);color:var(--st-danger-text);border-radius:9px;font-size:var(--st-fs-sm)}
-/* ---- qwenark: Parallel slots (not in Strata) */
+/* ---- Parallel slots (not in Strata) */
 .par-card{display:flex;flex-direction:column;gap:var(--st-s-3)}
 .par-sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:var(--st-s-2) var(--st-s-4)}
 .par-sum>div{display:flex;flex-direction:column;gap:2px;min-width:0}
@@ -231,7 +231,7 @@ html,body{margin:0;background:var(--st-bg);color:var(--st-ink);font-family:var(-
 <symbol id="i-moon" viewBox="0 0 24 24" fill="none"><path opacity="0.12" d="M21 12.79A9 9 0 1 1 11.21 3A7 7 0 0 0 21 12.79Z" fill="currentColor"/><path d="M21 12.79A9 9 0 1 1 11.21 3A7 7 0 0 0 21 12.79Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 <header class="st-header">
-  <span class="st-header__brand">qwenark</span>
+  <span class="st-header__brand">salmon-engine</span>
   <span class="st-header__spacer"></span>
   <span class="st-pill" id="pill" data-state="idle" role="status" aria-live="polite"><span class="st-pill__dot"></span><span id="pill-text">Connecting&hellip;</span></span>
   <button class="st-btn st-btn--icon" id="theme-btn" title="Light / dark" aria-label="Switch between light and dark"><svg class="st-icon"><use id="theme-icon" href="#i-moon"/></svg></button>
@@ -335,7 +335,7 @@ const secs = (s) => (s == null ? "–" : s < 10 ? `${fmt(s, 2)} s` : s < 90 ? `$
 function setTheme(t, save) {
   document.documentElement.dataset.theme = t;
   $("theme-icon").setAttribute("href", t === "dark" ? "#i-sun" : "#i-moon");
-  if (save) try { localStorage.setItem("qwenark.theme", t); } catch (e) {}
+  if (save) try { localStorage.setItem("salmon-engine.theme", t); } catch (e) {}
 }
 setTheme(document.documentElement.dataset.theme || "light", false);
 $("theme-btn").onclick = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark", true);
@@ -414,7 +414,7 @@ function setMetric(key, value, unit, sub, why) {
 }
 
 // ------------------------------------------------------------------ polling (every second, like Strata's Monitor)
-// Strata's server keeps the last 60 one-second samples for the sparklines; qwenark-serve keeps none, so this page keeps them
+// Strata's server keeps the last 60 one-second samples for the sparklines; salmon-serve keeps none, so this page keeps them
 // from its own polls (the lines start when the page opens).
 const HISTORY = 60;
 const hist = {tok_s: [], prefill: [], gpu: [], vram: [], temp: [], power: [], pcie: [], cpu: [], disk: []};
@@ -667,7 +667,7 @@ function renderCards(s, L, last) {
   $("temp-bar").style.width = sys.gpu_temp_c == null ? "0%" : `${Math.min(100, sys.gpu_temp_c)}%`;
 }
 
-// ------------------------------------------------------------------ qwenark: parallel slots
+// ------------------------------------------------------------------ parallel slots
 const MODE = {decode: "batch decode", mtp: "batch MTP", vspec: "batch speculative", solo: "solo speculative (taking turns)"};
 const FIN = {stop: ["done", "Done"], length: ["length", "Max tokens"], context: ["length", "Context full"], disconnect: ["closed", "Closed"], error: ["error", "Error"]};
 // speculative decoding: tokens written per verification round (1 verified + the accepted guesses)
@@ -801,7 +801,7 @@ function renderContext(s) {
   $("ctx-which").textContent = which;
 }
 
-// ------------------------------------------------------------------ recent requests (Strata's table; no VRAM hit rate: qwenark has no expert cache)
+// ------------------------------------------------------------------ recent requests (Strata's table; no VRAM hit rate: salmon-engine has no expert cache)
 function renderRequests(s) {
   const requests = s.requests || [], body = $("req-body");
   if (!requests.length) body.innerHTML = `<tr><td colspan="8" class="muted">No requests yet</td></tr>`;
@@ -832,7 +832,7 @@ function renderTotals(s) {
   return `Since ${since}: ${fmt(s.done)} requests · ${fmt(read)} prompt tokens read${pSpeed} (${fmt(s.cached_tokens)} reused) · ` +
          `${fmt(s.output_tokens)} written${oSpeed}${extra.length ? ` · ${extra.join(" · ")}` : ""}`;
 }
-// ------------------------------------------------------------------ usage & cost (all time, at OpenRouter prices; qwenark: not in Strata)
+// ------------------------------------------------------------------ usage & cost (all time, at OpenRouter prices; not in Strata)
 // /status "lifetime": totals kept across restarts in stats.json (--cache-dir or --stats-file); absent when the server keeps none.
 // What serve.c counts (chat_end, lt_now): a request adds to the totals when it ends (finished, closed by the client, or ended with an
 // error); running and queued requests are not in them yet. Requests turned away with HTTP 529 before they start are not counted.
@@ -885,7 +885,7 @@ function renderUsage(s) {
   ].join("");
 }
 
-// ------------------------------------------------------------------ prompt cache (Strata's Conversation cache card, for qwenark's prefix reuse)
+// ------------------------------------------------------------------ prompt cache (Strata's Conversation cache card, for salmon-engine's prefix reuse)
 function renderCache(s) {
   const last = (s.requests || [])[0];
   $("cc-sum").textContent = s.done ? `${fmt(s.requests_reused || 0)} of ${fmt(s.done)} requests reused part of their prompt` : "";

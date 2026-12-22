@@ -1,4 +1,4 @@
-// qwenark engine 內部：圖片 → embedding（engine.h 的 sm_vis_* / sm_engine_vis_*；INTERFACES 第 4 節）。
+// CUDA engine 內部：圖片 → embedding（engine.h 的 sm_vis_* / sm_engine_vis_*；INTERFACES 第 4 節）。
 //
 // 執行模型：
 //   - CPU（sm_vis_probe / sm_vis_prep）：vis_pre.c（解碼、EXIF、smart_resize、resize、SHA-256），任何執行緒。

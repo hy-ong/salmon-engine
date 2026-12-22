@@ -1,7 +1,7 @@
 # kpf：prefill（多 token）用的 kernel（src/cuda/kpf/）與測試（tests/kpf/）。由 Makefile 引入。
 #   src/cuda/kpf/*.cu       → build/libkpf.a
 #   tests/kpf/<x>.cu   → build/kpf_<x>（連 libkpf.a 與 libkops.a）
-#   tests/kpf/*.py     numpy 參考；KPF_PY 要有 numpy 與 gguf（Spark 上是 ~/qwenark-pf/venv/bin/python）
+#   tests/kpf/*.py     numpy 參考；KPF_PY 要有 numpy 與 gguf（Spark 上是 ~/salmon-engine-pf/venv/bin/python）
 KPF_NVX ?=
 KPF_CU  := $(wildcard src/cuda/kpf/*.cu)
 KPF_HDR := $(wildcard src/cuda/kpf/*.h) $(wildcard src/cuda/kpf/*.cuh) src/cuda/kops/kops.h
