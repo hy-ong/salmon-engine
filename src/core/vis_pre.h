@@ -80,7 +80,7 @@ void vis_pixel_values_bf16(const vis_image *im, uint16_t *out);
 float vis_norm_f32(uint8_t v);
 uint16_t vis_norm_bf16(uint8_t v);
 
-// 引擎快取用的圖片雜湊（engine.h qw_img.sha）：SHA-256( "QWVIS1\0\0" ‖ u32le w ‖ u32le h ‖ rgb[h][w][3] )。
+// 引擎快取用的圖片雜湊（engine.h sm_img.sha）：SHA-256( "QWVIS1\0\0" ‖ u32le w ‖ u32le h ‖ rgb[h][w][3] )。
 // encoder 的輸入（resize 後的像素與大小）完全相同 ⇔ 雜湊相同；前處理改版造成像素不同時雜湊自然不同。
 void vis_image_sha256(const vis_image *im, uint8_t out[32]);
 

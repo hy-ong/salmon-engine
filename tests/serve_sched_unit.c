@@ -401,13 +401,13 @@ static void test_status(void) {
     for (int i = 0; i < 5; i++) { free(all[i]->ids); free(all[i]); }
 }
 
-// ---- 合併前綴相同的 prefill（coal_plan / pf_pick / coal_after / qw_engine_par_clip）
+// ---- 合併前綴相同的 prefill（coal_plan / pf_pick / coal_after / sm_engine_par_clip）
 // 前 shared 個 token 相同（family 決定內容），之後各自不同（seed）
 static job *coal_job(int id, int np, int shared, int family, int seed) {
     job *j = calloc(1, sizeof *j);
     j->id = id;
     j->np = np;
-    j->sid = -1; // 不碰 engine（qw_engine_par_snap 對無效的 sid 直接回 false）
+    j->sid = -1; // 不碰 engine（sm_engine_par_snap 對無效的 sid 直接回 false）
     j->ids = calloc((size_t)np, sizeof(int32_t));
     for (int i = 0; i < np; i++) j->ids[i] = i < shared ? 1000003 * family + i : 7000000 + seed * 100003 + i;
     j->pfing = true;
@@ -425,20 +425,20 @@ static void coal_sim_chunk(job *j, int ch) {
     }
     const int start = j->pfd;
     int end = j->np - start > ch + 64 ? start + ch : j->np;
-    end = qw_engine_par_clip(0, start, end, j->coal_pts, j->ncoal_pts, 64);
+    end = sm_engine_par_clip(0, start, end, j->coal_pts, j->ncoal_pts, 64);
     j->pfd = end;
     if (j->pfd >= j->np) j->pfing = false;
 }
 
 static void test_coal_clip(void) {
     const int pts[3] = {13952, 9000, 20000};
-    CHECK(qw_engine_par_clip(0, 4096, 12288, pts, 3, 64) == 8960); // 9000 → 8960（64 的倍數），比 13952 近
-    CHECK(qw_engine_par_clip(0, 8960, 17152, pts, 3, 64) == 13952);
-    CHECK(qw_engine_par_clip(0, 13952, 19968, pts, 3, 64) == 19968); // 20000 對齊成 19968 = 段尾：不變
-    CHECK(qw_engine_par_clip(0, 13952, 20032, pts, 3, 64) == 19968);
-    CHECK(qw_engine_par_clip(0, 13952, 16000, pts, 0, 64) == 16000); // 沒有交接點
-    CHECK(qw_engine_par_clip(100, 100, 9000, pts + 1, 1, 64) == 100 + (9000 - 100) / 64 * 64); // 照第一段的起點對齊
-    CHECK(qw_engine_par_clip(9500, 9500, 12000, pts + 1, 1, 64) == 12000); // 交接點在起點之前：不管
+    CHECK(sm_engine_par_clip(0, 4096, 12288, pts, 3, 64) == 8960); // 9000 → 8960（64 的倍數），比 13952 近
+    CHECK(sm_engine_par_clip(0, 8960, 17152, pts, 3, 64) == 13952);
+    CHECK(sm_engine_par_clip(0, 13952, 19968, pts, 3, 64) == 19968); // 20000 對齊成 19968 = 段尾：不變
+    CHECK(sm_engine_par_clip(0, 13952, 20032, pts, 3, 64) == 19968);
+    CHECK(sm_engine_par_clip(0, 13952, 16000, pts, 0, 64) == 16000); // 沒有交接點
+    CHECK(sm_engine_par_clip(100, 100, 9000, pts + 1, 1, 64) == 100 + (9000 - 100) / 64 * 64); // 照第一段的起點對齊
+    CHECK(sm_engine_par_clip(9500, 9500, 12000, pts + 1, 1, 64) == 12000); // 交接點在起點之前：不管
 }
 
 static void test_coal_plan(void) {
@@ -612,7 +612,7 @@ static void test_status_handoff(void) {
     for (int i = 0; i < st_n; i++) live0 += st_job[i].got;
     const long long sum0 = st_out + live0;
     pthread_mutex_unlock(&st_mu);
-    par_done(a, QW_FIN_STOP); // 還沒有下一次 st_publish
+    par_done(a, SM_FIN_STOP); // 還沒有下一次 st_publish
     pthread_mutex_lock(&st_mu);
     long long live1 = 0;
     for (int i = 0; i < st_n; i++) live1 += st_job[i].got;

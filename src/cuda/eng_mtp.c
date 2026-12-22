@@ -30,7 +30,7 @@ typedef struct {
 
 struct eng_mtp {
     char path[1024];
-    qw_dbuf buf[NBUF]; // 權重（各自配置）
+    sm_dbuf buf[NBUF]; // 權重（各自配置）
     int nbuf;
     size_t wbytes;
     // 權重
@@ -42,14 +42,14 @@ struct eng_mtp {
     const int32_t *vocab_d; // draft vocab（NULL = 整個 vocab）
     int nv;
     // 工作區
-    qw_dbuf wsb;
+    sm_dbuf wsb;
     float *emb, *en, *hn, *fe, *mh, *x, *xo, *ho, *pend, *lg, *tkv, *zinj, *tapb;
     int32_t *tki;
     void *tkws;
     eng_mtp_st *st, *hst; // 裝置、pinned 的複本
     cudaEvent_t ev[2];
     // KV（位置相對 base）
-    qw_dbuf kvb;
+    sm_dbuf kvb;
     kops_kv kv;
     unsigned gen;
     mgraph gr[NGR];
@@ -174,8 +174,8 @@ typedef struct {
 static void *dalloc(ld *c, size_t n) {
     eng_mtp *M = c->M;
     if (M->nbuf >= NBUF) { fail("MTP：權重 buffer 太多"); return NULL; }
-    qw_dbuf *b = &M->buf[M->nbuf];
-    if (!qw_dbuf_new(c->E->g, n, b)) { fail("MTP：配置 %.1f MB：%s", n / 1e6, qw_gpu_error()); return NULL; }
+    sm_dbuf *b = &M->buf[M->nbuf];
+    if (!sm_dbuf_new(c->E->g, n, b)) { fail("MTP：配置 %.1f MB：%s", n / 1e6, sm_gpu_error()); return NULL; }
     M->nbuf++;
     M->wbytes += n;
     return b->dev;
@@ -214,7 +214,7 @@ static bool mat(ld *c, const char *suf, int N, int K, eng_wq *o) {
 // 讀成 FP32（任何 ggml_dq 支援的格式）
 static float *rd_f32(ld *c, const mt_t *t, uint64_t n) {
     const uint64_t nb = mt_bytes(t);
-    if (!nb || !qw_ggml_dq_ok((int)t->type) || mt_rows(t) * t->dims[0] != n) { fail("MTP：%s 的格式 / 大小不合", t->name); return NULL; }
+    if (!nb || !sm_ggml_dq_ok((int)t->type) || mt_rows(t) * t->dims[0] != n) { fail("MTP：%s 的格式 / 大小不合", t->name); return NULL; }
     uint8_t *raw = malloc(nb);
     float *f = malloc(n * 4);
     bool ok = true;
@@ -224,7 +224,7 @@ static float *rd_f32(ld *c, const mt_t *t, uint64_t n) {
         if (ok) got += (uint64_t)r;
     }
     const size_t rb = kq_row_bytes((int)t->type, (int)t->dims[0]);
-    for (uint64_t r = 0; ok && r < mt_rows(t); r++) ok = qw_ggml_dq_row((int)t->type, raw + r * rb, f + r * t->dims[0], (int)t->dims[0]);
+    for (uint64_t r = 0; ok && r < mt_rows(t); r++) ok = sm_ggml_dq_row((int)t->type, raw + r * rb, f + r * t->dims[0], (int)t->dims[0]);
     free(raw);
     if (!ok) { free(f); fail("MTP：讀 %s 失敗", t->name); return NULL; }
     return f;
@@ -275,14 +275,14 @@ static bool hyper(ld *c, const char *pfx, bool inject, kops_hc_w *o) {
     o->inject = NULL;
     if (inject) {
         snprintf(n, sizeof n, "%s_inject.weight", pfx);
-        o->inject = bf16(c, n, (uint64_t)QW_HC * E_HCD, NULL);
+        o->inject = bf16(c, n, (uint64_t)SM_HC * E_HCD, NULL);
     }
     return o->down && o->up && (!inject || o->inject);
 }
 static bool experts(ld *c, const char *suf, int N, int K, const void **p, int *type) {
     const mt_t *t = need(c, suf);
     if (!t) return false;
-    if (t->nd != 3 || t->dims[0] != (uint64_t)K || t->dims[1] != (uint64_t)N || t->dims[2] != QW_EXPERTS || !kq_type_ok((int)t->type))
+    if (t->nd != 3 || t->dims[0] != (uint64_t)K || t->dims[1] != (uint64_t)N || t->dims[2] != SM_EXPERTS || !kq_type_ok((int)t->type))
         return fail("MTP：%s 的形狀或格式不合", suf);
     void *d = dalloc(c, mt_bytes(t));
     if (!d || !rd_dev(c, t->off, mt_bytes(t), d)) return false;
@@ -330,13 +330,13 @@ static bool load_layer(ld *c) {
         !hyper(c, "nextn.hc_head", false, &M->head) || !hyper(c, "hc_attn", true, &M->ahc) || !hyper(c, "hc_ffn", true, &M->mhc))
         return false;
     // attention（QSA）
-    if (!mat(c, "attn_q.weight", 2 * QW_ATT_QH * QW_ATT_HD, E_D, &M->q) || !mat(c, "attn_k.weight", QW_ATT_KVH * QW_ATT_HD, E_D, &M->k) ||
-        !mat(c, "attn_v.weight", QW_ATT_KVH * QW_ATT_HD, E_D, &M->v) || !mat(c, "attn_output.weight", E_D, QW_ATT_QH * QW_ATT_HD, &M->o) ||
-        !vec(c, "attn_q_norm.weight", QW_ATT_HD, &M->qn) || !vec(c, "attn_k_norm.weight", QW_ATT_HD, &M->kn) ||
-        !vec(c, "indexer.q_norm.weight", QW_IDX_D, &M->iqn) || !vec(c, "indexer.k_norm.weight", QW_IDX_D, &M->ikn))
+    if (!mat(c, "attn_q.weight", 2 * SM_ATT_QH * SM_ATT_HD, E_D, &M->q) || !mat(c, "attn_k.weight", SM_ATT_KVH * SM_ATT_HD, E_D, &M->k) ||
+        !mat(c, "attn_v.weight", SM_ATT_KVH * SM_ATT_HD, E_D, &M->v) || !mat(c, "attn_output.weight", E_D, SM_ATT_QH * SM_ATT_HD, &M->o) ||
+        !vec(c, "attn_q_norm.weight", SM_ATT_HD, &M->qn) || !vec(c, "attn_k_norm.weight", SM_ATT_HD, &M->kn) ||
+        !vec(c, "indexer.q_norm.weight", SM_IDX_D, &M->iqn) || !vec(c, "indexer.k_norm.weight", SM_IDX_D, &M->ikn))
         return false;
     { // indexer：q [512][D] 與 k [128][D] 接成 [640][D] BF16（同主模型的 index_qk_proj）
-        const uint64_t nq = (uint64_t)QW_IDX_H * QW_IDX_D * E_D, nk = (uint64_t)QW_IDX_D * E_D;
+        const uint64_t nq = (uint64_t)SM_IDX_H * SM_IDX_D * E_D, nk = (uint64_t)SM_IDX_D * E_D;
         uint16_t *h = malloc((nq + nk) * 2);
         const bool ok = bf16(c, "indexer.q_proj.weight", nq, h) && bf16(c, "indexer.k_proj.weight", nk, h + nq);
         void *d = ok ? dalloc(c, (nq + nk) * 2) : NULL;
@@ -346,22 +346,22 @@ static bool load_layer(ld *c) {
         M->idx = d;
     }
     // MoE：router、shared expert、routed experts
-    M->wr = bf16(c, "ffn_gate_inp.weight", (uint64_t)QW_EXPERTS * E_D, NULL);
+    M->wr = bf16(c, "ffn_gate_inp.weight", (uint64_t)SM_EXPERTS * E_D, NULL);
     M->wsg = M->wr ? bf16(c, "ffn_gate_inp_shexp.weight", E_D, NULL) : NULL;
-    if (!M->wsg || !mat(c, "ffn_gate_shexp.weight", QW_SHARED_INTER, E_D, &M->sg) || !mat(c, "ffn_up_shexp.weight", QW_SHARED_INTER, E_D, &M->su) ||
-        !mat(c, "ffn_down_shexp.weight", E_D, QW_SHARED_INTER, &M->sd))
+    if (!M->wsg || !mat(c, "ffn_gate_shexp.weight", SM_SHARED_INTER, E_D, &M->sg) || !mat(c, "ffn_up_shexp.weight", SM_SHARED_INTER, E_D, &M->su) ||
+        !mat(c, "ffn_down_shexp.weight", E_D, SM_SHARED_INTER, &M->sd))
         return false;
     int tg, tu, td;
-    if (!experts(c, "ffn_gate_exps.weight", QW_MOE_INTER, E_D, &M->moe.Wg, &tg) || !experts(c, "ffn_up_exps.weight", QW_MOE_INTER, E_D, &M->moe.Wu, &tu) ||
-        !experts(c, "ffn_down_exps.weight", E_D, QW_MOE_INTER, &M->moe.Wd, &td))
+    if (!experts(c, "ffn_gate_exps.weight", SM_MOE_INTER, E_D, &M->moe.Wg, &tg) || !experts(c, "ffn_up_exps.weight", SM_MOE_INTER, E_D, &M->moe.Wu, &tu) ||
+        !experts(c, "ffn_down_exps.weight", E_D, SM_MOE_INTER, &M->moe.Wd, &td))
         return false;
     if (tg != tu) return fail("MTP：expert 的 gate 與 up 格式不同");
     M->moe.type_gu = tg;
     M->moe.type_d = td;
-    M->moe.E = QW_EXPERTS;
+    M->moe.E = SM_EXPERTS;
     M->moe.D = E_D;
-    M->moe.I = QW_MOE_INTER;
-    M->moe.topk = QW_TOPK;
+    M->moe.I = SM_MOE_INTER;
+    M->moe.topk = SM_TOPK;
     return true;
 }
 
@@ -407,7 +407,7 @@ static bool load_head(ld *c, eng *E) {
     int32_t *ids = malloc((size_t)nb);
     const bool okr = nv > TOPK && fread(ids, 4, (size_t)nv, f) == (size_t)nv;
     fclose(f);
-    const qw_qlin *lm = &E->m->lm_head;
+    const sm_qlin *lm = &E->m->lm_head;
     const size_t rb = kq_row_bytes(E->lm.t, E_D);
     bool ok = okr && lm->w && lm->w->data && rb;
     for (int i = 0; ok && i < nv; i++) ok = ids[i] >= 0 && ids[i] < E_V;
@@ -420,7 +420,7 @@ static bool load_head(ld *c, eng *E) {
     }
     // 這些列再量化成 IQ4_NL（QW_MTP_HEAD4=0 不轉）：Q6_K 的 lm_head 是猜一步的一半時間（GB10：0.96 / 1.94 ms），
     // IQ4_NL 小 30%；猜錯只是少接受，輸出由驗證決定（refcmp spec：接受數不變、p3_code 81.8 → 85.3 tok/s）
-    const bool h4 = !(getenv("QW_MTP_HEAD4") && !atoi(getenv("QW_MTP_HEAD4"))) && qw_ggml_dq_ok(E->lm.t) && E_D % 32 == 0;
+    const bool h4 = !(getenv("QW_MTP_HEAD4") && !atoi(getenv("QW_MTP_HEAD4"))) && sm_ggml_dq_ok(E->lm.t) && E_D % 32 == 0;
     const int ty = h4 ? KQ_IQ4_NL : E->lm.t;
     const size_t ob = h4 ? (size_t)E_D / 32 * 18 : rb;
     uint8_t *h = malloc(ob * (size_t)nv);
@@ -429,7 +429,7 @@ static bool load_head(ld *c, eng *E) {
         const uint8_t *src = (const uint8_t *)lm->w->data + rb * (size_t)ids[i];
         if (!h4) { memcpy(h + rb * (size_t)i, src, rb); continue; }
         float f[E_D];
-        qw_ggml_dq_row(E->lm.t, src, f, E_D);
+        sm_ggml_dq_row(E->lm.t, src, f, E_D);
         q_iq4nl(f, h + ob * (size_t)i, E_D);
     }
     void *dw = dalloc(c, ob * (size_t)nv), *dv = dw ? dalloc(c, (size_t)nv * 4) : NULL;
@@ -455,7 +455,7 @@ static bool ws_alloc(eng_mtp *M, eng *E) {
     };
     size_t tot = 0;
     for (size_t i = 0; i < sizeof a / sizeof a[0]; i++) tot += (a[i].n + 255) / 256 * 256;
-    if (!qw_dbuf_new(E->g, tot, &M->wsb)) return fail("MTP 工作區：%s", qw_gpu_error());
+    if (!sm_dbuf_new(E->g, tot, &M->wsb)) return fail("MTP 工作區：%s", sm_gpu_error());
     CU(cudaMemset(M->wsb.dev, 0, tot));
     char *p = M->wsb.dev;
     for (size_t i = 0; i < sizeof a / sizeof a[0]; i++) { *a[i].p = p; p += (a[i].n + 255) / 256 * 256; }
@@ -479,7 +479,7 @@ static bool open_file(eng_mtp *M, eng *E, const char *path) {
 void eng_mtp_close(eng_mtp *M) {
     if (!M) return;
     for (int i = 0; i < M->ngr; i++) cudaGraphExecDestroy(M->gr[i].ex);
-    // qw_dbuf_free 要 qw_gpu：buffer 由 cudaMalloc 配置，直接 cudaFree（同 eng_df_close 的 tapb）
+    // sm_dbuf_free 要 sm_gpu：buffer 由 cudaMalloc 配置，直接 cudaFree（同 eng_df_close 的 tapb）
     for (int i = 0; i < M->nbuf; i++) cudaFree(M->buf[i].dev);
     if (M->wsb.dev) cudaFree(M->wsb.dev);
     if (M->kvb.dev) cudaFree(M->kvb.dev);
@@ -492,15 +492,15 @@ void eng_mtp_close(eng_mtp *M) {
 size_t eng_mtp_bytes(const eng_mtp *M) { return M->wbytes + M->wsb.size + M->kvb.size; }
 
 static bool try_open(eng_mtp *M, eng *E, const char *path, char *err, size_t errlen) {
-    const double t0 = qw_now();
+    const double t0 = sm_now();
     if (!open_file(M, E, path)) {
         snprintf(err, errlen, "%s", eng_err());
-        for (int i = 0; i < M->nbuf; i++) qw_dbuf_free(E->g, &M->buf[i]);
+        for (int i = 0; i < M->nbuf; i++) sm_dbuf_free(E->g, &M->buf[i]);
         M->nbuf = 0;
         M->wbytes = 0;
         return false;
     }
-    fprintf(stderr, "[engine] MTP：%s，%.2f GB（draft vocab %d），%.1f 秒\n", path, M->wbytes / 1e9, M->nv, qw_now() - t0);
+    fprintf(stderr, "[engine] MTP：%s，%.2f GB（draft vocab %d），%.1f 秒\n", path, M->wbytes / 1e9, M->nv, sm_now() - t0);
     return true;
 }
 
@@ -514,7 +514,7 @@ eng_mtp *eng_mtp_open(eng *E, char *err, size_t errlen) {
     M->taprows = M->win < eng_pf_tmax(E) ? M->win : eng_pf_tmax(E); // kpf 的一段裡位置 ≥ tap_from 的列
     M->kmax = getenv("QW_MTP_K") ? atoi(getenv("QW_MTP_K")) : 7;
     if (M->kmax < 1) M->kmax = 1;
-    if (M->kmax > QW_SPEC_VBMAX - 1) M->kmax = QW_SPEC_VBMAX - 1;
+    if (M->kmax > SM_SPEC_VBMAX - 1) M->kmax = SM_SPEC_VBMAX - 1;
     M->minp = getenv("QW_MTP_MINP") ? (float)atof(getenv("QW_MTP_MINP")) : 0.5f;
     M->slot = -1;
     M->pend_pos = -1;
@@ -550,8 +550,8 @@ static bool kv_reserve(eng_mtp *M, eng *E, int need) {
     cap = (cap + 4095) / 4096 * 4096;
     if (cap > cmax) cap = cmax;
     const size_t per = (size_t)cap * 2 * 256 * 2 * 2 + (size_t)cap * 128 * 4 + (size_t)(cap / 4 + 1) * 128 * 2;
-    qw_dbuf nb;
-    if (!qw_dbuf_new(E->g, per, &nb)) return fail("MTP KV %d：%s", cap, qw_gpu_error());
+    sm_dbuf nb;
+    if (!sm_dbuf_new(E->g, per, &nb)) return fail("MTP KV %d：%s", cap, sm_gpu_error());
     kops_kv k = {0};
     char *p = nb.dev;
     k.cap = cap;
@@ -566,7 +566,7 @@ static bool kv_reserve(eng_mtp *M, eng *E, int need) {
         CU(cudaMemcpyAsync(k.rawk, M->kv.rawk, P * 512, cudaMemcpyDeviceToDevice, E->s));
         CU(cudaMemcpyAsync(k.kblk, M->kv.kblk, (P / 4 + 1) * 256, cudaMemcpyDeviceToDevice, E->s));
         CU(cudaStreamSynchronize(E->s));
-        qw_dbuf_free(E->g, &M->kvb);
+        sm_dbuf_free(E->g, &M->kvb);
     }
     M->kvb = nb;
     M->kv = k;
@@ -584,8 +584,8 @@ static bool layer(eng_mtp *M, eng *E, int T, const float *hin, const int32_t *to
     KO(kops_rmsnorm(s, T, E_D, M->emb, M->en, M->enorm, 1));
     KO(kops_rmsnorm(s, T, E_HCD, hin, M->hn, M->hnorm, 1)); // 4 條流一起正規化
     KQ(kq_matvec(s, M->eh_e.p, M->eh_e.t, E_D, E_D, M->en, M->fe, T, 0));
-    for (int r = 0; r < T * QW_HC; r += E_TMAX) {
-        const int n = T * QW_HC - r < E_TMAX ? T * QW_HC - r : E_TMAX;
+    for (int r = 0; r < T * SM_HC; r += E_TMAX) {
+        const int n = T * SM_HC - r < E_TMAX ? T * SM_HC - r : E_TMAX;
         KQ(kq_matvec(s, M->eh_h.p, M->eh_h.t, E_D, E_D, M->hn + (size_t)r * E_D, M->mh + (size_t)r * E_D, n, 0));
     }
     KO(kops_resid(s, T, M->mh, M->fe, M->zinj)); // mh[t][s] += fe[t]（inject 部分和 0 → js = 2·sigmoid(0) = 1）
@@ -604,11 +604,11 @@ static bool layer(eng_mtp *M, eng *E, int T, const float *hin, const int32_t *to
     // MoE
     KQ(kq_matvec(s, M->sg.p, M->sg.t, M->sg.N, M->sg.K, E->x, E->shg, T, 0));
     KQ(kq_matvec(s, M->su.p, M->su.t, M->su.N, M->su.K, E->x, E->shu, T, 0));
-    KO(kops_silu_mul(s, T * QW_SHARED_INTER, E->shg, E->shu, E->shh));
+    KO(kops_silu_mul(s, T * SM_SHARED_INTER, E->shg, E->shu, E->shh));
     KO(kops_router(s, T, M->wr, M->wsg, E->x, E->rlg, E->ids, E->wts, E->w10, E->sgw, NULL));
     KQ(kq_moe_gate_up(s, &M->moe, E->x, E_D, E->ids, E->H, T, 0));
     KQ(kq_moe_down(s, &M->moe, E->H, E->ids, E->w10, E->mws, E->out, E_D, T, 0));
-    KQ(kq_matvec_ex(s, M->sd.p, M->sd.t, M->sd.N, M->sd.K, E->shh, QW_SHARED_INTER, E->out, E_D, E->sgw, T, KQ_ACC));
+    KQ(kq_matvec_ex(s, M->sd.p, M->sd.t, M->sd.N, M->sd.K, E->shh, SM_SHARED_INTER, E->out, E_D, E->sgw, T, KQ_ACC));
     // MTP 自己的 mixer：mh 加上最後的殘差（連續猜的下一步用它）、x = 輸出
     KO(kops_hc(s, T, &M->head, 1, M->mh, E->out, E->inj[0], E->inj[1], M->x, E->pd));
     return true;
@@ -789,7 +789,7 @@ bool eng_mtp_fed(eng_mtp *M, eng *E, int pos0, int T, bool pf) {
 }
 
 // ---------------------------------------------------------------- 生成迴圈（同 eng_spec_gen；猜測來源 0 = MTP、1 = 後綴）
-static bool is_stop(const qw_gen *g, int32_t t) {
+static bool is_stop(const sm_gen *g, int32_t t) {
     for (int i = 0; i < g->nstop; i++) if (g->stop[i] == t) return true;
     return false;
 }
@@ -806,20 +806,20 @@ static bool trim(eng *E, eng_slot *S, int p0, int keep) {
     return true;
 }
 
-int eng_mtp_gen(eng_mtp *M, eng *E, eng_slot *S, int np, const int32_t *prompt, int32_t first, const qw_gen *g, qw_tok_cb cb, void *ctx,
-                qw_gen_stats *st, int *got, unsigned long long *rng) {
-    enum { VB = QW_SPEC_VBMAX };
+int eng_mtp_gen(eng_mtp *M, eng *E, eng_slot *S, int np, const int32_t *prompt, int32_t first, const sm_gen *g, sm_tok_cb cb, void *ctx,
+                sm_gen_stats *st, int *got, unsigned long long *rng) {
+    enum { VB = SM_SPEC_VBMAX };
     const bool greedy = g->temperature <= 0;
     const kops_gen kg = {g->temperature, g->top_p, g->top_k};
-    qw_spec_cfg cfg;
-    qw_spec_cfg_env(&cfg);
+    sm_spec_cfg cfg;
+    sm_spec_cfg_env(&cfg);
     if (!getenv("QW_DF_CONF")) cfg.dconf = M->minp; // conf 的門檻 = 連續猜的門檻
-    qw_suf_cfg sc;
-    qw_suf_cfg_env(&sc);
-    const bool swc = qw_sw_cost_on(&cfg, greedy, true);
-    qw_sw_state sws;
+    sm_suf_cfg sc;
+    sm_suf_cfg_env(&sc);
+    const bool swc = sm_sw_cost_on(&cfg, greedy, true);
+    sm_sw_state sws;
     const bool nb8 = getenv("QW_KQ_NB8") && atoi(getenv("QW_KQ_NB8"));
-    qw_sw_init(&sws, nb8 ? &qw_sw_cost_gb10_nb8 : &qw_sw_cost_gb10, cfg.lmax);
+    sm_sw_init(&sws, nb8 ? &sm_sw_cost_gb10_nb8 : &sm_sw_cost_gb10, cfg.lmax);
     // QW_SPEC_STATS：接受統計（0 = MTP、1 = 後綴）、各 NB 的每輪 GPU 時間、連續猜的步數與時間
     const bool sstat = getenv("QW_SPEC_STATS") != NULL;
     int ss_j[2][VB] = {{0}}, ss_n[2] = {0}, ss_acc[2] = {0}, ss_nd[2] = {0}, ss_skip = 0, ss_lazy = 0, ss_chain = 0, sp_nb[VB + 1] = {0};
@@ -834,13 +834,13 @@ int eng_mtp_gen(eng_mtp *M, eng *E, eng_slot *S, int np, const int32_t *prompt, 
     int fin = -1;
     bool have = false, xo_ok = false; // have：hst 的 path / prob 是這一輪的猜測；xo_ok：xo 是上一輪第 j 列（可以補猜）
     if (!kv_reserve(M, E, np + 2 * VB - M->base) || cudaMemcpyAsync(S->rng_d, rng, 8, cudaMemcpyHostToDevice, E->s) != cudaSuccess) {
-        fin = QW_FIN_ERROR;
+        fin = SM_FIN_ERROR;
         goto done;
     }
     if (M->pend_pos == np - 1) { // 第一個猜測：prompt 最後一個位置的殘差流 + 第一個生成的 token
         if (eng_mtp_set(E->s, M->st, 0, first, np - 1 - M->base, M->base, -1) ||
             cudaMemcpyAsync(M->ho, M->pend, E_HCD * 4, cudaMemcpyDeviceToDevice, E->s) != cudaSuccess || !run(M, E, S, 2, 1) || !readback(M, E)) {
-            fin = QW_FIN_ERROR;
+            fin = SM_FIN_ERROR;
             goto done;
         }
         have = true;
@@ -849,13 +849,13 @@ int eng_mtp_gen(eng_mtp *M, eng *E, eng_slot *S, int np, const int32_t *prompt, 
     M->pend_pos = -1;
     while (fin < 0) {
         const int p0 = S->pos;
-        if (p0 + VB + 2 >= E->max_ctx) { fin = QW_FIN_CTX; break; }
-        if (!kv_reserve(M, E, p0 + 2 * VB + 2 - M->base)) { fin = QW_FIN_ERROR; break; }
-        qw_suf sf;
-        qw_suf_find(&sc, seq, ns, &sf);
+        if (p0 + VB + 2 >= E->max_ctx) { fin = SM_FIN_CTX; break; }
+        if (!kv_reserve(M, E, p0 + 2 * VB + 2 - M->base)) { fin = SM_FIN_ERROR; break; }
+        sm_suf sf;
+        sm_suf_find(&sc, seq, ns, &sf);
         bool lazy = false;
         if (!have && xo_ok && !sf.copy) { // 上一輪省掉了猜測、這輪不是照抄：補猜
-            if (!run(M, E, S, 1, 1) || !readback(M, E)) { fin = QW_FIN_ERROR; break; }
+            if (!run(M, E, S, 1, 1) || !readback(M, E)) { fin = SM_FIN_ERROR; break; }
             ss_lazy++;
             lazy = have = true;
         }
@@ -868,17 +868,17 @@ int eng_mtp_gen(eng_mtp *M, eng *E, eng_slot *S, int np, const int32_t *prompt, 
         int nd = 0;
         bool dfr = false;
         if (have) { // 信心低於門檻截斷（第一個一定收），成本策略再重選
-            nd = qw_spec_conf_nd(&cfg, dprob, dn + 1);
-            if (swc) { nd = qw_sw_pick(&sws, dprob, dn, nd); dfr = true; }
+            nd = sm_spec_conf_nd(&cfg, dprob, dn + 1);
+            if (swc) { nd = sm_sw_pick(&sws, dprob, dn, nd); dfr = true; }
             for (int i = 0; i < nd; i++) dr[i] = dpath[i];
         }
-        const int src = qw_suf_use(&sc, &sf, dr, &nd) ? 1 : 0;
+        const int src = sm_suf_use(&sc, &sf, dr, &nd) ? 1 : 0;
         if (src) st->ngram_rounds++;
-        const bool skip = qw_suf_df_skip(&sc, &sf, src == 1, true);
+        const bool skip = sm_suf_df_skip(&sc, &sf, src == 1, true);
         const bool have_r = have;
         E->in_tok[0] = last;
         memcpy(E->in_tok + 1, dr, sizeof(int32_t) * (size_t)nd);
-        const double tr0 = qw_now();
+        const double tr0 = sm_now();
         { // 一輪：驗證、接受判定、MTP 的 nb 列（KV + 第 j 列）、猜下一輪的第一個（skip：不猜）
             const int nb = nd + 1;
             eng_seq q = {S, nb, 0};
@@ -891,14 +891,14 @@ int eng_mtp_gen(eng_mtp *M, eng *E, eng_slot *S, int np, const int32_t *prompt, 
             ok = ok && cudaMemcpyAsync(E->jn_h, E->jn_d, 8, cudaMemcpyDeviceToHost, s) == cudaSuccess &&
                  cudaMemcpyAsync(M->hst, M->st, sizeof(eng_mtp_st), cudaMemcpyDeviceToHost, s) == cudaSuccess && cudaEventRecord(M->ev[1], s) == cudaSuccess;
             if (ok) ok = eng_sync(E);
-            if (!ok) { fin = QW_FIN_ERROR; break; }
+            if (!ok) { fin = SM_FIN_ERROR; break; }
             float ms = 0;
             if (cudaEventElapsedTime(&ms, M->ev[0], M->ev[1]) == cudaSuccess) E->last_ms = ms;
             S->spJ = 0;
         }
         bool bad = false;
         for (int t = 0; t <= nd; t++) bad |= E->bad_h[t] != 0;
-        if (bad) { S->bad = true; fin = QW_FIN_ERROR; break; }
+        if (bad) { S->bad = true; fin = SM_FIN_ERROR; break; }
         const int j = E->jn_h[0];
         const int32_t nx = E->jn_h[1];
         for (int t = 0; t <= j; t++) S->hist[p0 + 2 + t] = E->in_tok[t];
@@ -911,33 +911,33 @@ int eng_mtp_gen(eng_mtp *M, eng *E, eng_slot *S, int np, const int32_t *prompt, 
         st->rounds++;
         st->accepted += j;
         if (swc) {
-            if (dfr && src == 0) qw_sw_note_df(&sws, dprob, nd, j);
-            qw_sw_note_round(&sws, nd, j, skip, lazy);
+            if (dfr && src == 0) sm_sw_note_df(&sws, dprob, nd, j);
+            sm_sw_note_round(&sws, nd, j, skip, lazy);
         }
         if (spdump) { // QW_SPEC_DUMP：同 eng_spec.c（path / prob 只有前 KMAX 個）
             fprintf(spdump, "R %d %d %d %d %d", ns, src, nd, j, (int)have_r);
             for (int i = 0; i < 7; i++) fprintf(spdump, " %d", i < dn ? dpath[i] : 0);
             for (int i = 0; i < 7; i++) fprintf(spdump, " %.4f", i < dn ? dprob[i] : 0.0f);
-            fprintf(spdump, " %.3f %d %.3f\n", E->last_ms, (int)skip, (qw_now() - tr0) * 1e3);
+            fprintf(spdump, " %.3f %d %.3f\n", E->last_ms, (int)skip, (sm_now() - tr0) * 1e3);
         }
         if (sstat) { ss_j[src][j]++; ss_n[src]++; ss_acc[src] += j; ss_nd[src] += nd; ss_gnb[nd + 1] += E->last_ms; ss_skip += skip; }
         sp_nb[nd + 1]++;
         for (int i = 0; i <= j && fin < 0; i++) {
             const int32_t t = i < j ? dr[i] : nx;
-            if (is_stop(g, t)) fin = QW_FIN_STOP;
+            if (is_stop(g, t)) fin = SM_FIN_STOP;
             else {
                 seq[ns++] = t;
                 ++*got;
-                if (cb && !cb(ctx, t)) fin = QW_FIN_CALLBACK;
-                else if (*got >= n) fin = QW_FIN_LENGTH;
+                if (cb && !cb(ctx, t)) fin = SM_FIN_CALLBACK;
+                else if (*got >= n) fin = SM_FIN_LENGTH;
             }
-            if (fin >= 0 && !trim(E, S, p0, i + 1)) fin = QW_FIN_ERROR;
+            if (fin >= 0 && !trim(E, S, p0, i + 1)) fin = SM_FIN_ERROR;
         }
         last = nx;
-        if (fin < 0 && g->yield && *g->yield) fin = QW_FIN_YIELD;
+        if (fin < 0 && g->yield && *g->yield) fin = SM_FIN_YIELD;
     }
 done:
-    if (!eng_spec_commit(E, S) && fin != QW_FIN_ERROR) fin = QW_FIN_ERROR;
+    if (!eng_spec_commit(E, S) && fin != SM_FIN_ERROR) fin = SM_FIN_ERROR;
     // KV 用過的 token：prompt + 送出的（位置 q 的 KV 用了 token q + 1）
     if (M->mtok_cap < ns) {
         M->mtok_cap = ns + 4096;
@@ -945,7 +945,7 @@ done:
     }
     memcpy(M->mtok, seq, sizeof(int32_t) * (size_t)ns);
     M->mtok_n = ns;
-    if (fin == QW_FIN_ERROR) M->slot = -1;
+    if (fin == SM_FIN_ERROR) M->slot = -1;
     if (spdump) {
         fprintf(spdump, "S %d", np);
         for (int i = np; i < ns; i++) fprintf(spdump, " %d", seq[i]);

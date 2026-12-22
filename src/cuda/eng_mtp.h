@@ -1,6 +1,6 @@
 // qwenark engine：MTP（multi-token prediction，nextn 層）drafter 的推測解碼（單一對話：generate_ex / par_solo）。
 // eng_spec.c 的 eng_df_* 在選了 MTP 時轉到這裡（QW_DRAFT=mtp | dflash2）。對照 qwental 1.8.0 src/engine.c 的 mtp_draft_from（一個位置）
-// 與 qw_engine_mtp_chain（連續猜）。
+// 與 sm_engine_mtp_chain（連續猜）。
 //
 // 權重：llama.cpp nextn 版面的 GGUF（例如 SC117 的 mtp-Qwen3.8-Flash-Next-Q8_0.gguf）裡 blk.N.* 的那一層：
 //   一般的 block（attention + MoE + 兩個 hyper-connection，名稱同主模型的 GGUF）+ nextn.eh_proj（[D][2D]：前半 embedding、後半 hidden）、
@@ -29,6 +29,6 @@ void eng_mtp_begin(eng_mtp *M, eng *E, eng_slot *S, const int32_t *prompt, int s
 void eng_mtp_tap(eng_mtp *M, eng *E);
 bool eng_mtp_fed(eng_mtp *M, eng *E, int pos0, int T, bool pf);
 void eng_mtp_end(eng_mtp *M, eng *E);
-int eng_mtp_gen(eng_mtp *M, eng *E, eng_slot *S, int np, const int32_t *prompt, int32_t first, const qw_gen *g, qw_tok_cb cb, void *ctx,
-                qw_gen_stats *st, int *got, unsigned long long *rng);
+int eng_mtp_gen(eng_mtp *M, eng *E, eng_slot *S, int np, const int32_t *prompt, int32_t first, const sm_gen *g, sm_tok_cb cb, void *ctx,
+                sm_gen_stats *st, int *got, unsigned long long *rng);
 

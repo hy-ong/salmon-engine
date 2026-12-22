@@ -16,7 +16,7 @@ static const char mem_src[] = {
 #embed "../../src/metal/kernels/ceiling_mem.metal"
 };
 
-static qw_gpu *g;
+static sm_gpu *g;
 static bool bench_split_flag = false, bench_chunk_flag = false;
 
 static void die(const char *m) {
@@ -56,10 +56,10 @@ static const char *ptr_of(const char *t) { return strstr(t, "format") ? "uchar" 
 
 static int GKV = 64; // 分段長度
 
-static qw_kernel *build_mm2(const ty *t, tile tl, int grouped) {
+static sm_kernel *build_mm2(const ty *t, tile tl, int grouped) {
     char name[128];
     snprintf(name, sizeof name, "mm2_%s_%s_%d_%d_%d_g%d_k%d", t->ta, t->tb, tl.tm, tl.tn, tl.sg, grouped, GKV);
-    qw_kernel *k = qw_kernel_get(g, name);
+    sm_kernel *k = sm_kernel_get(g, name);
     if (k) return k;
     size_t cap = sizeof mm2_src + 512;
     char *src = malloc(cap), err[8192];
@@ -68,7 +68,7 @@ static qw_kernel *build_mm2(const ty *t, tile tl, int grouped) {
                      "#define TM %d\n#define TN %d\n#define SG %d\n#define GK %d\n#define GROUPED %d\n",
                      name, t->ta, t->tb, ptr_of(t->ta), ptr_of(t->tb), t->pt, tl.tm, tl.tn, tl.sg, GKV, grouped);
     memcpy(src + n, mm2_src, sizeof mm2_src);
-    bool ok = qw_gpu_compile(g, src, n + sizeof mm2_src, err, sizeof err);
+    bool ok = sm_gpu_compile(g, src, n + sizeof mm2_src, err, sizeof err);
     free(src);
     if (!ok) {
         char *nl = strchr(err, '\n');
@@ -76,24 +76,24 @@ static qw_kernel *build_mm2(const ty *t, tile tl, int grouped) {
         fprintf(stderr, "編譯 %s 失敗：%s\n", name, err);
         return NULL;
     }
-    return qw_kernel_get(g, name);
+    return sm_kernel_get(g, name);
 }
 
-static qw_buf bA, bB, bS, bC;
+static sm_buf bA, bB, bS, bC;
 
-static double run_mm2(qw_kernel *k, tile tl, int M, int N, int K, int reps) {
+static double run_mm2(sm_kernel *k, tile tl, int M, int N, int K, int reps) {
     uint32_t mnk[4] = {(uint32_t)M, (uint32_t)N, (uint32_t)K, 0};
     double best = 1e30;
     for (int trial = 0; trial < 3; trial++) {
-        qw_batch *b = qw_batch_begin(g, false);
-        qw_batch_kernel(b, k);
-        qw_batch_buf(b, 0, &bA, 0);
-        qw_batch_buf(b, 1, &bB, 0);
-        qw_batch_buf(b, 2, &bS, 0);
-        qw_batch_buf(b, 3, &bC, 0);
-        qw_batch_bytes(b, 4, mnk, sizeof mnk);
-        for (int r = 0; r < reps; r++) qw_batch_dispatch(b, (N + tl.tn - 1) / tl.tn, (M + tl.tm - 1) / tl.tm, 1, 32u * tl.sg, 1, 1);
-        double t = qw_batch_end(b);
+        sm_batch *b = sm_batch_begin(g, false);
+        sm_batch_kernel(b, k);
+        sm_batch_buf(b, 0, &bA, 0);
+        sm_batch_buf(b, 1, &bB, 0);
+        sm_batch_buf(b, 2, &bS, 0);
+        sm_batch_buf(b, 3, &bC, 0);
+        sm_batch_bytes(b, 4, mnk, sizeof mnk);
+        for (int r = 0; r < reps; r++) sm_batch_dispatch(b, (N + tl.tn - 1) / tl.tn, (M + tl.tm - 1) / tl.tm, 1, 32u * tl.sg, 1, 1);
+        double t = sm_batch_end(b);
         if (t < 0) return -1;
         if (t < best) best = t;
     }
@@ -132,8 +132,8 @@ static void bench_shapes(void) {
     const struct { int K, N; const char *name; } KN[] = {
         {2560, 1280, "expert gate+up"}, {640, 2560, "expert down"}, {2560, 16384, "DeltaNet in_proj"}, {6144, 2560, "out_proj"}};
     size_t maxA = (size_t)16384 * 6144 * 2, maxB = (size_t)16384 * 6144 * 2, maxC = (size_t)16384 * 16384 * 4;
-    if (!qw_buf_new(g, maxA, &bA) || !qw_buf_new(g, maxB, &bB) || !qw_buf_new(g, (size_t)16384 * 96 * 4, &bS) ||
-        !qw_buf_new(g, maxC, &bC))
+    if (!sm_buf_new(g, maxA, &bA) || !sm_buf_new(g, maxB, &bB) || !sm_buf_new(g, (size_t)16384 * 96 * 4, &bS) ||
+        !sm_buf_new(g, maxC, &bC))
         die("配置失敗");
     uint8_t *pa = bA.ptr, *pb = bB.ptr;
     for (size_t i = 0; i < maxA; i++) pa[i] = rnd8() & 0x3b; // 各種格式都保持有限值
@@ -143,7 +143,7 @@ static void bench_shapes(void) {
 
     // 先驗證分段版的正確性（FP16，最小的形狀）
     {
-        qw_kernel *k = build_mm2(&TYPES[0], TILES[0], 1);
+        sm_kernel *k = build_mm2(&TYPES[0], TILES[0], 1);
         if (!k) die("編譯失敗");
         run_mm2(k, TILES[0], 256, 1280, 2560, 1);
         printf("分段縮放版正確性（FP16，256×1280×2560，對照 CPU）：最大相對誤差 %.1e\n\n", verify_f16_grouped(256, 1280, 2560));
@@ -166,8 +166,8 @@ static void bench_shapes(void) {
                 double best[2] = {-1, -1};
                 for (int gr = 0; gr < 2; gr++)
                     for (int ti = 0; ti < NTILES; ti++) {
-                        qw_kernel *k = build_mm2(&TYPES[t], TILES[ti], gr);
-                        if (!k || (unsigned)(32 * TILES[ti].sg) > qw_kernel_max_threads(k)) continue;
+                        sm_kernel *k = build_mm2(&TYPES[t], TILES[ti], gr);
+                        if (!k || (unsigned)(32 * TILES[ti].sg) > sm_kernel_max_threads(k)) continue;
                         double v = run_mm2(k, TILES[ti], M, N, K, reps);
                         if (v > best[gr]) best[gr] = v;
                     }
@@ -176,7 +176,7 @@ static void bench_shapes(void) {
             printf("\n");
             fflush(stdout);
         }
-    qw_buf_free(&bA); qw_buf_free(&bB); qw_buf_free(&bS); qw_buf_free(&bC);
+    sm_buf_free(&bA); sm_buf_free(&bB); sm_buf_free(&bS); sm_buf_free(&bC);
 }
 
 // ---------------------------------------------------------------- 2. 快取大小
@@ -185,8 +185,8 @@ static void bench_shapes(void) {
 static void bench_split(void) {
     printf("\n## 1b. 分段縮放的成本拆解（expert gate+up，M=2048，K=2560→N=1280）\n\n");
     const int M = 2048, K = 2560, N = 1280;
-    if (!qw_buf_new(g, (size_t)M * K * 2, &bA) || !qw_buf_new(g, (size_t)N * K * 2, &bB) ||
-        !qw_buf_new(g, (size_t)N * (K / 64) * 4, &bS) || !qw_buf_new(g, (size_t)M * N * 4, &bC))
+    if (!sm_buf_new(g, (size_t)M * K * 2, &bA) || !sm_buf_new(g, (size_t)N * K * 2, &bB) ||
+        !sm_buf_new(g, (size_t)N * (K / 64) * 4, &bS) || !sm_buf_new(g, (size_t)M * N * 4, &bC))
         die("配置失敗");
     uint8_t *pa = bA.ptr, *pb = bB.ptr;
     for (size_t i = 0; i < bA.size; i++) pa[i] = rnd8() & 0x3b;
@@ -204,8 +204,8 @@ static void bench_split(void) {
         for (int v = 0; v < 4; v++) {
             double best = -1;
             for (int tl = 0; tl < NTILES; tl++) {
-                qw_kernel *k = build_mm2(t, TILES[tl], v);
-                if (!k || (unsigned)(32 * TILES[tl].sg) > qw_kernel_max_threads(k)) continue;
+                sm_kernel *k = build_mm2(t, TILES[tl], v);
+                if (!k || (unsigned)(32 * TILES[tl].sg) > sm_kernel_max_threads(k)) continue;
                 double x = run_mm2(k, TILES[tl], M, N, K, 50);
                 if (x > best) best = x;
             }
@@ -214,15 +214,15 @@ static void bench_split(void) {
         printf("\n");
         fflush(stdout);
     }
-    qw_buf_free(&bA); qw_buf_free(&bB); qw_buf_free(&bS); qw_buf_free(&bC);
+    sm_buf_free(&bA); sm_buf_free(&bB); sm_buf_free(&bS); sm_buf_free(&bC);
 }
 
 // 用 multiply_accumulate 分段累加時，分段長度要多長才夠快
 static void bench_chunk(void) {
     printf("\n## 1c. 分段累加（multiply_accumulate）的分段長度（expert gate+up，M=2048，K=2560→N=1280）\n\n");
     const int M = 2048, K = 2560, N = 1280;
-    if (!qw_buf_new(g, (size_t)M * K * 2, &bA) || !qw_buf_new(g, (size_t)N * K * 2, &bB) ||
-        !qw_buf_new(g, (size_t)N * (K / 64) * 4, &bS) || !qw_buf_new(g, (size_t)M * N * 4, &bC))
+    if (!sm_buf_new(g, (size_t)M * K * 2, &bA) || !sm_buf_new(g, (size_t)N * K * 2, &bB) ||
+        !sm_buf_new(g, (size_t)N * (K / 64) * 4, &bS) || !sm_buf_new(g, (size_t)M * N * 4, &bC))
         die("配置失敗");
     uint8_t *pa = bA.ptr, *pb = bB.ptr;
     for (size_t i = 0; i < bA.size; i++) pa[i] = rnd8() & 0x3b;
@@ -239,8 +239,8 @@ static void bench_chunk(void) {
             GKV = v < 0 ? 64 : gks[v];
             double best = -1;
             for (int tl = 0; tl < NTILES; tl++) {
-                qw_kernel *k = build_mm2(t, TILES[tl], v < 0 ? 0 : 4);
-                if (!k || (unsigned)(32 * TILES[tl].sg) > qw_kernel_max_threads(k)) continue;
+                sm_kernel *k = build_mm2(t, TILES[tl], v < 0 ? 0 : 4);
+                if (!k || (unsigned)(32 * TILES[tl].sg) > sm_kernel_max_threads(k)) continue;
                 double x = run_mm2(k, TILES[tl], M, N, K, 50);
                 if (x > best) best = x;
             }
@@ -250,16 +250,16 @@ static void bench_chunk(void) {
         fflush(stdout);
     }
     GKV = 64;
-    qw_buf_free(&bA); qw_buf_free(&bB); qw_buf_free(&bS); qw_buf_free(&bC);
+    sm_buf_free(&bA); sm_buf_free(&bB); sm_buf_free(&bS); sm_buf_free(&bC);
 }
 
 static void bench_cache(void) {
     printf("\n## 2. GPU 快取大小（反覆讀同一塊記憶體）\n\n");
     printf("工作集小於快取時，頻寬會明顯高於 DRAM 的約 580 GB/s。\n\n");
     printf("| 工作集 | GB/s |\n|---|---|\n");
-    qw_kernel *k = qw_kernel_get(g, "bw_block");
-    qw_buf pool, sink;
-    if (!qw_buf_new(g, (size_t)1 << 30, &pool) || !qw_buf_new(g, 4096 * 4, &sink)) die("配置失敗");
+    sm_kernel *k = sm_kernel_get(g, "bw_block");
+    sm_buf pool, sink;
+    if (!sm_buf_new(g, (size_t)1 << 30, &pool) || !sm_buf_new(g, 4096 * 4, &sink)) die("配置失敗");
     memset(pool.ptr, 1, pool.size);
     const size_t sizes[] = {1 << 20, 2 << 20, 4 << 20, 8 << 20, 12 << 20, 16 << 20, 24 << 20, 32 << 20, 48 << 20,
                             64 << 20, 96 << 20, 128 << 20, 256 << 20, 512 << 20};
@@ -271,20 +271,20 @@ static void bench_cache(void) {
         unsigned ntg = sz >= (64u << 20) ? 2560 : 320;
         double best = 1e30;
         for (int trial = 0; trial < 3; trial++) {
-            qw_batch *b = qw_batch_begin(g, false);
-            qw_batch_kernel(b, k);
-            qw_batch_bytes(b, 2, &n, sizeof n);
-            qw_batch_buf(b, 1, &sink, 0);
-            qw_batch_buf(b, 0, &pool, 0); // 永遠讀同一塊
-            for (int r = 0; r < reps; r++) qw_batch_dispatch(b, ntg, 1, 1, 1024, 1, 1);
-            double t = qw_batch_end(b);
+            sm_batch *b = sm_batch_begin(g, false);
+            sm_batch_kernel(b, k);
+            sm_batch_bytes(b, 2, &n, sizeof n);
+            sm_batch_buf(b, 1, &sink, 0);
+            sm_batch_buf(b, 0, &pool, 0); // 永遠讀同一塊
+            for (int r = 0; r < reps; r++) sm_batch_dispatch(b, ntg, 1, 1, 1024, 1, 1);
+            double t = sm_batch_end(b);
             if (t > 0 && t < best) best = t;
         }
         printf("| %zu MiB | %.0f |\n", sz >> 20, (double)sz * reps / best / 1e9);
         fflush(stdout);
     }
-    qw_buf_free(&pool);
-    qw_buf_free(&sink);
+    sm_buf_free(&pool);
+    sm_buf_free(&sink);
 }
 
 // ---------------------------------------------------------------- 3. 長時間滿載
@@ -295,56 +295,56 @@ static void bench_sustain(int secs) {
     // 運算：FP16 4096³
     {
         const int M = 4096, N = 4096, K = 4096;
-        if (!qw_buf_new(g, (size_t)M * K * 2, &bA) || !qw_buf_new(g, (size_t)N * K * 2, &bB) ||
-            !qw_buf_new(g, (size_t)N * 64 * 4, &bS) || !qw_buf_new(g, (size_t)M * N * 4, &bC))
+        if (!sm_buf_new(g, (size_t)M * K * 2, &bA) || !sm_buf_new(g, (size_t)N * K * 2, &bB) ||
+            !sm_buf_new(g, (size_t)N * 64 * 4, &bS) || !sm_buf_new(g, (size_t)M * N * 4, &bC))
             die("配置失敗");
         uint8_t *pa = bA.ptr, *pb = bB.ptr;
         for (size_t i = 0; i < bA.size; i++) pa[i] = rnd8() & 0x3b;
         for (size_t i = 0; i < bB.size; i++) pb[i] = rnd8() & 0x3b;
-        qw_kernel *k = build_mm2(&TYPES[0], TILES[0], 0);
+        sm_kernel *k = build_mm2(&TYPES[0], TILES[0], 0);
         printf("### 運算（FP16 4096³）\n\n| 經過時間 | TFLOPS | 狀態 |\n|---|---|---|\n");
-        double t0 = qw_now(), next = 0;
-        while (qw_now() - t0 < secs) {
+        double t0 = sm_now(), next = 0;
+        while (sm_now() - t0 < secs) {
             double v = run_mm2(k, TILES[0], M, N, K, 60); // 每次約 0.13 秒 × 3
-            double el = qw_now() - t0;
+            double el = sm_now() - t0;
             if (el >= next) {
-                qw_power_desc(pw, sizeof pw);
+                sm_power_desc(pw, sizeof pw);
                 printf("| %.0f 秒 | %.1f | %s |\n", el, v, pw);
                 fflush(stdout);
                 next += secs / 10.0;
             }
         }
-        qw_buf_free(&bA); qw_buf_free(&bB); qw_buf_free(&bS); qw_buf_free(&bC);
+        sm_buf_free(&bA); sm_buf_free(&bB); sm_buf_free(&bS); sm_buf_free(&bC);
     }
     // 頻寬：區塊讀取 1 GiB
     {
-        qw_kernel *k = qw_kernel_get(g, "bw_block");
-        qw_buf pool, sink;
-        if (!qw_buf_new(g, (size_t)4 << 30, &pool) || !qw_buf_new(g, 4096 * 4, &sink)) die("配置失敗");
+        sm_kernel *k = sm_kernel_get(g, "bw_block");
+        sm_buf pool, sink;
+        if (!sm_buf_new(g, (size_t)4 << 30, &pool) || !sm_buf_new(g, 4096 * 4, &sink)) die("配置失敗");
         memset(pool.ptr, 1, pool.size);
         unsigned n = (unsigned)((1u << 30) / 16);
         printf("\n### 頻寬（區塊讀取，輪流讀 4 個 1 GiB）\n\n| 經過時間 | GB/s | 狀態 |\n|---|---|---|\n");
-        double t0 = qw_now(), next = 0;
-        while (qw_now() - t0 < secs) {
-            qw_batch *b = qw_batch_begin(g, false);
-            qw_batch_kernel(b, k);
-            qw_batch_bytes(b, 2, &n, sizeof n);
-            qw_batch_buf(b, 1, &sink, 0);
+        double t0 = sm_now(), next = 0;
+        while (sm_now() - t0 < secs) {
+            sm_batch *b = sm_batch_begin(g, false);
+            sm_batch_kernel(b, k);
+            sm_batch_bytes(b, 2, &n, sizeof n);
+            sm_batch_buf(b, 1, &sink, 0);
             for (int r = 0; r < 64; r++) {
-                qw_batch_buf(b, 0, &pool, (size_t)(r % 4) << 30);
-                qw_batch_dispatch(b, 2560, 1, 1, 1024, 1, 1);
+                sm_batch_buf(b, 0, &pool, (size_t)(r % 4) << 30);
+                sm_batch_dispatch(b, 2560, 1, 1, 1024, 1, 1);
             }
-            double t = qw_batch_end(b);
-            double el = qw_now() - t0;
+            double t = sm_batch_end(b);
+            double el = sm_now() - t0;
             if (el >= next) {
-                qw_power_desc(pw, sizeof pw);
+                sm_power_desc(pw, sizeof pw);
                 printf("| %.0f 秒 | %.0f | %s |\n", el, 64.0 * (1u << 30) / t / 1e9, pw);
                 fflush(stdout);
                 next += secs / 10.0;
             }
         }
-        qw_buf_free(&pool);
-        qw_buf_free(&sink);
+        sm_buf_free(&pool);
+        sm_buf_free(&sink);
     }
 }
 
@@ -362,17 +362,17 @@ int main(int argc, char **argv) {
         }
     }
     if (!shapes && !cache && !sustain) shapes = cache = sustain = true;
-    g = qw_gpu_open();
+    g = sm_gpu_open();
     if (!g) die("找不到 Metal 裝置");
     char pw[256], err[4096];
-    qw_power_desc(pw, sizeof pw);
-    printf("# Qwental 補充量測\n\n- GPU：%s\n- %s\n", qw_gpu_name(g), pw);
-    if (!qw_gpu_compile(g, mem_src, sizeof mem_src, err, sizeof err)) die(err);
-    if (bench_split_flag) { bench_split(); qw_gpu_close(g); return 0; }
-    if (bench_chunk_flag) { bench_chunk(); qw_gpu_close(g); return 0; }
+    sm_power_desc(pw, sizeof pw);
+    printf("# Qwental 補充量測\n\n- GPU：%s\n- %s\n", sm_gpu_name(g), pw);
+    if (!sm_gpu_compile(g, mem_src, sizeof mem_src, err, sizeof err)) die(err);
+    if (bench_split_flag) { bench_split(); sm_gpu_close(g); return 0; }
+    if (bench_chunk_flag) { bench_chunk(); sm_gpu_close(g); return 0; }
     if (shapes) bench_shapes();
     if (cache) bench_cache();
     if (sustain) bench_sustain(secs);
-    qw_gpu_close(g);
+    sm_gpu_close(g);
     return 0;
 }

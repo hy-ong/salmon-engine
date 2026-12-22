@@ -69,7 +69,7 @@ typedef struct eng_kvpool eng_kvpool;
 
 typedef struct eng_snap {
     int pos;            // 狀態對應的位置（處理完 pos 個 token）
-    qw_dbuf d;          // E_STATE_BYTES
+    sm_dbuf d;          // E_STATE_BYTES
     double t;           // 最近一次用到
     unsigned long long age;
     bool exact;         // 與從 0 開始的 prefill 逐位元相同
@@ -87,11 +87,11 @@ typedef struct eng_slot {
     int32_t *hist;          // host 的 token 歷史（同上）
     int pos;                // 已處理的 token 數（= KV 長度）
     int kvcap;              // 已配置頁的 token 數（= 64·npg）
-    qw_dbuf st, small;      // 遞迴狀態（S、conv、PLE conv）、pos / hist
+    sm_dbuf st, small;      // 遞迴狀態（S、conv、PLE conv）、pos / hist
     // KV 的頁表（eng_kv.c）：第 i 頁（位置 64i …）的頁號 pg[i]（−1 = 沒有；前 npg 頁連續配置），位址的 pinned 鏡像 pt_h 與裝置的 pt_d
     int32_t *pg;
     uint64_t *pt_h, *pt_d;
-    qw_dbuf ptb;
+    sm_dbuf ptb;
     int npg;
     int kch;                // 正在從哪個 chunk 配頁（−1 = 沒有）
     const eng_kvpool *kvp;
@@ -112,15 +112,15 @@ typedef struct eng_slot {
     // 推測解碼的驗證（eng_verify）：sp、rng 在 small 的開頭 256 位元組裡（eng_slot_reset 歸零）
     kops_spec *sp;          // 待重放的步數 J 與這次讀哪一組（kops.h）
     uint64_t *rng_d;        // kops_spec_accept 取樣用的 splitmix64 狀態
-    qw_dbuf spb;            // 待重放緩衝區（第一次驗證時配置）：DeltaNet 遞迴、conv 各 E_NLIN 層 × 2 組，PLE conv 2 組
+    sm_dbuf spb;            // 待重放緩衝區（第一次驗證時配置）：DeltaNet 遞迴、conv 各 E_NLIN 層 × 2 組，PLE conv 2 組
     float *gdn_pend, *conv_pend, *ple_pend;
     int spJ;                // host：裝置上待重放的步數（0 = 沒有；eng_verify_accept 設、eng_spec_commit / 下一次驗證清掉）
-    // vision（圖片輸入；engine.h 的 qw_img）：目前這條 token 序列（hist，列號 = 位置）的圖片表。nimg = 0：純文字，一律走官方 kernel 與 graph。
+    // vision（圖片輸入；engine.h 的 sm_img）：目前這條 token 序列（hist，列號 = 位置）的圖片表。nimg = 0：純文字，一律走官方 kernel 與 graph。
     // host 的 hist 存虛擬 id（快取的 key），裝置的 hist_d 存 PLE 用的 token（img[i].ple）。vt_h / vt_d：kops_vimg 的位置表（[0].r0 = nimg），
     // vt_d 在 small 裡（slot 配置時就有，graph 裡的指標不變）
     int nimg;
-    qw_img *img;            // [QW_IMG_MAX]（第一次用時配置）
-    kops_vimg *vt_h, *vt_d; // [1 + QW_IMG_MAX]
+    sm_img *img;            // [SM_IMG_MAX]（第一次用時配置）
+    kops_vimg *vt_h, *vt_d; // [1 + SM_IMG_MAX]
 } eng_slot;
 // vision：slot 的列 [p0, p0 + n) 裡的圖片段（依列號遞增）。a：相對 p0 的列、m：列數、src：第一列的 embedding（NULL = 呼叫端沒給）、ple：PLE 用的 token
 typedef struct {
@@ -167,11 +167,11 @@ typedef struct {
 typedef bool (*eng_mtp_fn)(void *ctx, struct eng *E, const eng_mseq *q, int nq, const float *h, const float *out, const float *inj);
 
 typedef struct eng_trace { // EF_TRACE 的輸出（裝置端，T = 1）
-    float resid_in[QW_LAYERS][E_HCD], resid_mid[QW_LAYERS][E_HCD], resid_out[QW_LAYERS][E_HCD];
-    float mixer_out[QW_LAYERS][E_D], moe_out[QW_LAYERS][E_D];
-    float router_logits[QW_LAYERS][E_E + 1];
-    int32_t router_ids[QW_LAYERS][E_TOPK];
-    float router_wts[QW_LAYERS][E_TOPK + 1];
+    float resid_in[SM_LAYERS][E_HCD], resid_mid[SM_LAYERS][E_HCD], resid_out[SM_LAYERS][E_HCD];
+    float mixer_out[SM_LAYERS][E_D], moe_out[SM_LAYERS][E_D];
+    float router_logits[SM_LAYERS][E_E + 1];
+    int32_t router_ids[SM_LAYERS][E_TOPK];
+    float router_wts[SM_LAYERS][E_TOPK + 1];
     float ple_h_in[E_HCD], ple_h_out[E_HCD];
     float final_x[E_D];
 } eng_trace;
@@ -186,10 +186,10 @@ enum {
 };
 
 typedef struct eng {
-    qw_gpu *g;
-    qw_model *m;
-    qw_wload w;
-    // GGUF 模型（m->src == QW_SRC_GGUF；OpenUncensored Q8_0）：encode 在 capture 時依這個分支（Q8_0 dense、BF16 HC kops_hcb、
+    sm_gpu *g;
+    sm_model *m;
+    sm_wload w;
+    // GGUF 模型（m->src == SM_SRC_GGUF；OpenUncensored Q8_0）：encode 在 capture 時依這個分支（Q8_0 dense、BF16 HC kops_hcb、
     // 不旋轉的 producer、PLE 不旋轉查表、Q8 routed expert）；prefill 走 eng_pf.c 的 GGUF 分支（kpf 的 Q8_0 / BF16 kernel）。
     // decode 的單路、多 slot（*_ms）、驗證（含多 slot 的 *_vms）同一組 forward；MTP drafter 是 eng_mtp4.c 的 GGUF 分支
     bool gguf;
@@ -199,17 +199,17 @@ typedef struct eng {
     bool s2_on, joinp;
     bool pdl;
     // 權重
-    eng_lw L[QW_LAYERS];
+    eng_lw L[SM_LAYERS];
     eng_hcw mixer;
     eng_wq lm;
     const void *embed;      // embed_tokens S8_K（kops_embed 的 KOPS_S8_K）
     eng_wq ple_key, ple_val; // PLE 的 key_proj [8192][2048]、value_proj [2048][2048]（S8_K）
     kops_w ple_nk, ple_nq, ple_nc, ple_cw;
     kops_ple_tab ple;
-    void *ple_dev;          // PLE 表（cudaMalloc；不經 qw_dbuf_new，同以前 pinned 時不算進 QW_GPU_MAX_GB 的計數）
-    void *sxdir;            // routed expert 的目錄（.strata S3 的複本，裝置；[QW_LAYERS][E_E] 筆 kq_sx_ent）
+    void *ple_dev;          // PLE 表（cudaMalloc；不經 sm_dbuf_new，同以前 pinned 時不算進 QW_GPU_MAX_GB 的計數）
+    void *sxdir;            // routed expert 的目錄（.strata S3 的複本，裝置；[SM_LAYERS][E_E] 筆 kq_sx_ent）
     // 工作區（裝置）
-    qw_dbuf wsb;
+    sm_dbuf wsb;
     float *h, *x, *xr, *out, *inj[2];
     float *qkv, *z, *ab, *cv, *gab, *gy;
     float *qg, *kk, *vv, *iqk, *aq, *iq, *score, *part, *ay;
@@ -314,7 +314,7 @@ bool eng_sync(eng *E);
 // decode 迴圈：slot s，第一個 token 在 tok_d[0]（已在 hist），每步依 *sp 取樣（kops_sample；rng 在 sps_d[0] 前進），一直生成到停止條件（ring）。
 // 送出就回傳
 bool eng_loop_launch(eng *E, eng_slot *s, const kops_samp *sp);
-// ---- 推測解碼的驗證（同 qwental vb_encode + qw_engine_spec_accept）
+// ---- 推測解碼的驗證（同 qwental vb_encode + sm_engine_spec_accept）
 // 驗證：slot S 從目前位置起餵 nb 個 token（tok[0] = 目前的 token、tok[1 …] = 猜測），一個 forward。
 // 遞迴狀態（DeltaNet、conv、PLE conv）不寫回，改寫進待重放緩衝區；位置不動（KV 與 hist 寫到 pos … pos + nb − 1，之後會被蓋過）。
 // 第 t 列 logits（E->logits；EF_LOGITS 時也複製到 lg_h）與逐 token decode 餵完 tok[0 … t] 之後的 logits 逐位元相同（refcmp verify：
@@ -330,7 +330,7 @@ bool eng_spec_commit(eng *E, eng_slot *S);
 const char *eng_err(void);
 bool eng_fail(const char *fmt, ...); // 記錯誤訊息（eng_err），回傳 false
 // vision：換掉 slot 的圖片表（n = 0：純文字），算 rope 起點、上傳 vt_d。表已檢查過（engine_cuda.c 的 img_check）
-bool eng_img_set(eng *E, eng_slot *S, const qw_img *im, int n);
+bool eng_img_set(eng *E, eng_slot *S, const sm_img *im, int n);
 // host 的 hist 前 n + 2 項（位置 0 … n − 1 + 前面 2 個 EOS）上傳到 hist_d：圖片位置換成 ple（純文字時就是原本的一次複製）。同步執行完才回傳
 bool eng_hist_upload(eng *E, eng_slot *S, int n);
 
@@ -364,4 +364,4 @@ bool eng_mixer_lm(eng *E, int n, float *const *h, const float *const *out, const
 const void *eng_pf_mid(const eng *E, int k);
 void eng_kbench(eng *E, int reps);
 bool eng_capture(eng *E, const eng_seq *q, int nq, unsigned fl, cudaGraphExec_t *ex); // kbench 用：capture + instantiate（不進快取）
-eng *qw_engine_eng(qw_engine *e); // engine_cuda.c：qw_engine 底下的 eng（refcmp 用）
+eng *sm_engine_eng(sm_engine *e); // engine_cuda.c：sm_engine 底下的 eng（refcmp 用）

@@ -540,14 +540,14 @@ int main(int argc, char **argv) {
     const int VN = 248320, VK = 2048;
     if (strata) {
         char err[256];
-        qw_strata *sf = qw_strata_open(strata, err, sizeof err);
+        sm_strata *sf = sm_strata_open(strata, err, sizeof err);
         if (!sf) { fprintf(stderr, "%s\n", err); return 2; }
-        const qw_strata_tensor *t = qw_strata_find(sf, "lm_head.weight");
+        const sm_strata_tensor *t = sm_strata_find(sf, "lm_head.weight");
         if (!t || t->fmt != 8 || t->shape[0] != VN || t->shape[1] != VK) { fprintf(stderr, "找不到 S8_K 的 lm_head.weight [%d, %d]\n", VN, VK); return 2; }
         std::vector<uint8_t> w(t->bytes);
-        if (!qw_strata_pread(sf, sf->sec[1].off + t->off, w.data(), w.size())) { fprintf(stderr, "讀 lm_head 失敗\n"); return 2; }
+        if (!sm_strata_pread(sf, sf->sec[1].off + t->off, w.data(), w.size())) { fprintf(stderr, "讀 lm_head 失敗\n"); return 2; }
         lmW = upload_w(w);
-        qw_strata_close(sf);
+        sm_strata_close(sf);
     } else {
         lmW = upload_w(rnd_weights(KQ_S8_K, VN, VK, rng));
     }

@@ -190,7 +190,7 @@ __global__ void k_rdbw(const float4 *x, long n, float *out) { // 讀頻寬
     if (s.x + s.y + s.z + s.w == 1.2345f) out[0] = s.x;
 }
 
-static void offs_print(const qw_vis *v) {
+static void offs_print(const sm_vis *v) {
     auto p = [](const char *n, qv_t t) { printf("%s %llu %llu\n", n, (unsigned long long)t.off, (unsigned long long)t.bytes); };
     p("patch_w", v->patch_w), p("patch_b", v->patch_b), p("pos", v->pos);
     for (int l = 0; l < QV_DEPTH; l++) {
@@ -209,10 +209,10 @@ int main(int argc, char **argv) {
     const std::string op = argv[1];
     char err[512];
     if (op == "offs") {
-        qw_vis *v = qw_vis_open_strata(argv[2], err, sizeof err);
+        sm_vis *v = sm_vis_open_strata(argv[2], err, sizeof err);
         if (!v) { fprintf(stderr, "%s\n", err); return 2; }
         offs_print(v);
-        qw_vis_close(v);
+        sm_vis_close(v);
         return 0;
     }
     if (op == "peak") {
@@ -234,7 +234,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (op == "bench" && argc >= 6) { // bench VISION_STRATA IMAGE GH GW：各 kernel 與整條 encoder 的中位數時間（KVIS_TIME 次，預設 10）
-        qw_vis *v = qw_vis_open_strata(argv[2], err, sizeof err);
+        sm_vis *v = sm_vis_open_strata(argv[2], err, sizeof err);
         if (!v) { fprintf(stderr, "%s\n", err); return 2; }
         D = ".";
         std::vector<char> img = rd(argv[3], v->bytes);
@@ -288,7 +288,7 @@ int main(int argc, char **argv) {
         G("mfc2", EP_F32, Np / 4, KVIS_OUT, KVIS_MD, w.mfc2_w, KVIS_MD, 0, out, nullptr, nullptr);
         const float me = tmed([&]() { RC(kvis_encode(0, &w, pix, gh, gw, out, ws)); }, std::max(3, n / (Np >= 16384 ? 5 : 1)));
         printf("encode（整條）：%.3f ms\n", me);
-        qw_vis_close(v);
+        sm_vis_close(v);
         return 0;
     }
     if (argc < 3) { fprintf(stderr, "用法見檔頭\n"); return 2; }
@@ -380,7 +380,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (op == "enc" && argc >= 9) {
-        qw_vis *v = qw_vis_open_strata(argv[3], err, sizeof err);
+        sm_vis *v = sm_vis_open_strata(argv[3], err, sizeof err);
         if (!v) { fprintf(stderr, "%s\n", err); return 2; }
         const int gh = atoi(argv[5]), gw = atoi(argv[6]), nblk = atoi(argv[7]), Np = gh * gw;
         const unsigned fl = (unsigned)atoi(argv[8]);
@@ -416,7 +416,7 @@ int main(int argc, char **argv) {
         run(f, outs);
         down("x.f32", x, (size_t)Np * KVIS_D * 4);
         if (out) down("out.f32", out, (size_t)Np / 4 * KVIS_OUT * 4);
-        qw_vis_close(v);
+        sm_vis_close(v);
         return 0;
     }
     fprintf(stderr, "用法見檔頭\n");

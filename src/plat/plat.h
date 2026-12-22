@@ -1,5 +1,5 @@
 // 平台層：src/core 與後端只經由這裡用作業系統專屬的功能。實作：linux/plat.c、macos/plat.c、兩邊相同的 plat_posix.c
-//   - 時間：qw_now（gpu.h 也宣告）
+//   - 時間：sm_now（gpu.h 也宣告）
 //   - 記憶體：Linux 讀 /proc/meminfo、/proc/self/statm；macOS 用 sysctl、mach
 //   - 定時器：plat_timer_start；signal：plat_sigwait_start（在一般執行緒裡處理，可以做 I/O）
 //   - GPU 使用率：Linux 用 NVML（dlopen libnvidia-ml.so.1，沒有時回 -1，編譯不需要 NVML）；macOS 用 IOKit
@@ -9,7 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-double qw_now(void); // 單調時鐘（秒）
+double sm_now(void); // 單調時鐘（秒）
 
 typedef struct {
     unsigned long long total, avail, free, cached, swap_total, swap_free; // bytes；讀不到是 0

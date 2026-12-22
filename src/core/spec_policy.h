@@ -12,62 +12,62 @@
 //   上一輪是滿的 7 個全中、conf 這輪也給滿時照用滿的。
 // auto：greedy 且驗證逐位元等於 decode 時用 cost，否則 conf（取樣時視窗改變會改變亂數的用法，輸出跟著變）。
 // 離線評估：tools/spec_width_sim.py
-// qwenark: 成本表（qwental 寫死的 SC117 Metal 實測）改由呼叫端注入（qw_sw_cost），engine 用 GB10 實測表（qw_sw_cost_gb10）；
+// qwenark: 成本表（qwental 寫死的 SC117 Metal 實測）改由呼叫端注入（sm_sw_cost），engine 用 GB10 實測表（sm_sw_cost_gb10）；
 //   qwental 讀 engine 狀態的部分（gguf_parts、QW_LM_TC、exact_on、e->df.block）改成參數。
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
 
-enum { QW_SPEC_VBMAX = 8 }; // 一輪最多驗證幾個 token（含確定的那個）；qwental 的 VBMAX
+enum { SM_SPEC_VBMAX = 8 }; // 一輪最多驗證幾個 token（含確定的那個）；qwental 的 VBMAX
 
 // 寬度成本表（相對單位，w = 2 一輪為 1）
 typedef struct {
-    double c[QW_SPEC_VBMAX + 1]; // c[w]：驗證 w 個 token 的一輪成本（w = 2…8；含猜下一塊）
+    double c[SM_SPEC_VBMAX + 1]; // c[w]：驗證 w 個 token 的一輪成本（w = 2…8；含猜下一塊）
     double ovh;                  // 每輪固定的 CPU 間隔
     double skip;                 // 照抄省掉猜下一塊時減去
     double lazy;                 // 這輪開頭補猜時加上
-} qw_sw_cost;
+} sm_sw_cost;
 
 // qwental 1.8.0 的表：SC117（Metal）實測整輪 GPU 時間（w = 2 一輪 ≈ 15.9 ms）
-extern const qw_sw_cost qw_sw_cost_metal;
+extern const sm_sw_cost sm_sw_cost_metal;
 // qwenark: GB10（DGX Spark）實測（engine 用這份）；量法見 spec_policy.c
-extern const qw_sw_cost qw_sw_cost_gb10;
+extern const sm_sw_cost sm_sw_cost_gb10;
 
-enum { QW_SPEC_CONF = 0, QW_SPEC_COST = 1, QW_SPEC_AUTO = 2 };
+enum { SM_SPEC_CONF = 0, SM_SPEC_COST = 1, SM_SPEC_AUTO = 2 };
 
 // 環境變數（讀一次）
 typedef struct {
     int policy;   // QW_SPEC_POLICY：auto（預設，空字串也算）/ cost / 其他 = conf
     double lmax;  // QW_SW_LMAX（預設 2.2）：λ 高於這個時照 conf
     float dconf;  // QW_DF_CONF（預設 0.8）：DFlash2 信心低於這個就截斷
-    int kmax;     // QW_SPEC_K（預設 6，夾在 2…QW_SPEC_VBMAX）
-    bool k_set;   // 有設 QW_SPEC_K：DFlash2 的視窗也照 kmax；沒設時 DFlash2 一輪最多驗證 QW_SPEC_VBMAX 個
-} qw_spec_cfg;
-void qw_spec_cfg_env(qw_spec_cfg *c);
+    int kmax;     // QW_SPEC_K（預設 6，夾在 2…SM_SPEC_VBMAX）
+    bool k_set;   // 有設 QW_SPEC_K：DFlash2 的視窗也照 kmax；沒設時 DFlash2 一輪最多驗證 SM_SPEC_VBMAX 個
+} sm_spec_cfg;
+void sm_spec_cfg_env(sm_spec_cfg *c);
 
 // 這次生成用不用 cost 策略。exact：greedy 驗證逐位元等於 decode
 // （qwental：GGUF 是 !QW_LM_TC、MLX 是 exact_on(e)；qwenark: 由呼叫端判斷後傳入）
-bool qw_sw_cost_on(const qw_spec_cfg *c, bool greedy, bool exact);
+bool sm_sw_cost_on(const sm_spec_cfg *c, bool greedy, bool exact);
 
-// DFlash2 這輪最多給幾個猜測：min(dk − 1, block − 1)，dk = k_set ? kmax : QW_SPEC_VBMAX；block = drafter 的 block 大小
-int qw_spec_df_max(const qw_spec_cfg *c, int block);
-// conf 規則：第 0 個一定收，之後 prob[nd] ≥ dconf 才收，到 qw_spec_df_max 為止。回傳 nd（猜測用 path[0..nd)）
-int qw_spec_conf_nd(const qw_spec_cfg *c, const float *prob, int block);
+// DFlash2 這輪最多給幾個猜測：min(dk − 1, block − 1)，dk = k_set ? kmax : SM_SPEC_VBMAX；block = drafter 的 block 大小
+int sm_spec_df_max(const sm_spec_cfg *c, int block);
+// conf 規則：第 0 個一定收，之後 prob[nd] ≥ dconf 才收，到 sm_spec_df_max 為止。回傳 nd（猜測用 path[0..nd)）
+int sm_spec_conf_nd(const sm_spec_cfg *c, const float *prob, int block);
 
 // 每個請求一份
 typedef struct {
     float n[9], a[9]; // 每個信心格的驗證數、猜中數（含先驗）
     double tk, cu;    // λ = tk / cu
-    bool full_prev;   // 上一輪滿（QW_SPEC_VBMAX − 1 個）而且全中
-    const qw_sw_cost *cost;
+    bool full_prev;   // 上一輪滿（SM_SPEC_VBMAX − 1 個）而且全中
+    const sm_sw_cost *cost;
     double lmax;
-} qw_sw_state;
+} sm_sw_state;
 
-void qw_sw_init(qw_sw_state *s, const qw_sw_cost *cost, double lmax);
-int qw_sw_bin(float p); // 信心 → 格（0…8）
-// prob：DFlash2 這輪的信心（至少 maxnd 個）；maxnd：最多幾個（qw_spec_df_max）；conf_nd：conf 這輪給的（qw_spec_conf_nd）。回傳 nd
-int qw_sw_pick(const qw_sw_state *s, const float *prob, int maxnd, int conf_nd);
-// DFlash2 的一輪驗證完（這輪的猜測來自 DFlash2 且算過 qw_sw_pick）：更新猜中率，到第一個沒中的位置為止。j = 接受數
-void qw_sw_note_df(qw_sw_state *s, const float *prob, int nd, int j);
+void sm_sw_init(sm_sw_state *s, const sm_sw_cost *cost, double lmax);
+int sm_sw_bin(float p); // 信心 → 格（0…8）
+// prob：DFlash2 這輪的信心（至少 maxnd 個）；maxnd：最多幾個（sm_spec_df_max）；conf_nd：conf 這輪給的（sm_spec_conf_nd）。回傳 nd
+int sm_sw_pick(const sm_sw_state *s, const float *prob, int maxnd, int conf_nd);
+// DFlash2 的一輪驗證完（這輪的猜測來自 DFlash2 且算過 sm_sw_pick）：更新猜中率，到第一個沒中的位置為止。j = 接受數
+void sm_sw_note_df(sm_sw_state *s, const float *prob, int nd, int j);
 // 每一輪（不論猜測來源）：λ 的累計與 full_prev。skip：這輪省掉猜下一塊；lazy：這輪開頭補猜
-void qw_sw_note_round(qw_sw_state *s, int nd, int j, bool skip, bool lazy);
+void sm_sw_note_round(sm_sw_state *s, int nd, int j, bool skip, bool lazy);

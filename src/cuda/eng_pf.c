@@ -72,7 +72,7 @@ struct eng_pf {
     int mnq, mji;
     eng_mseq mq[E_BMAX];
     float *hrow; // mixer 的殘差流複本 [E_BMAX][E_HCD]（序列數 ≤ E_BMAX，eng_pf_fwd_ms 開頭檢查）：有延後的 MTP KV 時 kops_hcf 把殘差寫回這裡，不動 h
-    qw_dbuf ws, mid, cat; // cat：接在一起的權重複本（HC down | inject、router | shared gate）
+    sm_dbuf ws, mid, cat; // cat：接在一起的權重複本（HC down | inject、router | shared gate）
     int32_t *tok_h, *pos_h; // pinned：tok [tmax]、[tmax] 之後是各序列的非有限值旗標 [E_BMAX]；pos [tmax / PF_G + E_BMAX]（各序列每 8 個一組）
     int32_t *tok, *posv, *nf;
     float *h, *hr, *tr, *x, *out, *inj[2]; // hr：HC 每份的 RMS 倒數 [T][HC]（量化的 rot / trot 在 qa / qa2）
@@ -92,12 +92,12 @@ struct eng_pf {
     float *ple_e, *ple_k, *ple_v;
     float *sws; // kpf GEMM 的 split-K 部分和 [8][T][PF_SPLIT_N]
     void *qa, *qa2; // kpf_q4_gemm 的 activation（qa2：同時要兩份時的第二份，K ≤ E_FF）
-    pf_lw L[QW_LAYERS];
+    pf_lw L[SM_LAYERS];
     kpf_gw ple_key, ple_val;
     cudaEvent_t ev[2];
     // vision：這段圖片列的 embedding（第 r 列 = 這段的第 r 列；只寫圖片列），給 MTP 的 hook（延後寫的 MTP KV 在呼叫端的 emb 可能已經放掉之後才算）。
     // 第一次有圖片列又有 MTP 時配置 [tmax][D]
-    qw_dbuf vb;
+    sm_dbuf vb;
     bool vin; // 這段有圖片列（pf_mtp 給 hook 的 ve）
 };
 
@@ -127,7 +127,7 @@ static size_t cat_rt_bytes(void) { return al((size_t)(E_E + 1) * E_D * 2); }
 
 // GGUF：eng_lw 的 Q8_0 視圖（t = KQ_Q8_0）原樣當 kpf 的權重；HC up 與 indexer 是 BF16，由 hc() / encode 直接用 eng_lw 的指標
 static void bind(eng *E, eng_pf *P) {
-    for (int l = 0; l < QW_LAYERS; l++) {
+    for (int l = 0; l < SM_LAYERS; l++) {
         const eng_lw *W = &E->L[l];
         pf_lw *L = &P->L[l];
         memset(L, 0, sizeof *L);
@@ -187,7 +187,7 @@ static size_t pk_one(eng *E, kpf_gw *w, char *base, size_t off) {
 // 同上的大小，權重還沒載入時用模型的形狀（eng_pf_need）：DeltaNet 層 qkv / z / out、attention 層 q / k / v / o、每層 shared g / u / down、ple
 static size_t pk_need(void) {
     size_t n = 0;
-    for (int l = 0; l < QW_LAYERS; l++) {
+    for (int l = 0; l < SM_LAYERS; l++) {
         if (l % 4 == 3) // model_gguf.c：full_attn = l % 4 == 3
             n += al(kpf_q8pk_bytes(E_QG, E_D)) + 2 * al(kpf_q8pk_bytes(512, E_D)) + al(kpf_q8pk_bytes(E_D, E_AY));
         else n += al(kpf_q8pk_bytes(E_QKV, E_D)) + al(kpf_q8pk_bytes(E_Z, E_D)) + al(kpf_q8pk_bytes(E_D, E_Z));
@@ -199,7 +199,7 @@ static size_t pk_need(void) {
 // 接在一起的權重複本（base = NULL：只算大小）。GGUF：HC 的 down | inject 本來就相鄰（down_inject 的列視圖），不要複本
 static size_t cats(eng *E, eng_pf *P, char *base) {
     size_t off = 0;
-    for (int l = 0; l < QW_LAYERS; l++) {
+    for (int l = 0; l < SM_LAYERS; l++) {
         const eng_lw *W = &E->L[l];
         pf_lw *L = &P->L[l];
         const eng_hcw *hs[2] = {&W->ahc, &W->mhc};
@@ -223,7 +223,7 @@ static size_t cats(eng *E, eng_pf *P, char *base) {
         off += cat_rt_bytes();
     }
     // GGUF：dense Q8_0 的預排複本（kpf_q8pk，同 Q8_0 大小；放在 sh，gemm() 在 kpf_q8pk_ok 的範圍用）
-    for (int l = 0; P->gg && l < QW_LAYERS; l++) {
+    for (int l = 0; P->gg && l < SM_LAYERS; l++) {
         pf_lw *L = &P->L[l];
         kpf_gw *ws[] = {&L->qkv, &L->z, &L->out, &L->q, &L->k, &L->v, &L->o, &L->sg, &L->su, &L->sd};
         for (size_t i = 0; i < sizeof ws / sizeof ws[0]; i++) off += pk_one(E, ws[i], base, off);
@@ -239,7 +239,7 @@ size_t eng_pf_need(eng *E) {
     // smax 同 ws_alloc 的 E->smax（KV 容量上限 / 4 + 8；這時還沒算）
     eng_pf P = {.tmax = cfg_tmax(), .smax = (E->max_ctx + E_TMAX + E_KV_ALIGN - 1) / E_KV_ALIGN * E_KV_ALIGN / 4 + 8, .gg = E->gguf};
     // 複本：權重還沒載入，用模型的形狀（每個 HC 的 down | inject 是 S8_K [260][HCD]；GGUF 沒有 HC 複本）
-    const size_t cb = QW_LAYERS * ((E->gguf ? 0 : 2 * al((size_t)(E_LR + E_HC) * (E_HCD / 256) * 262)) + cat_rt_bytes());
+    const size_t cb = SM_LAYERS * ((E->gguf ? 0 : 2 * al((size_t)(E_LR + E_HC) * (E_HCD / 256) * 262)) + cat_rt_bytes());
     const size_t pkb = E->gguf ? pk_need() : 0;
     return carve(&P, NULL) + (size_t)E_PF_MIDS * E_STATE_BYTES + cb + pkb;
 }
@@ -255,12 +255,12 @@ bool eng_pf_open(eng *E) {
     P->gg = E->gguf;
     bind(E, P);
     const size_t wsb = carve(P, NULL);
-    if (!qw_dbuf_new(E->g, wsb, &P->ws)) return pfail("prefill 工作區 %.2f GB：%s", wsb / 1e9, qw_gpu_error());
+    if (!sm_dbuf_new(E->g, wsb, &P->ws)) return pfail("prefill 工作區 %.2f GB：%s", wsb / 1e9, sm_gpu_error());
     carve(P, P->ws.dev);
     kpf_gemm_set_splitws(P->sws, (size_t)8 * P->tmax * PF_SPLIT_N);
-    if (!qw_dbuf_new(E->g, (size_t)E_PF_MIDS * E_STATE_BYTES, &P->mid)) return pfail("段中檢查點暫存：%s", qw_gpu_error());
+    if (!sm_dbuf_new(E->g, (size_t)E_PF_MIDS * E_STATE_BYTES, &P->mid)) return pfail("段中檢查點暫存：%s", sm_gpu_error());
     const size_t cb = cats(E, P, NULL);
-    if (!qw_dbuf_new(E->g, cb, &P->cat)) return pfail("prefill 權重複本 %.2f GB：%s", cb / 1e9, qw_gpu_error());
+    if (!sm_dbuf_new(E->g, cb, &P->cat)) return pfail("prefill 權重複本 %.2f GB：%s", cb / 1e9, sm_gpu_error());
     if (cats(E, P, P->cat.dev) != cb) return pfail("prefill 權重複本：%s", cudaGetErrorString(cudaGetLastError()));
     CU(cudaMallocHost((void **)&P->tok_h, (size_t)(P->tmax + E_BMAX) * 4));
     CU(cudaMallocHost((void **)&P->pos_h, (size_t)(P->tmax / PF_G + E_BMAX) * 4));
@@ -274,10 +274,10 @@ bool eng_pf_open(eng *E) {
 void eng_pf_close(eng *E) {
     eng_pf *P = E->pf;
     if (!P) return;
-    qw_dbuf_free(E->g, &P->ws);
-    qw_dbuf_free(E->g, &P->mid);
-    qw_dbuf_free(E->g, &P->cat);
-    qw_dbuf_free(E->g, &P->vb);
+    sm_dbuf_free(E->g, &P->ws);
+    sm_dbuf_free(E->g, &P->mid);
+    sm_dbuf_free(E->g, &P->cat);
+    sm_dbuf_free(E->g, &P->vb);
     if (P->tok_h) cudaFreeHost(P->tok_h);
     if (P->pos_h) cudaFreeHost(P->pos_h);
     if (P->ev[0]) cudaEventDestroy(P->ev[0]);
@@ -454,7 +454,7 @@ bool eng_pf_mtp_flush(eng *E) {
 }
 
 // vision：這段的圖片列（seq_vis 填；vsg[k] 的 a 是這段的列號）
-enum { PF_VSEG = QW_IMG_MAX + E_BMAX };
+enum { PF_VSEG = SM_IMG_MAX + E_BMAX };
 static eng_vseg vsg[PF_VSEG];
 // 有圖片列的 slot：tok_h 的圖片列換成 PLE 用的 token（hist_d、PLE 查表、kops_embed 都讀它；host 的 hist 照樣存虛擬 id），記下圖片段。回傳段數，−1 = 失敗
 static int seq_vis(eng *E, const pf_sq *q, int nq) {
@@ -481,7 +481,7 @@ static bool embed_vis(eng *E, int T, int nv) {
     eng_pf *P = E->pf;
     cudaStream_t s = E->s;
     const int fmt = P->gg ? KOPS_Q8_0 : KOPS_S8_K;
-    if (E->mtp && !P->vb.dev && !qw_dbuf_new(E->g, (size_t)P->tmax * E_D * 4, &P->vb)) return pfail("vision 的 MTP 暫存：%s", qw_gpu_error());
+    if (E->mtp && !P->vb.dev && !sm_dbuf_new(E->g, (size_t)P->tmax * E_D * 4, &P->vb)) return pfail("vision 的 MTP 暫存：%s", sm_gpu_error());
     int r = 0;
     for (int k = 0; k <= nv; k++) {
         const int a = k < nv ? vsg[k].a : T;
@@ -533,7 +533,7 @@ static bool encode(eng *E, pf_sq *q, int nq, int T) {
     if (P->hqon) KF(kpf_bf_h2q(s, (long)T * E_HCD, P->h, P->hq, P->hs));
     int ji = 0, li = 0, ai = 0;
     bool pending = false;
-    for (int l = 0; l < QW_LAYERS; l++) {
+    for (int l = 0; l < SM_LAYERS; l++) {
         const eng_lw *W = &E->L[l];
         const pf_lw *L = &P->L[l];
         if (l == 1) { // PLE：先套用延後的殘差
@@ -715,7 +715,7 @@ static void seq_done(eng *E, eng_slot *S, const int32_t *tok, int pos0, int T, u
     S->exact = (fl & EF_PF) && S->exact == pos0 && pos0 % PF_ALIGN == 0 ? pos0 + T : -1;
     S->pos = pos0 + T;
     S->vlen = S->pos;
-    S->last = qw_now();
+    S->last = sm_now();
 }
 
 bool eng_pf_fwd_ms(eng *E, const eng_pfseq *in, int nq, unsigned fl) {
@@ -744,14 +744,14 @@ bool eng_pf_fwd_ms(eng *E, const eng_pfseq *in, int nq, unsigned fl) {
         T += in[i].n;
     }
     P->tap0 = pos0[0]; // tap_h 的第 0 列 = 第一個序列的起點
-    const double t0 = qw_now();
+    const double t0 = sm_now();
     bool ok = fwd_begin(E, nq);
     if (ok) ok = encode(E, q, nq, T);
-    const double t1 = qw_now();
+    const double t1 = sm_now();
     if (!fwd_end(E, nq, lg, ok)) return false;
     for (int i = 0; i < nq; i++) seq_done(E, q[i].S, q[i].tok, pos0[i], q[i].n, fl, i);
     if (getenv("QW_PF_PROF"))
         fprintf(stderr, "[pf] %d 個序列 T %d：GPU %.1f ms，送 kernel %.1f ms，牆鐘 %.1f ms（%.0f tok/s）\n", nq, T, E->last_ms, (t1 - t0) * 1e3,
-                (qw_now() - t0) * 1e3, T / (qw_now() - t0));
+                (sm_now() - t0) * 1e3, T / (sm_now() - t0));
     return true;
 }

@@ -60,7 +60,7 @@ CHAT   := $(O)/chat.o $(O)/json.o
 MODELO := $(O)/model.o $(O)/model_gguf.o $(O)/st.o $(O)/strata.o $(O)/gguf.o $(O)/ggml_dq.o
 MODELO += $(O)/vis_load.o
 include mk/kvis.mk
-# Qwen4 第 1 階段：推測解碼（eng_spec.c 的 QW_SPEC_QWEN38：DFlash2 的 kdraft、MTP 的 eng_mtp*）、
+# Qwen4 第 1 階段：推測解碼（eng_spec.c 的 SM_SPEC_QWEN38：DFlash2 的 kdraft、MTP 的 eng_mtp*）、
 # HC 的 FP8 影子（eng_hc.cu）都不建進 engine（之後的階段重做）
 # vision：eng_vis（圖片 → embedding）、vis_dev（權重載進 GPU）、vis_img / vis_pre（前處理，連結要 $(LDJPEG)）、libkvis（encoder）
 ENGINE := $(O)/engine_cuda.o $(O)/eng_core.o $(O)/eng_kv.o $(O)/eng_bench.o $(O)/eng_k.o $(O)/eng_nf.o $(O)/eng_pf.o $(O)/eng_spec.o $(O)/eng_mtp4.o $(O)/eng_mtp4_k.o $(O)/eng_vr.o \

@@ -7,20 +7,20 @@
 extern "C" {
 #endif
 
-typedef struct qw_gpu qw_gpu;
+typedef struct sm_gpu sm_gpu;
 
 // autorelease pool（Metal）：長壽執行緒（serve.c 的 par_loop）每輪 push / pop 一次，否則 command buffer、encoder 永遠不會釋放，
-// 綁過它們的 MTLBuffer 被 qw_buf_free 之後記憶體也還不回系統（1.7.0 實測 footprint 每分鐘 +10–15 GB 直到被 SIGKILL）。CUDA：不做事
-void *qw_pool_push(void);
-void qw_pool_pop(void *pool);
+// 綁過它們的 MTLBuffer 被 sm_buf_free 之後記憶體也還不回系統（1.7.0 實測 footprint 每分鐘 +10–15 GB 直到被 SIGKILL）。CUDA：不做事
+void *sm_pool_push(void);
+void sm_pool_pop(void *pool);
 
 // 閒置時讓 GPU 配置留著（Metal，見 src/metal/gpu.h）；開了回傳 1。CUDA 不會在閒置時放掉 GPU：回傳 0
-int qw_gpu_keepalive_start(qw_gpu *g);
+int sm_gpu_keepalive_start(sm_gpu *g);
 
 // Profiling：每個 dispatch 的 kernel 名稱與 GPU 時間（µs）。CUDA 沒有：count 一律 0
-void qw_profile_enable(qw_gpu *g, bool on);
-int qw_profile_count(const qw_gpu *g);
-const char *qw_profile_get(const qw_gpu *g, int i, double *us);
+void sm_profile_enable(sm_gpu *g, bool on);
+int sm_profile_count(const sm_gpu *g);
+const char *sm_profile_get(const sm_gpu *g, int i, double *us);
 
 #ifdef __cplusplus
 }

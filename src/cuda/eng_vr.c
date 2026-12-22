@@ -1,7 +1,7 @@
-// qwenark: imported from qwental v1.8.0 (src/engine.c 的 vr_on、vr_note、vr_mark、vr_capture、qw_engine_par_verify 的比對部分，
+// qwenark: imported from qwental v1.8.0 (src/engine.c 的 vr_on、vr_note、vr_mark、vr_capture、sm_engine_par_verify 的比對部分，
 // tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
 // 重用狀態的自我檢查；說明見 eng_vr.h。
-// qwenark: 從頭重算（選 slot、prefill）在 engine_cuda.c 的 qw_engine_par_verify，這裡只有佇列、紀錄與比對。
+// qwenark: 從頭重算（選 slot、prefill）在 engine_cuda.c 的 sm_engine_par_verify，這裡只有佇列、紀錄與比對。
 #include "eng_vr.h"
 #include "engine.h"
 #include <math.h>
@@ -13,8 +13,8 @@
 enum { VR_QMAX = 32 };
 static eng_vr_ev vr_q[VR_QMAX];
 static int vr_nq, vr_cnt, vr_stat[4]; // vr_stat：OK、TIE（argmax 不同但分佈幾乎一樣）、MISMATCH、跳過
-static char vr_how[QW_PAR_MAX + 1][512]; // qwenark: 多一組給重算用的 slot（編號 = slot 數，可能是 QW_PAR_MAX）
-static int vr_reused[QW_PAR_MAX + 1];
+static char vr_how[SM_PAR_MAX + 1][512]; // qwenark: 多一組給重算用的 slot（編號 = slot 數，可能是 SM_PAR_MAX）
+static int vr_reused[SM_PAR_MAX + 1];
 static bool vr_run;
 
 int eng_vr_on(void) {
@@ -24,10 +24,10 @@ int eng_vr_on(void) {
 }
 void eng_vr_running(bool on) { vr_run = on; }
 void eng_vr_mark(int sid) {
-    if (sid >= 0 && sid <= QW_PAR_MAX && !vr_run) vr_reused[sid] = 1;
+    if (sid >= 0 && sid <= SM_PAR_MAX && !vr_run) vr_reused[sid] = 1;
 }
 void eng_vr_note(int sid, const char *fmt, ...) {
-    if (!eng_vr_on() || sid < 0 || sid > QW_PAR_MAX || vr_run) return;
+    if (!eng_vr_on() || sid < 0 || sid > SM_PAR_MAX || vr_run) return;
     char *h = vr_how[sid];
     const size_t l = strlen(h);
     if (l + 1 >= sizeof vr_how[sid]) return;
@@ -37,7 +37,7 @@ void eng_vr_note(int sid, const char *fmt, ...) {
     va_end(ap);
 }
 void eng_vr_capture(int sid, int tag, const int32_t *ids, int n, const float *lg) {
-    if (!eng_vr_on() || vr_run || sid < 0 || sid > QW_PAR_MAX) return;
+    if (!eng_vr_on() || vr_run || sid < 0 || sid > SM_PAR_MAX) return;
     static int vmax = -1, all = -1;
     if (vmax < 0) { vmax = getenv("QW_VERIFY_MAXTOK") ? atoi(getenv("QW_VERIFY_MAXTOK")) : 65536; all = getenv("QW_VERIFY_ALL") != NULL; }
     fprintf(stderr, "[reuse] #%d slot %d prompt %d%s：%s\n", tag, sid, n, vr_reused[sid] ? "" : "（沒有重用）", vr_how[sid][0] ? vr_how[sid] : "-");
@@ -45,10 +45,10 @@ void eng_vr_capture(int sid, int tag, const int32_t *ids, int n, const float *lg
     if (use && vr_nq < VR_QMAX) {
         eng_vr_ev *v = &vr_q[vr_nq];
         v->ids = malloc(sizeof(int32_t) * (size_t)n);
-        v->lg = malloc(sizeof(float) * QW_VOCAB);
+        v->lg = malloc(sizeof(float) * SM_VOCAB);
         if (v->ids && v->lg) {
             memcpy(v->ids, ids, sizeof(int32_t) * (size_t)n);
-            memcpy(v->lg, lg, sizeof(float) * QW_VOCAB);
+            memcpy(v->lg, lg, sizeof(float) * SM_VOCAB);
             v->tag = tag;
             v->sid = sid;
             v->n = n;
@@ -75,10 +75,10 @@ void eng_vr_check(eng_vr_ev *v, const float *lg, double secs) {
     double kl = 0, mx = 0, num = 0, den = 0, pr_ref = 0, pr_new = 0;
     int ar = 0, an = 0;
     if (lg) {
-        for (int i = 1; i < QW_VOCAB; i++) { if (v->lg[i] > v->lg[ar]) ar = i; if (lg[i] > lg[an]) an = i; }
+        for (int i = 1; i < SM_VOCAB; i++) { if (v->lg[i] > v->lg[ar]) ar = i; if (lg[i] > lg[an]) an = i; }
         double zr = 0, zn = 0;
-        for (int i = 0; i < QW_VOCAB; i++) { zr += exp((double)v->lg[i] - v->lg[ar]); zn += exp((double)lg[i] - lg[an]); }
-        for (int i = 0; i < QW_VOCAB; i++) {
+        for (int i = 0; i < SM_VOCAB; i++) { zr += exp((double)v->lg[i] - v->lg[ar]); zn += exp((double)lg[i] - lg[an]); }
+        for (int i = 0; i < SM_VOCAB; i++) {
             const double d = (double)v->lg[i] - lg[i];
             if (fabs(d) > mx) mx = fabs(d);
             num += d * d;

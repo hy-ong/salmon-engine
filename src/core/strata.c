@@ -11,13 +11,13 @@
 
 enum { PAGE4K = 4096, PAGE16K = 16384, TAB4K = 0x10, TAB16K = 0x20, NSEC = 6, ENT = 64 };
 
-size_t qw_sq_sb_bytes(int code) {
+size_t sm_sq_sb_bytes(int code) {
     static const size_t b[9] = {0, 58, 70, 102, 134, 166, 198, 70, 262};
     return code >= 1 && code <= 8 ? b[code] : 0;
 }
 
-uint64_t qw_sq_bytes(int code, uint64_t numel) {
-    if (code >= 1 && code <= 8) return numel % SQ_SB ? 0 : numel / SQ_SB * qw_sq_sb_bytes(code);
+uint64_t sm_sq_bytes(int code, uint64_t numel) {
+    if (code >= 1 && code <= 8) return numel % SQ_SB ? 0 : numel / SQ_SB * sm_sq_sb_bytes(code);
     switch (code) {
     case SQ_F32: return numel * 4;
     case SQ_F16: case SQ_BF16: case SQ_I16: return numel * 2;
@@ -32,19 +32,19 @@ static const struct { int code; const char *name; } sq_names[] = {
     {SQ_I16, "I16"}, {SQ_BIN, "BIN"},
 };
 
-const char *qw_sq_name(int code) {
+const char *sm_sq_name(int code) {
     for (size_t i = 0; i < sizeof sq_names / sizeof *sq_names; i++)
         if (sq_names[i].code == code) return sq_names[i].name;
     return "?";
 }
 
-int qw_sq_code(const char *name) {
+int sm_sq_code(const char *name) {
     for (size_t i = 0; name && i < sizeof sq_names / sizeof *sq_names; i++)
         if (!strcmp(sq_names[i].name, name)) return sq_names[i].code;
     return 0;
 }
 
-bool qw_strata_pread(const qw_strata *s, uint64_t off, void *dst, size_t n) {
+bool sm_strata_pread(const sm_strata *s, uint64_t off, void *dst, size_t n) {
     for (size_t got = 0; got < n;) {
         const ssize_t r = pread(s->fd, (char *)dst + got, n - got, (off_t)(off + got));
         if (r <= 0) return false;
@@ -54,7 +54,7 @@ bool qw_strata_pread(const qw_strata *s, uint64_t off, void *dst, size_t n) {
 }
 
 // section 表是否符合某個版面（strata_layout.hpp 的 probe_table：id = 索引、對齊、在檔內、不重疊、至少一個非空）
-static bool probe(const uint8_t *hdr, size_t tab, uint64_t page, uint64_t fsize, qw_strata_sec *out, bool *aligned_ids_any) {
+static bool probe(const uint8_t *hdr, size_t tab, uint64_t page, uint64_t fsize, sm_strata_sec *out, bool *aligned_ids_any) {
     bool aligned = true, ids = true, ranges = true, any = false;
     for (int i = 0; i < NSEC; i++) {
         const uint8_t *e = hdr + tab + (size_t)i * ENT;
@@ -75,7 +75,7 @@ static bool probe(const uint8_t *hdr, size_t tab, uint64_t page, uint64_t fsize,
     return aligned && ids && ranges && any;
 }
 
-static int cmp_t(const void *a, const void *b) { return strcmp(((const qw_strata_tensor *)a)->name, ((const qw_strata_tensor *)b)->name); }
+static int cmp_t(const void *a, const void *b) { return strcmp(((const sm_strata_tensor *)a)->name, ((const sm_strata_tensor *)b)->name); }
 
 static char *unzstd(const uint8_t *src, size_t n, size_t *out_len, char *err, size_t errlen) {
     size_t first = ZSTD_findFrameCompressedSize(src, n); // 後面的 skippable frame（補頁）不解
@@ -108,22 +108,22 @@ static char *unzstd(const uint8_t *src, size_t n, size_t *out_len, char *err, si
     return o;
 }
 
-qw_strata *qw_strata_open(const char *path, char *err, size_t errlen) {
-    qw_strata *s = calloc(1, sizeof *s);
+sm_strata *sm_strata_open(const char *path, char *err, size_t errlen) {
+    sm_strata *s = calloc(1, sizeof *s);
     s->fd = open(path, O_RDONLY | O_CLOEXEC);
     s->path = strdup(path);
     struct stat sb;
     if (s->fd < 0 || fstat(s->fd, &sb)) { snprintf(err, errlen, "Strata：開不了 %s", path); goto bad; }
     s->fsize = (uint64_t)sb.st_size;
     uint8_t hdr[PAGE4K];
-    if (s->fsize < PAGE16K || !qw_strata_pread(s, 0, hdr, sizeof hdr)) { snprintf(err, errlen, "Strata：%s 太短", path); goto bad; }
+    if (s->fsize < PAGE16K || !sm_strata_pread(s, 0, hdr, sizeof hdr)) { snprintf(err, errlen, "Strata：%s 太短", path); goto bad; }
     if (memcmp(hdr, "STRATA\0\x01", 8)) { snprintf(err, errlen, "Strata：%s 的 magic 不是 STRATA\\0\\x01", path); goto bad; }
     memcpy(&s->flags, hdr + 8, 4);
     memcpy(&s->profile, hdr + 12, 2);
     memcpy(&s->nsec, hdr + 14, 2);
     if (s->nsec != NSEC) { snprintf(err, errlen, "Strata：num_sections = %u（應為 6）", s->nsec); goto bad; }
     {
-        qw_strata_sec a[NSEC], b[NSEC];
+        sm_strata_sec a[NSEC], b[NSEC];
         bool a_loose, b_loose;
         const bool as = probe(hdr, TAB4K, PAGE4K, s->fsize, a, &a_loose), bs = probe(hdr, TAB16K, PAGE16K, s->fsize, b, &b_loose);
         if (as && bs) { snprintf(err, errlen, "Strata：section 表同時符合 4 KiB 與 16 KiB 版面"); goto bad; }
@@ -137,7 +137,7 @@ qw_strata *qw_strata_open(const char *path, char *err, size_t errlen) {
     if (!s->sec[0].len || !s->sec[1].len) { snprintf(err, errlen, "Strata：沒有 S0 manifest 或 S1 trunk"); goto bad; }
     { // S0 manifest
         uint8_t *z = malloc(s->sec[0].len);
-        if (!qw_strata_pread(s, s->sec[0].off, z, s->sec[0].len)) { free(z); snprintf(err, errlen, "Strata：讀 S0 失敗"); goto bad; }
+        if (!sm_strata_pread(s, s->sec[0].off, z, s->sec[0].len)) { free(z); snprintf(err, errlen, "Strata：讀 S0 失敗"); goto bad; }
         s->manifest = unzstd(z, s->sec[0].len, &s->manifest_len, err, errlen);
         free(z);
         if (!s->manifest) goto bad;
@@ -150,11 +150,11 @@ qw_strata *qw_strata_open(const char *path, char *err, size_t errlen) {
         if (!tt || tt->t != JS_ARR) { snprintf(err, errlen, "Strata：manifest 沒有 trunk_tensors"); goto bad; }
         s->t = calloc((size_t)tt->n + 1, sizeof *s->t);
         for (const js *e = tt->kid; e; e = e->next) {
-            qw_strata_tensor *t = &s->t[s->nt++];
+            sm_strata_tensor *t = &s->t[s->nt++];
             const char *nm = js_str(e, "name"), *fm = js_str(e, "format");
             const js *sh = js_get(e, "shape");
             t->name = strdup(nm ? nm : "");
-            t->fmt = qw_sq_code(fm);
+            t->fmt = sm_sq_code(fm);
             t->off = (uint64_t)js_num(e, "offset", -1);
             t->bytes = (uint64_t)js_num(e, "bytes", -1);
             uint64_t numel = 1;
@@ -171,8 +171,8 @@ qw_strata *qw_strata_open(const char *path, char *err, size_t errlen) {
                 snprintf(err, errlen, "Strata：trunk tensor %s 超出 S1", t->name);
                 goto bad;
             }
-            if (qw_sq_bytes(t->fmt, numel) != t->bytes) {
-                snprintf(err, errlen, "Strata：trunk tensor %s 的位元組數 %llu 與 %s × %llu 不符", t->name, (unsigned long long)t->bytes, qw_sq_name(t->fmt),
+            if (sm_sq_bytes(t->fmt, numel) != t->bytes) {
+                snprintf(err, errlen, "Strata：trunk tensor %s 的位元組數 %llu 與 %s × %llu 不符", t->name, (unsigned long long)t->bytes, sm_sq_name(t->fmt),
                          (unsigned long long)numel);
                 goto bad;
             }
@@ -183,11 +183,11 @@ qw_strata *qw_strata_open(const char *path, char *err, size_t errlen) {
     }
     return s;
 bad:
-    qw_strata_close(s);
+    sm_strata_close(s);
     return NULL;
 }
 
-void qw_strata_close(qw_strata *s) {
+void sm_strata_close(sm_strata *s) {
     if (!s) return;
     if (s->fd >= 0) close(s->fd);
     for (int i = 0; i < s->nt; i++) free(s->t[i].name);
@@ -199,8 +199,8 @@ void qw_strata_close(qw_strata *s) {
     free(s);
 }
 
-const qw_strata_tensor *qw_strata_find(const qw_strata *s, const char *name) {
-    qw_strata_tensor key = {.name = (char *)name};
+const sm_strata_tensor *sm_strata_find(const sm_strata *s, const char *name) {
+    sm_strata_tensor key = {.name = (char *)name};
     return s->nt ? bsearch(&key, s->t, (size_t)s->nt, sizeof *s->t, cmp_t) : NULL;
 }
 
@@ -210,9 +210,9 @@ static int cmp_span(const void *a, const void *b) {
     return x < y ? -1 : x > y;
 }
 
-bool qw_strata_load_dir(qw_strata *s, int n, int rows_gu, int k_gu, int rows_dn, int k_dn, uint32_t *sxd_bytes, char *err, size_t errlen) {
-    const qw_strata_sec *s3 = &s->sec[3], *s4 = &s->sec[4];
-    const uint64_t need = (uint64_t)n * sizeof(qw_strata_expert);
+bool sm_strata_load_dir(sm_strata *s, int n, int rows_gu, int k_gu, int rows_dn, int k_dn, uint32_t *sxd_bytes, char *err, size_t errlen) {
+    const sm_strata_sec *s3 = &s->sec[3], *s4 = &s->sec[4];
+    const uint64_t need = (uint64_t)n * sizeof(sm_strata_expert);
     // 16 KiB 版面的 S3 補到 page：筆數以 manifest 為準，補的部分要小於一頁；4 KiB 版面的長度是精確的
     if (need > s3->len || (s->page16k ? s3->len - need >= PAGE16K : s3->len != need)) {
         snprintf(err, errlen, "Strata：S3（%llu B）與 %d 筆 expert 目錄不符", (unsigned long long)s3->len, n);
@@ -221,7 +221,7 @@ bool qw_strata_load_dir(qw_strata *s, int n, int rows_gu, int k_gu, int rows_dn,
     free(s->dir);
     s->dir = malloc(need ? need : 1);
     s->ndir = 0;
-    if (!qw_strata_pread(s, s3->off, s->dir, need)) { snprintf(err, errlen, "Strata：讀 S3 失敗"); return false; }
+    if (!sm_strata_pread(s, s3->off, s->dir, need)) { snprintf(err, errlen, "Strata：讀 S3 失敗"); return false; }
     s->ndir = n;
     const int per = 256;
     const uint64_t nsb_gu = (uint64_t)rows_gu * k_gu / SQ_SB, nsb_dn = (uint64_t)rows_dn * k_dn / SQ_SB;
@@ -229,10 +229,10 @@ bool qw_strata_load_dir(qw_strata *s, int n, int rows_gu, int k_gu, int rows_dn,
     span *sp = malloc(sizeof *sp * (size_t)(n ? n : 1));
     bool ok = false;
     for (int i = 0; i < n; i++) {
-        const qw_strata_expert *e = &s->dir[i];
+        const sm_strata_expert *e = &s->dir[i];
         const int layer = i / per, eid = i % per;
         if (e->expert_id != eid) { snprintf(err, errlen, "Strata：expert（層 %d、id %d）的目錄寫 id %u", layer, eid, e->expert_id); goto out; }
-        const size_t bg = qw_sq_sb_bytes(e->gu_code), bd = qw_sq_sb_bytes(e->dn_code);
+        const size_t bg = sm_sq_sb_bytes(e->gu_code), bd = sm_sq_sb_bytes(e->dn_code);
         if (!bg || !bd) { snprintf(err, errlen, "Strata：expert（層 %d、id %d）的格式碼 %u / %u 不認得", layer, eid, e->gu_code, e->dn_code); goto out; }
         if (e->body_offset % PAGE16K || e->body_bytes % PAGE16K) { snprintf(err, errlen, "Strata：expert（層 %d、id %d）的 slab 不是 16 KiB 對齊", layer, eid); goto out; }
         if (e->body_offset + e->body_bytes > s4->len) { snprintf(err, errlen, "Strata：expert（層 %d、id %d）的 slab 超出 S4", layer, eid); goto out; }
@@ -240,7 +240,7 @@ bool qw_strata_load_dir(qw_strata *s, int n, int rows_gu, int k_gu, int rows_dn,
         if (pre < 0) pre = p;
         if (p != pre || (p != 0 && p != 2 * k_dn)) {
             snprintf(err, errlen, "Strata：expert（層 %d、id %d）的 dn_offset %u 與 gu（%s × %llu SB）加前綴 %lld 不符", layer, eid, e->dn_offset,
-                     qw_sq_name(e->gu_code), (unsigned long long)nsb_gu, (long long)pre);
+                     sm_sq_name(e->gu_code), (unsigned long long)nsb_gu, (long long)pre);
             goto out;
         }
         const uint64_t raw = (uint64_t)e->dn_offset + nsb_dn * bd;
@@ -264,7 +264,7 @@ out:
     return ok;
 }
 
-st_file *qw_strata_region(const qw_strata *s, int sec, const char *tag, uint64_t *base, char *err, size_t errlen) {
+st_file *sm_strata_region(const sm_strata *s, int sec, const char *tag, uint64_t *base, char *err, size_t errlen) {
     const uint64_t pg = (uint64_t)getpagesize(), lo = s->sec[sec].off / pg * pg, hi = s->sec[sec].off + s->sec[sec].len;
     void *map = mmap(NULL, hi - lo, PROT_READ, MAP_SHARED, s->fd, (off_t)lo);
     if (map == MAP_FAILED) { snprintf(err, errlen, "Strata：mmap %s 的 S%d 失敗", s->path, sec); return NULL; }

@@ -42,10 +42,10 @@
 #include "diag.h"
 #include "sysstat.h"
 
-#define QW_MODEL_ID "qwen4-35b-a3b" // 官方模型在 /v1/models 與 /status 的模型名稱
-// /v1/models 與 /status 的模型名稱、顯示名稱與 profile：官方 = QW_MODEL_ID / "Qwen4 35B A3B (qwenark)" / 後端名稱（cuda、metal）；
+#define SM_MODEL_ID "qwen4-35b-a3b" // 官方模型在 /v1/models 與 /status 的模型名稱
+// /v1/models 與 /status 的模型名稱、顯示名稱與 profile：官方 = SM_MODEL_ID / "Qwen4 35B A3B (qwenark)" / 後端名稱（cuda、metal）；
 // GGUF 模型 = 主檔檔名去掉 .gguf（只留英數與 . _ -）/ "<名稱> (GGUF, qwenark)" / gguf（main 載入後設定）
-static char MODEL_ID[128] = QW_MODEL_ID, MODEL_NAME[192] = "Qwen4 35B A3B (qwenark)";
+static char MODEL_ID[128] = SM_MODEL_ID, MODEL_NAME[192] = "Qwen4 35B A3B (qwenark)";
 static const char *PROFILE = "";
 static const char dashboard_html[] = { // GET /dashboard（與 /）：即時狀態頁（讀 /status）
 #if defined(__has_embed)
@@ -59,15 +59,15 @@ static const char *MODEL_DIR = "models/qwen4-ultra";
 static pthread_mutex_t tok_mu = PTHREAD_MUTEX_INITIALIZER; // --parallel：連線執行緒 tokenize、engine 執行緒 decode 共用 tokenizer
 static void tok_lock(void) { pthread_mutex_lock(&tok_mu); }
 static void tok_unlock(void) { pthread_mutex_unlock(&tok_mu); }
-static qw_engine *E;
+static sm_engine *E;
 // engine 失敗的原因：logits 出現非有限值（NaN / inf）時 engine 已經把那個對話的狀態丟掉，重送會從頭算
 static const char NF_MSG[] = "non-finite logits (NaN/inf); conversation state discarded, retry the request";
 static const char *srv_eng_err(int sid, const char *msg) {
-    if (qw_engine_par_bad(E, sid)) return NF_MSG;
-    const char *be = qw_engine_backend_error(E); // qwenark: 後端還不能生成時回報原因（M0 的 CUDA engine 是空殼）
+    if (sm_engine_par_bad(E, sid)) return NF_MSG;
+    const char *be = sm_engine_backend_error(E); // qwenark: 後端還不能生成時回報原因（M0 的 CUDA engine 是空殼）
     return be ? be : msg;
 }
-static qw_tok *TK;
+static sm_tok *TK;
 static int32_t IM_END, EOT;
 static int CTX;
 
@@ -97,7 +97,7 @@ static void conn_init(conn *c, int fd) {
     atomic_init(&c->dead, false);
     pthread_mutex_init(&c->mu, NULL);
     pthread_cond_init(&c->cv, NULL);
-    c->last_q = qw_now();
+    c->last_q = sm_now();
 }
 static void conn_free(conn *c) {
     sb_free(&c->out);
@@ -115,7 +115,7 @@ static bool wr(conn *c, const char *s, size_t n) {
         fprintf(stderr, "[http] 用戶端一直沒讀取輸出（緩衝超過 %zu MiB）：當成斷線\n", OUT_MAX >> 20);
     } else if (n) {
         sb_put(&c->out, s, n);
-        c->last_q = qw_now();
+        c->last_q = sm_now();
         pthread_cond_signal(&c->cv);
     }
     pthread_mutex_unlock(&c->mu);
@@ -155,7 +155,7 @@ static void pump_step(conn *c, atomic_bool *stop) {
     if (o.n) send_all(c, o.p, o.n);
     sb_free(&o);
     if (conn_dead(c)) return;
-    const double now = qw_now();
+    const double now = sm_now();
     if (now - c->last_probe >= 0.5) { c->last_probe = now; conn_probe(c); }
     if (c->sse && now - lq >= PING_S) {
         const char *pg = c->sse == 1 ? "event: ping\ndata: {\"type\": \"ping\"}\n\n" : ": ping\n\n";
@@ -237,7 +237,7 @@ static bool hdr_has(const char *l, const char *word) {
 // 讀一個請求：回傳 body（呼叫端 free），method / path 寫進參數。失敗回傳 NULL：*status = 要回的錯誤（emsg 為訊息），0 = 連線斷了
 // 每次 read 最多等 RCVTIMEO_S 秒（SO_RCVTIMEO），整個請求最多 REQ_DEADLINE_S 秒；標頭最多 HDR_MAX、body 最多 BODY_MAX（超過回 413）
 static char *read_req(conn *c, char *method, char *path, size_t *blen, int *status, char *emsg, size_t emlen) {
-    const double t0 = qw_now();
+    const double t0 = sm_now();
     *status = 0;
     size_t cap = 65536, n = 0;
     char *buf = malloc(cap + 1), *he = NULL, *body = NULL;
@@ -250,7 +250,7 @@ static char *read_req(conn *c, char *method, char *path, size_t *blen, int *stat
             buf = nb;
             cap *= 2;
         }
-        if (qw_now() - t0 > REQ_DEADLINE_S) { *status = 408; snprintf(emsg, emlen, "request timeout"); goto fail; }
+        if (sm_now() - t0 > REQ_DEADLINE_S) { *status = 408; snprintf(emsg, emlen, "request timeout"); goto fail; }
         const ssize_t k = read(c->fd, buf + n, cap - n);
         if (k < 0 && errno == EINTR) continue;
         if (k < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && n) { *status = 408; snprintf(emsg, emlen, "request timeout"); goto fail; }
@@ -290,7 +290,7 @@ static char *read_req(conn *c, char *method, char *path, size_t *blen, int *stat
     buf = NULL;
     if (expect && got < clen) send_all(c, "HTTP/1.1 100 Continue\r\n\r\n", 25);
     while (got < clen) {
-        if (qw_now() - t0 > REQ_DEADLINE_S) { *status = 408; snprintf(emsg, emlen, "request timeout"); goto fail; }
+        if (sm_now() - t0 > REQ_DEADLINE_S) { *status = 408; snprintf(emsg, emlen, "request timeout"); goto fail; }
         const ssize_t k = read(c->fd, body + got, clen - got);
         if (k < 0 && errno == EINTR) continue;
         if (k < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { *status = 408; snprintf(emsg, emlen, "request timeout"); goto fail; }
@@ -509,7 +509,7 @@ static bool on_token(void *ctx, int32_t t) {
     char buf[300];
     memcpy(buf, g->u8, (size_t)g->u8n);
     tok_lock();
-    int n = g->u8n + qw_tok_decode1(TK, t, buf + g->u8n);
+    int n = g->u8n + sm_tok_decode1(TK, t, buf + g->u8n);
     tok_unlock();
     // 尾巴的不完整字元留到下次
     int cut = n, k = n - 1;
@@ -530,7 +530,7 @@ static void gen_id(char *id, const char *prefix) {
     snprintf(id, 48, "%s%08x%08x", prefix, (unsigned)arc4random(), (unsigned)arc4random());
 }
 
-// 一個生成請求：解析（chat_begin）→ 生成（單一請求：qw_engine_generate_ex；--parallel：engine 執行緒）→ 收尾（chat_end）
+// 一個生成請求：解析（chat_begin）→ 生成（單一請求：sm_engine_generate_ex；--parallel：engine 執行緒）→ 收尾（chat_end）
 typedef struct job {
     conn *c;
     bool openai;
@@ -540,22 +540,22 @@ typedef struct job {
     int32_t *ids; // prompt，生成的 token 接在後面（容量 np + max_tokens + 2）
     int np;
     gen_ctx g;
-    qw_gen gp;
+    sm_gen gp;
     int32_t stops[2];
     int persist[4]; // PERSIST_MAX
     int fin;
-    int ecode;        // fin = QW_FIN_ERROR 時：529（暫時沒辦法，重試）或 500（engine 失敗）
+    int ecode;        // fin = SM_FIN_ERROR 時：529（暫時沒辦法，重試）或 500（engine 失敗）
     const char *emsg; // 同上：錯誤訊息
-    qw_gen_stats st;
+    sm_gen_stats st;
     // --parallel：engine 執行緒的狀態
     int sid, got, base;
     bool preempt, cbstop, inb; // inb：在一起 decode 裡（last 還沒餵）
     bool pfing; // 分段 prefill 中（別人在跑時，長 prompt 一次只算一段）
     int pfd;    // 分段 prefill 算到哪
-    bool cbs;   // 連續批次：prompt 的 prefill 已經開始（qw_engine_par_pf_begin），之後每輪由 qw_engine_par_pfstep 算一段
+    bool cbs;   // 連續批次：prompt 的 prefill 已經開始（sm_engine_par_pf_begin），之後每輪由 sm_engine_par_pfstep 算一段
     bool pfy;   // 單獨跑時 prompt 只 prefill 一部分就讓出了（之後分段接著算）
     bool hasd;  // 一起推測解碼：engine 裡有從 last 猜好的一塊
-    int mtk;    // 並發 MTP 一輪送出中：送到這輪的第 mtk 個（在這裡停下時 engine 的狀態先退回，qw_engine_par_mtp_keep）
+    int mtk;    // 並發 MTP 一輪送出中：送到這輪的第 mtk 個（在這裡停下時 engine 的狀態先退回，sm_engine_par_mtp_keep）
     volatile bool yflag;
     double srate; // 這個對話推測解碼的實測速度（tok/s）
     int32_t last;
@@ -574,17 +574,17 @@ typedef struct job {
     bool coal_copy, coal_done;
     int have;     // 開始 prefill 時能直接還原到哪（自己的快照、別的 slot、SSD；coal_have 第一次用到時問 engine）
     bool have_ok; // have 問過了
-    int coal_pts[QW_PAR_SNAPAT_MAX], ncoal_pts;
-    int ncl, cl_id[QW_PAR_MAX], cl_n[QW_PAR_MAX];
+    int coal_pts[SM_PAR_SNAPAT_MAX], ncoal_pts;
+    int ncl, cl_id[SM_PAR_MAX], cl_n[SM_PAR_MAX];
     bool out_moved; // 生成的 token 數已經在 par_done 從 /status 的 active 移到 output_tokens（chat_end 不再加）
     double t1st;       // 單獨跑（推測解碼一段跑完 prompt 與生成）時第一個 token 的時間：/status 在這段還沒回來前就能顯示 TTFT 與 decode 速度
     int brounds, bacc; // 一起推測解碼 / 並發 MTP 的輪數與接受的猜測數（/status、dashboard；單獨推測解碼的在 st.rounds / st.accepted）
     atomic_bool done; // engine 做完了（在 c->mu 裡設，之後 engine 不再碰這個 job）
     // qwenark: 圖片（chat_begin 前處理好；engine 執行緒 submit → poll → get，prompt 每次送進引擎前 set_images，結束時 release）
     int nvi;
-    qw_vis_img **vpre; // 前處理好、還沒交給引擎的（submit 之後 NULL）
+    sm_vis_img **vpre; // 前處理好、還沒交給引擎的（submit 之後 NULL）
     int *vh;           // engine 的 handle（−1 = 還沒 submit）
-    qw_img *vtab;      // set_images 的表（依 r0 遞增；emb 在 get 之後填）
+    sm_img *vtab;      // set_images 的表（依 r0 遞增；emb 在 get 之後填）
     int *vord;         // vtab[k] 是第 vord[k] 張圖（請求裡的順序）
     bool vready;       // 每張圖都 get 好了
     int vtok;          // 圖片佔的 token 數（每張 N + 2）
@@ -600,7 +600,7 @@ static const char *CLOSE_TEXT = "</think>";
 static int32_t WRAP_IDS[64], CLOSE_IDS[16];
 static int NWRAP, NCLOSE;
 
-// 除錯（QW_LOG_PROMPT=目錄）：每個請求的完整 prompt 存成檔案。存的是人讀的版本（chat_unmark 拿掉 QW_TOK_PLAIN 標記）；
+// 除錯（QW_LOG_PROMPT=目錄）：每個請求的完整 prompt 存成檔案。存的是人讀的版本（chat_unmark 拿掉 SM_TOK_PLAIN 標記）；
 // encode 一定用帶標記的原版
 static void log_prompt(const sbuf *prompt) {
     const char *dir = getenv("QW_LOG_PROMPT");
@@ -714,11 +714,11 @@ static long long IMG_MAX_PIXELS = 89478485;     // --image-max-pixels：原圖�
 static long long st_vis_enc, st_vis_hit;        // /status：GPU 實際編碼的張數、embedding 快取命中的張數（engine 執行緒在每個請求的圖好了時更新）
 static size_t IMG_MAX_BYTES = (size_t)20 << 20; // --image-max-mb：單張圖解碼後的位元組上限
 static long long st_img, st_img_tok;   // /status：收到的圖片數、圖片 token 數
-static int vis_http(int e) { return e == QW_VIS_E_FORMAT || e == QW_VIS_E_16BIT ? 415 : e == QW_VIS_E_NOMEM || e == QW_VIS_E_GPU ? 503 : 400; }
+static int vis_http(int e) { return e == SM_VIS_E_FORMAT || e == SM_VIS_E_16BIT ? 415 : e == SM_VIS_E_NOMEM || e == SM_VIS_E_GPU ? 503 : 400; }
 static void vis_errmsg(char *m, size_t mn, int k, const chat_img *ci, int e) {
-    if (ci && ci->mime && ci->mn && e == QW_VIS_E_FORMAT)
-        snprintf(m, mn, "image %d (declared %.*s): %s", k + 1, (int)(ci->mn > 64 ? 64 : ci->mn), ci->mime, qw_vis_strerror(e));
-    else snprintf(m, mn, "image %d: %s", k + 1, qw_vis_strerror(e));
+    if (ci && ci->mime && ci->mn && e == SM_VIS_E_FORMAT)
+        snprintf(m, mn, "image %d (declared %.*s): %s", k + 1, (int)(ci->mn > 64 ? 64 : ci->mn), ci->mime, sm_vis_strerror(e));
+    else snprintf(m, mn, "image %d: %s", k + 1, sm_vis_strerror(e));
 }
 
 // base64（RFC 4648 標準字母，= 補齊；中間可以有空白與換行，其他字元、錯的補齊都拒絕）→ 位元組。
@@ -772,12 +772,12 @@ static int b64_decode(const char *s, size_t n, int k, uint8_t **out, size_t *on,
 // 請求裡的圖片 → token 數（probe）。bytes[k] / n[k] = 解碼後的位元組（呼叫端 free），gh / gw = merge 之後的格數。
 // 回傳 0 或 HTTP 狀態碼（m 為訊息）
 static int vis_probe_all(const chat_req *r, uint8_t **bytes, size_t *nb, int *gh, int *gw, char *m, size_t mn) {
-    if (!VIS_OK) { snprintf(m, mn, "%s", qw_vis_strerror(QW_VIS_E_NOVIS)); return 400; }
-    if (r->nimg > QW_IMG_MAX) { snprintf(m, mn, "too many images: %d > %d maximum", r->nimg, QW_IMG_MAX); return 400; }
+    if (!VIS_OK) { snprintf(m, mn, "%s", sm_vis_strerror(SM_VIS_E_NOVIS)); return 400; }
+    if (r->nimg > SM_IMG_MAX) { snprintf(m, mn, "too many images: %d > %d maximum", r->nimg, SM_IMG_MAX); return 400; }
     for (int k = 0; k < r->nimg; k++) {
         const int c = b64_decode(r->img[k].b64, r->img[k].n, k, &bytes[k], &nb[k], m, mn);
         if (c) return c;
-        const int e = qw_vis_probe(bytes[k], nb[k], IMG_MAX_TOKENS, &gh[k], &gw[k]);
+        const int e = sm_vis_probe(bytes[k], nb[k], IMG_MAX_TOKENS, &gh[k], &gw[k]);
         if (e < 0) { vis_errmsg(m, mn, k, &r->img[k], e); return vis_http(e); }
     }
     return 0;
@@ -785,11 +785,11 @@ static int vis_probe_all(const chat_req *r, uint8_t **bytes, size_t *nb, int *gh
 
 // prompt（帶圖片標記）→ token id：每張圖 <|vision_start|> + N 個 vid + <|vision_end|>。ids NULL = 只計數。回傳 token 數，−1 = 標記不合
 static int vis_encode_prompt(const sbuf *prompt, int nimg, const int32_t *vid, const int *gh, const int *gw, int *r0, int32_t *ids, int cap) {
-    qw_tok_img *ti = malloc(sizeof(qw_tok_img) * (size_t)nimg);
+    sm_tok_img *ti = malloc(sizeof(sm_tok_img) * (size_t)nimg);
     if (!ti) return -1;
-    for (int k = 0; k < nimg; k++) ti[k] = (qw_tok_img){.vid = vid ? vid[k] : -1, .n = gh[k] * gw[k]};
+    for (int k = 0; k < nimg; k++) ti[k] = (sm_tok_img){.vid = vid ? vid[k] : -1, .n = gh[k] * gw[k]};
     tok_lock();
-    const int n = qw_tok_encode_img(TK, prompt->p ? prompt->p : "", prompt->n, ti, nimg, ids, cap);
+    const int n = sm_tok_encode_img(TK, prompt->p ? prompt->p : "", prompt->n, ti, nimg, ids, cap);
     tok_unlock();
     for (int k = 0; r0 && k < nimg; k++) r0[k] = ti[k].r0;
     free(ti);
@@ -798,7 +798,7 @@ static int vis_encode_prompt(const sbuf *prompt, int nimg, const int32_t *vid, c
 
 static void vis_free(job *j) { // 還沒交給引擎的前處理結果（handle 由 engine 執行緒 release）
     for (int k = 0; k < j->nvi; k++)
-        if (j->vpre && j->vpre[k]) qw_vis_img_free(j->vpre[k]);
+        if (j->vpre && j->vpre[k]) sm_vis_img_free(j->vpre[k]);
     free(j->vpre);
     free(j->vh);
     free(j->vtab);
@@ -812,24 +812,24 @@ static void vis_free(job *j) { // 還沒交給引擎的前處理結果（handle 
 // engine 執行緒：交出、推進編碼。回傳 1 = 都好了（vtab 的 emb 填好）、0 = 還在算、< 0 = 失敗（j->vmsg、*code）
 static int vis_step(job *j, int *code) {
     if (j->vready) return 1;
-    if (!j->tv0) j->tv0 = qw_now();
+    if (!j->tv0) j->tv0 = sm_now();
     int done = 0;
     for (int i = 0; i < j->nvi; i++) {
         const int k = j->vord[i];
         if (j->vh[k] < 0) {
-            const int h = qw_engine_vis_submit(E, j->vpre[k]);
+            const int h = sm_engine_vis_submit(E, j->vpre[k]);
             j->vpre[k] = NULL; // 成功失敗都由引擎釋放
             if (h < 0) { vis_errmsg(j->vmsg, sizeof j->vmsg, k, NULL, h); *code = vis_http(h); return h; }
             j->vh[k] = h;
         }
-        const int st = qw_engine_vis_poll(E, j->vh[k]);
+        const int st = sm_engine_vis_poll(E, j->vh[k]);
         if (st < 0) { vis_errmsg(j->vmsg, sizeof j->vmsg, k, NULL, st); *code = vis_http(st); return st; }
         done += st == 1;
     }
     if (done < j->nvi) return 0;
     for (int i = 0; i < j->nvi; i++) {
-        qw_img o;
-        if (!qw_engine_vis_get(E, j->vh[j->vord[i]], j->vtab[i].r0, &o) || o.gh != j->vtab[i].gh || o.gw != j->vtab[i].gw ||
+        sm_img o;
+        if (!sm_engine_vis_get(E, j->vh[j->vord[i]], j->vtab[i].r0, &o) || o.gh != j->vtab[i].gh || o.gw != j->vtab[i].gw ||
             memcmp(o.sha, j->vtab[i].sha, 32)) {
             snprintf(j->vmsg, sizeof j->vmsg, "image %d: vision encoder returned an inconsistent result", j->vord[i] + 1);
             *code = 500;
@@ -839,21 +839,21 @@ static int vis_step(job *j, int *code) {
     }
     j->vready = true;
     long long enc = 0, hit = 0;
-    qw_engine_vis_stats(E, &enc, &hit);
+    sm_engine_vis_stats(E, &enc, &hit);
     __atomic_store_n(&st_vis_enc, enc, __ATOMIC_RELAXED);
     __atomic_store_n(&st_vis_hit, hit, __ATOMIC_RELAXED);
     fprintf(stderr, "[vision] #%d：%d 張圖、%d 個 token；前處理 %.0f ms、編碼（含等候）%.0f ms\n", j->id, j->nvi, j->vtok, j->vprep_ms,
-            (qw_now() - j->tv0) * 1e3);
+            (sm_now() - j->tv0) * 1e3);
     return 1;
 }
 static void vis_release(job *j) { // engine 執行緒：請求結束（prompt 一定算完了或不會再算）
     for (int k = 0; k < j->nvi; k++)
-        if (j->vh && j->vh[k] >= 0) { qw_engine_vis_release(E, j->vh[k]); j->vh[k] = -1; }
+        if (j->vh && j->vh[k] >= 0) { sm_engine_vis_release(E, j->vh[k]); j->vh[k] = -1; }
 }
 // prompt 送進引擎之前（sid < 0 = generate_ex）：這個請求的圖片表。回傳 false = 表不合（不該發生）
 static bool vis_set(job *j, int sid) {
     if (!j->nvi) return true;
-    if (qw_engine_set_images(E, sid, j->vtab, j->nvi)) return true;
+    if (sm_engine_set_images(E, sid, j->vtab, j->nvi)) return true;
     snprintf(j->vmsg, sizeof j->vmsg, "internal error: image table rejected by the engine");
     return false;
 }
@@ -896,20 +896,20 @@ static bool vis_begin(job *j, conn *c, const chat_req *r, const sbuf *prompt, in
     j->vtok = 0;
     for (int k = 0; k < n; k++) j->vtok += gh[k] * gw[k] + 2;
     if (*np + 64 > CTX) { *ids = malloc(sizeof(int32_t)); goto out; } // 呼叫端回「prompt is too long」（不必前處理）
-    const double t0 = qw_now();
+    const double t0 = sm_now();
     for (int k = 0; k < n; k++) {
-        const int e = qw_vis_prep(bytes[k], nb[k], IMG_MAX_TOKENS, &j->vpre[k]);
+        const int e = sm_vis_prep(bytes[k], nb[k], IMG_MAX_TOKENS, &j->vpre[k]);
         free(bytes[k]);
         bytes[k] = NULL;
         if (e < 0) { vis_errmsg(m, sizeof m, k, &r->img[k], e); code = vis_http(e); goto out; }
         int h2, w2;
         uint8_t sha[32];
-        qw_vis_img_info(j->vpre[k], &h2, &w2, sha);
+        sm_vis_img_info(j->vpre[k], &h2, &w2, sha);
         if (h2 != gh[k] || w2 != gw[k]) { code = 500; snprintf(m, sizeof m, "image %d: internal error: probe and preprocessing disagree on the size", k + 1); goto out; }
-        vid[k] = qw_img_vid(sha);
+        vid[k] = sm_img_vid(sha);
         memcpy(j->vtab[k].sha, sha, 32);
     }
-    j->vprep_ms = (qw_now() - t0) * 1e3;
+    j->vprep_ms = (sm_now() - t0) * 1e3;
     *ids = malloc(sizeof(int32_t) * (size_t)(*np > 0 ? *np : 1));
     if (!*ids) { code = 500; snprintf(m, sizeof m, "out of memory"); goto out; }
     if (vis_encode_prompt(prompt, n, vid, gh, gw, r0, *ids, *np) != *np) { code = 500; snprintf(m, sizeof m, "internal error: image prompt encoding"); goto out; }
@@ -917,11 +917,11 @@ static bool vis_begin(job *j, conn *c, const chat_req *r, const sbuf *prompt, in
         for (int k = 0; k < n; k++) j->vord[k] = k;
         for (int a = 1; a < n; a++)
             for (int q = a; q > 0 && r0[j->vord[q - 1]] > r0[j->vord[q]]; q--) { const int t = j->vord[q]; j->vord[q] = j->vord[q - 1]; j->vord[q - 1] = t; }
-        qw_img *tab = calloc((size_t)n, sizeof *tab);
+        sm_img *tab = calloc((size_t)n, sizeof *tab);
         if (!tab) { code = 500; snprintf(m, sizeof m, "out of memory"); goto out; }
         for (int i = 0; i < n; i++) {
             const int k = j->vord[i];
-            tab[i] = (qw_img){.r0 = r0[k], .gh = gh[k], .gw = gw[k]};
+            tab[i] = (sm_img){.r0 = r0[k], .gh = gh[k], .gw = gw[k]};
             memcpy(tab[i].sha, j->vtab[k].sha, 32);
         }
         free(j->vtab);
@@ -959,7 +959,7 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
     j->b = b;
     static atomic_int job_seq;
     j->id = atomic_fetch_add(&job_seq, 1) + 1;
-    j->tc = qw_now();
+    j->tc = sm_now();
     chat_req r;
     if (!(openai ? chat_from_openai(b, &r, err, sizeof err) : chat_from_anthropic(b, &r, err, sizeof err))) {
         respond_err(c, 400, err);
@@ -986,9 +986,9 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
     int32_t *ids = NULL;
     if (!r.nimg) { // 純文字（與加入圖片之前完全相同）
         tok_lock();
-        np = qw_tok_encode(TK, prompt.p, prompt.n, NULL, 0);
+        np = sm_tok_encode(TK, prompt.p, prompt.n, NULL, 0);
         ids = np > 0 ? malloc(sizeof(int32_t) * (size_t)np) : NULL;
-        if (ids) qw_tok_encode(TK, prompt.p, prompt.n, ids, np);
+        if (ids) sm_tok_encode(TK, prompt.p, prompt.n, ids, np);
         tok_unlock();
     } else if (!vis_begin(j, c, &r, &prompt, &np, &ids)) { // qwenark: 圖片（錯誤已回應）
         sb_free(&prompt);
@@ -1057,7 +1057,7 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
     // 第一個 user 訊息開頭的 system-reminder 結尾
     int *persist = j->persist, npersist = 0;
     {
-        sbuf u = {0}; // 位元組位置要對得上 decode 出來的文字：拿掉 QW_TOK_PLAIN 標記再找
+        sbuf u = {0}; // 位元組位置要對得上 decode 出來的文字：拿掉 SM_TOK_PLAIN 標記再找
         sb_put(&u, prompt.p, prompt.n);
         chat_unmark(&u);
         size_t offs[PERSIST_MAX];
@@ -1070,7 +1070,7 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
             tok_lock();
             for (int i = 0; i < np && k < no; i++) {
                 // qwenark: 圖片的虛擬 id（負數）在拿掉標記的文字裡是一個 "<|image_pad|>"（13 個位元組）：算在每張圖的第一個 id
-                const size_t l = ids[i] < 0 ? (i && ids[i - 1] == ids[i] ? 0 : 13) : (size_t)qw_tok_decode1(TK, ids[i], tb);
+                const size_t l = ids[i] < 0 ? (i && ids[i - 1] == ids[i] ? 0 : 13) : (size_t)sm_tok_decode1(TK, ids[i], tb);
                 while (k < no && acc + l > offs[k]) {
                     if (i >= 1024 && i < np && (!npersist || persist[npersist - 1] != i)) persist[npersist++] = i;
                     k++;
@@ -1087,7 +1087,7 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
                 break;
             }
     }
-    j->gp = (qw_gen){.temperature = (float)js_num(b, "temperature", ev ? atof(ev) : 0.7),
+    j->gp = (sm_gen){.temperature = (float)js_num(b, "temperature", ev ? atof(ev) : 0.7),
                  .top_k = (int)js_num(b, "top_k", 20),
                  .top_p = (float)js_num(b, "top_p", 0.95),
                  .seed = (unsigned long long)js_num(b, "seed", (double)arc4random()),
@@ -1180,14 +1180,14 @@ static void chat_end(job *j) {
     const bool openai = j->openai, dead = conn_dead(c);
     gen_ctx *gg = &j->g;
     const int np = j->np, fin = j->fin;
-    const qw_gen_stats st = j->st;
+    const sm_gen_stats st = j->st;
     __atomic_fetch_add(&st_done, 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&st_in, np, __ATOMIC_RELAXED);
     __atomic_fetch_add(&st_cached, st.cached, __ATOMIC_RELAXED);
     if (!j->out_moved) __atomic_fetch_add(&st_out, st.gen, __ATOMIC_RELAXED); // --parallel：par_done 已經加了（st_retire）
     if (dead) __atomic_fetch_add(&st_cancel, 1, __ATOMIC_RELAXED);
-    if (fin == QW_FIN_ERROR) __atomic_fetch_add(&st_err, 1, __ATOMIC_RELAXED);
-    lt_count(np, st.cached, st.gen, dead, fin == QW_FIN_ERROR);
+    if (fin == SM_FIN_ERROR) __atomic_fetch_add(&st_err, 1, __ATOMIC_RELAXED);
+    lt_count(np, st.cached, st.gen, dead, fin == SM_FIN_ERROR);
     if (st.prompt > 0) {
         __atomic_fetch_add(&st_pf_tok, np - (st.cached < 0 ? 0 : st.cached), __ATOMIC_RELAXED);
         __atomic_fetch_add(&st_pfms_us, (long long)(j->pfc_ms * 1e3), __ATOMIC_RELAXED);
@@ -1199,7 +1199,7 @@ static void chat_end(job *j) {
     if (st.cached > 0) __atomic_fetch_add(&st_reused_n, 1, __ATOMIC_RELAXED);
     rq_add(j, dead);
     // 被截斷（max_tokens、context 滿、取消）：沒寫完的 tool call 當成文字輸出、不變成 tool_use（parser.cut_call），stop_reason 是 max_tokens
-    chat_parser_finish(&gg->parser, fin == QW_FIN_LENGTH || fin == QW_FIN_CTX || dead, on_event, gg);
+    chat_parser_finish(&gg->parser, fin == SM_FIN_LENGTH || fin == SM_FIN_CTX || dead, on_event, gg);
     if (gg->nstops) stop_flush(gg);
     fprintf(stderr, "[%s] prompt %d（重用 %d）%.0f ms；生成 %d 個 token %.0f ms（%.1f tok/s）；%d 輪、接受 %d 個猜測（n-gram %d 輪）；結束 %d%s%s%s"
                     // 輪數與接受數含並發 MTP 的（同 /status、dashboard；以前只算單獨推測解碼的，並發 MTP 生成的請求印 0 輪）
@@ -1207,14 +1207,14 @@ static void chat_end(job *j) {
                     // （prompt 後面那個 ms 是收進來到開始生成的牆鐘，含分段之間讓別人 decode）
                     "；思考 %d 個 token；排隊 %.0f ms；prefill 計算 %.0f ms\n",
             openai ? "openai" : "anthropic", np, st.cached, st.prefill_ms, st.gen, st.gen_ms, st.gen && st.gen_ms > 0 ? st.gen / st.gen_ms * 1e3 : 0.0,
-            st.rounds + j->brounds, st.accepted + j->bacc, st.ngram_rounds, fin, dead ? "；用戶端已斷線（取消）" : "", fin == QW_FIN_ERROR ? "；錯誤" : "",
+            st.rounds + j->brounds, st.accepted + j->bacc, st.ngram_rounds, fin, dead ? "；用戶端已斷線（取消）" : "", fin == SM_FIN_ERROR ? "；錯誤" : "",
             gg->parser.cut_call ? "；tool call 沒寫完（max_tokens）" : "", gg->think_tok, j->t0 > 0 ? (j->t0 - j->tc) * 1e3 : 0.0, j->pfc_ms);
     if (getenv("QW_LOG_ID") || getenv("QW_VERIFY_REUSE")) // 除錯：請求編號（[par] #id、[verify] #id）↔ 回應的 id
         fprintf(stderr, "[req] #%d %s slot %d prompt %d cached %d gen %d fin %d%s\n", j->id, gg->id, j->sid, np, st.cached, st.gen, fin, dead ? " cancelled" : "");
     if (gg->parser.rescued || gg->parser.unread)
         fprintf(stderr, "[%s] 從思考裡救出 %d 個 tool call；%d 個沒宣告的工具當成文字\n", openai ? "openai" : "anthropic", gg->parser.rescued, gg->parser.unread);
     const bool tool = gg->ncalls > 0;
-    const bool cut = fin == QW_FIN_LENGTH || fin == QW_FIN_CTX;
+    const bool cut = fin == SM_FIN_LENGTH || fin == SM_FIN_CTX;
     const char *sr = gg->hit ? (openai ? "stop" : "stop_sequence") : cut ? (openai ? "length" : "max_tokens")
                    : tool ? (openai ? "tool_calls" : "tool_use") : (openai ? "stop" : "end_turn");
     // usage（同 Strata）：這次新讀的 prompt 算 cache 寫入、重用的算 cache 讀取；input_tokens 留 1（0 會讓 Claude Code 把 prompt 算兩次）
@@ -1225,7 +1225,7 @@ static void chat_end(job *j) {
     char ousage[192];
     snprintf(ousage, sizeof ousage, "{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d,\"prompt_tokens_details\":{\"cached_tokens\":%d}}", np,
              st.gen, np + st.gen, reused);
-    if (fin == QW_FIN_ERROR) { // 已經開始串流：SSE error 事件（Claude Code 對 overloaded_error 會重試）；還沒：HTTP 529 / 500
+    if (fin == SM_FIN_ERROR) { // 已經開始串流：SSE error 事件（Claude Code 對 overloaded_error 會重試）；還沒：HTTP 529 / 500
         const char *m = j->emsg ? j->emsg : "inference engine error";
         if (gg->stream) {
             sbuf d = {0};
@@ -1327,8 +1327,8 @@ static void handle_chat(conn *c, const char *body, size_t blen, bool openai) {
     pthread_t pt;
     const bool pumping = !pthread_create(&pt, NULL, pump_main, &pa);
     j->rng = j->gp.seed;
-    j->t0 = qw_now(); // 單一請求：沒有排隊
-    int fin = QW_FIN_LENGTH;
+    j->t0 = sm_now(); // 單一請求：沒有排隊
+    int fin = SM_FIN_LENGTH;
     bool vskip = false; // qwenark: 圖片編碼失敗 / 編碼中斷線：不生成
     if (j->nvi) { // qwenark: 圖片編碼（這個執行緒就是 engine 執行緒）；用戶端斷線就停
         int code = 0, v;
@@ -1336,18 +1336,18 @@ static void handle_chat(conn *c, const char *body, size_t blen, bool openai) {
             const struct timespec ts = {0, 1000000};
             nanosleep(&ts, NULL);
         }
-        if (v < 0) { fin = QW_FIN_ERROR; j->ecode = code; j->emsg = j->vmsg; vskip = true; }
-        else if (v == 0) { fin = QW_FIN_CALLBACK; vskip = true; }
+        if (v < 0) { fin = SM_FIN_ERROR; j->ecode = code; j->emsg = j->vmsg; vskip = true; }
+        else if (v == 0) { fin = SM_FIN_CALLBACK; vskip = true; }
     }
     for (bool first = true; !vskip; first = false) {
-        if (j->got >= j->gp.max_tokens) { fin = QW_FIN_LENGTH; break; }
-        qw_gen g2 = j->gp;
+        if (j->got >= j->gp.max_tokens) { fin = SM_FIN_LENGTH; break; }
+        sm_gen g2 = j->gp;
         g2.max_tokens = j->gp.max_tokens - j->got;
         g2.seed = j->rng; // 第一段 = 請求的 seed（與以前相同）
         g2.pf_yield = serial_pfy;
-        qw_gen_stats s2 = {0};
-        if (!vis_set(j, -1)) { fin = QW_FIN_ERROR; j->ecode = 500; j->emsg = j->vmsg; break; }
-        fin = qw_engine_generate_ex(E, j->ids, j->np + j->got, &g2, serial_cb, j, &s2);
+        sm_gen_stats s2 = {0};
+        if (!vis_set(j, -1)) { fin = SM_FIN_ERROR; j->ecode = 500; j->emsg = j->vmsg; break; }
+        fin = sm_engine_generate_ex(E, j->ids, j->np + j->got, &g2, serial_cb, j, &s2);
         if (first) { j->st = s2; j->pfc_ms = s2.prefill_ms; }
         else {
             j->st.rounds += s2.rounds;
@@ -1356,15 +1356,15 @@ static void handle_chat(conn *c, const char *body, size_t blen, bool openai) {
             j->st.gen_ms += s2.gen_ms + s2.prefill_ms;
         }
         j->rng = j->rng * 6364136223846793005ull + 1442695040888963407ull;
-        if (fin == QW_FIN_YIELD) { fin = QW_FIN_CALLBACK; break; } // 只有 serial_pfy 會讓出：用戶端斷線
+        if (fin == SM_FIN_YIELD) { fin = SM_FIN_CALLBACK; break; } // 只有 serial_pfy 會讓出：用戶端斷線
         if (conn_dead(c) || j->g.hit) break;
-        if (fin == QW_FIN_CALLBACK && j->g.wrap) { wrap_inject(j); continue; } // 插不進去也接著生成（思考到 max_tokens）
-        if (fin == QW_FIN_STOP && close_ok(j)) { j->g.wrap = 2; if (wrap_inject(j)) continue; }
+        if (fin == SM_FIN_CALLBACK && j->g.wrap) { wrap_inject(j); continue; } // 插不進去也接著生成（思考到 max_tokens）
+        if (fin == SM_FIN_STOP && close_ok(j)) { j->g.wrap = 2; if (wrap_inject(j)) continue; }
         break;
     }
     j->fin = fin;
     j->st.gen = j->got;
-    if (fin == QW_FIN_ERROR && !j->emsg) { j->ecode = 500; j->emsg = srv_eng_err(-1, "inference engine error"); }
+    if (fin == SM_FIN_ERROR && !j->emsg) { j->ecode = 500; j->emsg = srv_eng_err(-1, "inference engine error"); }
     vis_release(j);
     if (pumping) {
         pthread_mutex_lock(&c->mu);
@@ -1378,7 +1378,7 @@ static void handle_chat(conn *c, const char *body, size_t blen, bool openai) {
 
 // ---------------------------------------------------------------- --parallel N：多個請求一起 decode
 // 連線執行緒：讀請求、解析（chat_begin）→ 排進佇列 → 等 engine 執行緒做完 → 收尾（chat_end）
-// engine 執行緒：新請求逐一 prefill（期間其他對話暫停），之後每步一起 decode（qw_engine_par_step），token 經 on_token 串流給各自的連線
+// engine 執行緒：新請求逐一 prefill（期間其他對話暫停），之後每步一起 decode（sm_engine_par_step），token 經 on_token 串流給各自的連線
 static int PAR = -1; // 同時最多幾個請求；-1 = 自動（16）
 static pthread_mutex_t q_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t q_cv = PTHREAD_COND_INITIALIZER;
@@ -1397,7 +1397,7 @@ static bool q_admit(void) {
 }
 // 生成的 token 接在 prompt 後面（j->ids[np + k]，j->gen = j->ids + np），切換單獨 / 一起時整段就是新的 prompt。
 // j->base：slot 的 KV 內容目前記到哪（上一次 prefill 的長度），結束時從這裡之後記快照。
-// 取消（用戶端斷線，fin = QW_FIN_CALLBACK）也走這裡：分段 prefill 中途停下時 slot 停在段界（kvlen = pos = 算到的位置），
+// 取消（用戶端斷線，fin = SM_FIN_CALLBACK）也走這裡：分段 prefill 中途停下時 slot 停在段界（kvlen = pos = 算到的位置），
 // 狀態一致；單獨跑的 prefill 從 pf_yield 讓出時 engine 已在那裡記了快照，重試的請求直接接續
 // ---- 進場控制（admission control）：預估新請求的 prompt 要等多久才算完，超過 MAX_WAIT_S（QW_MAX_WAIT_S，預設 90；0 = 關）就在開始串流之前
 // 回 HTTP 529 overloaded_error + retry-after（Claude Code 會退避重試：0.5、1、2.5、4、8、19、36… 秒），而不是讓用戶端等好幾分鐘逾時、
@@ -1444,7 +1444,7 @@ static int rc_lcp(const int32_t *t, int n) { // 與最近算過的最長共用�
 }
 // 進行中（排隊、prefill、生成）的 prompt：同時進來、前綴相同的請求只算一次共用的部分（coal_plan），進場估計也不算那段。
 // 連線執行緒在排進佇列時記下、結束時拿掉（自己一份複製，engine 結束 job 之後也安全）
-enum { INF_MAX = QW_PAR_MAX + QUEUE_MAX };
+enum { INF_MAX = SM_PAR_MAX + QUEUE_MAX };
 static struct { int id; int32_t *t; int n; } inf[INF_MAX];
 static void inf_put(const job *j) {
     if (j->np < 256) return;
@@ -1511,14 +1511,14 @@ static void par_done(job *j, int fin) {
     vis_release(j); // qwenark: 這個請求的 prompt 不會再算了
     j->fin = fin;
     j->st.gen = j->got;
-    j->st.gen_ms = (qw_now() - j->tg0) * 1e3;
+    j->st.gen_ms = (sm_now() - j->tg0) * 1e3;
     st_retire(j);
-    if (j->mtk) qw_engine_par_mtp_keep(E, j->sid, j->mtk);
-    if (j->sid >= 0) qw_engine_par_finish(E, j->sid, j->ids + j->base, j->np + j->got - j->base);
+    if (j->mtk) sm_engine_par_mtp_keep(E, j->sid, j->mtk);
+    if (j->sid >= 0) sm_engine_par_finish(E, j->sid, j->ids + j->base, j->np + j->got - j->base);
     // 算過的前綴（進場控制估重用）：完成的 = prompt + 生成；分段 prefill 中取消的 = 算到的位置（有 par_snap 存快照時才接得上）
     int kept = j->st.prompt ? j->np + j->got : 0;
     if (j->pfing) kept = j->pfd;
-    if (j->sid >= 0 && fin != QW_FIN_ERROR) rc_put(j->ids, kept);
+    if (j->sid >= 0 && fin != SM_FIN_ERROR) rc_put(j->ids, kept);
     conn *c = j->c;
     pthread_mutex_lock(&c->mu); // 在 c->mu 裡設 done：連線執行緒只會在這之後釋放 job / conn
     atomic_store(&j->done, true);
@@ -1529,10 +1529,10 @@ static void par_fail(job *j, int code, const char *msg) {
     j->ecode = code;
     j->emsg = msg;
     fprintf(stderr, "[par] 請求失敗（%d）：%s\n", code, msg);
-    par_done(j, QW_FIN_ERROR);
+    par_done(j, SM_FIN_ERROR);
 }
 // 思考收尾之後要重新加入的對話（離開了一起 decode，下一輪從 prompt + 已生成接續）
-static job *rejoin[QW_PAR_MAX];
+static job *rejoin[SM_PAR_MAX];
 static int nrejoin;
 static void leave_batch(job *j);
 // 一起 decode 中要插入思考收尾：離開 batch（記快照）→ 插入 → 下一輪重新加入。回傳 true = 不用插（照常留在 batch）
@@ -1542,22 +1542,22 @@ static bool par_wrap(job *j) {
     wrap_inject(j);
     // 快照停在插入之前（leave_batch 記的）：之後取消時 par_finish 不能把插入的 token 當成已經進模型的（ngen = 0 → 不記）
     j->base = j->np + j->got;
-    if (j->g.hit || conn_dead(j->c)) { par_done(j, QW_FIN_CALLBACK); return false; }
-    if (j->got >= j->gp.max_tokens) { par_done(j, QW_FIN_LENGTH); return false; }
+    if (j->g.hit || conn_dead(j->c)) { par_done(j, SM_FIN_CALLBACK); return false; }
+    if (j->got >= j->gp.max_tokens) { par_done(j, SM_FIN_LENGTH); return false; }
     rejoin[nrejoin++] = j;
     return false;
 }
-// 送出一個 token（同 qw_engine_generate_ex 的 EMIT）：回傳 false = 這個請求不在這一輪了（結束、或等著重新加入）
+// 送出一個 token（同 sm_engine_generate_ex 的 EMIT）：回傳 false = 這個請求不在這一輪了（結束、或等著重新加入）
 static bool par_emit(job *j, int32_t t) {
     for (int q = 0; q < j->gp.nstop; q++)
         if (j->gp.stop[q] == t) {
             if (close_ok(j)) { j->g.wrap = 2; return par_wrap(j); } // 還在思考就停了：收尾、接著回答（停止 token 不留）
-            par_done(j, QW_FIN_STOP);
+            par_done(j, SM_FIN_STOP);
             return false;
         }
     j->gen[j->got++] = t;
-    if (!on_token(&j->g, t)) { par_done(j, QW_FIN_CALLBACK); return false; }
-    if (j->got >= j->gp.max_tokens) { par_done(j, QW_FIN_LENGTH); return false; }
+    if (!on_token(&j->g, t)) { par_done(j, SM_FIN_CALLBACK); return false; }
+    if (j->got >= j->gp.max_tokens) { par_done(j, SM_FIN_LENGTH); return false; }
     j->last = t;
     if (j->g.wrap) return par_wrap(j);
     return true;
@@ -1575,9 +1575,9 @@ static volatile int par_others; // 單獨跑的時候，另外還有幾個進行
 static volatile bool par_pfwait; // 有對話在分段 prefill：時間片縮短（prefill 多分一點時間）
 static double seg_t0;
 static double spec_rate;                 // 推測解碼的實測速度（tok/s，EMA；一段之內，不含切換）
-static double rr_rate[QW_PAR_MAX + 1];   // n 個對話輪流推測解碼的實測總速度（tok/s，EMA，牆鐘、含切換）
-static double bat_rate[QW_PAR_MAX + 1];  // 一起 decode B 個的實測總速度（tok/s，EMA；兩種一起的做法取快的）
-static double pl_rate[QW_PAR_MAX + 1], vs_rate[QW_PAR_MAX + 1], mt_rate[QW_PAR_MAX + 1]; // 一起 decode / 一起推測解碼 / 並發 MTP 各自的實測（tok/s，EMA）
+static double rr_rate[SM_PAR_MAX + 1];   // n 個對話輪流推測解碼的實測總速度（tok/s，EMA，牆鐘、含切換）
+static double bat_rate[SM_PAR_MAX + 1];  // 一起 decode B 個的實測總速度（tok/s，EMA；兩種一起的做法取快的）
+static double pl_rate[SM_PAR_MAX + 1], vs_rate[SM_PAR_MAX + 1], mt_rate[SM_PAR_MAX + 1]; // 一起 decode / 一起推測解碼 / 並發 MTP 各自的實測（tok/s，EMA）
 static bool bsw; // 這一步換了一起的做法（一起 decode / 一起推測解碼 / 並發 MTP）：切換的成本（MTP 待重放的步數寫回、第一輪沒有猜測）
                  // 不算進實測速度（以前算進去：剛換過去的那一步拉低 EMA 的起點，一起 decode 量成 B=16 156 tok/s，實際約 198）
 static double bat_best(int nb) { // 一起的做法裡最快的
@@ -1597,13 +1597,13 @@ static void st_live(job *j); // /status：生成中的 token 數即時更新（�
 static double pf_gap_ms(void) { return pf_seg_ms > DEC_MIN_MS ? pf_seg_ms : DEC_MIN_MS; } // 兩段 prefill 之間至少讓生成跑多久
 static bool solo_cb(void *ctx, int32_t t) { // 要讓出時只設 yield：這一輪的 token 送完才停（模型狀態停在最後一個 token 之前）
     job *j = ctx;
-    if (!j->got && !j->st.prompt) j->t1st = qw_now();
+    if (!j->got && !j->st.prompt) j->t1st = sm_now();
     j->gen[j->got++] = t;
     if (!on_token(&j->g, t)) { j->cbstop = true; return false; }
     // 思考到上限：馬上停（同 serial_cb、一起 decode 的 par_emit）。以前是「這一輪送完才停」：推測解碼一輪接受的其餘 token 也送出，
     // 思考超過上限、收尾插入的位置與單獨跑不同（cache_fuzz：開頭相同、第 100 個字元左右開始不同）
     if (j->g.wrap) return false;
-    const double ms = (qw_now() - seg_t0) * 1e3;
+    const double ms = (sm_now() - seg_t0) * 1e3;
     if (!j->yflag && ms >= MIN_SLICE_MS && ((par_others && ms > (par_pfwait ? pf_gap_ms() : SLICE_MS)) || q_admit())) j->yflag = true;
     st_live(j);
     return true;
@@ -1615,28 +1615,28 @@ static void pf_rate_note(int n, double ms) { if (n >= 256 && ms > 1) pf_rate = e
 static bool solo_pfy(void *ctx) {
     job *j = ctx;
     if (conn_dead(j->c)) return true;
-    return (qw_now() - seg_t0) * 1e3 >= MIN_SLICE_MS && q_admit();
+    return (sm_now() - seg_t0) * 1e3 >= MIN_SLICE_MS && q_admit();
 }
 // 推測解碼跑一段（到結束、有新請求、或時間片用完）。回傳 true = 還沒結束（狀態留在 slot，下次從 prompt + 已生成接續）
 // *ng = 這一段生成了幾個 token、*pf = 其中花在 prefill 的 ms（呼叫端量輪流速度用；j 結束後就不能再碰，所以從這裡帶出來）
 static bool run_solo(job *j, int *ng_out, double *pf_out) {
-    qw_gen g2 = j->gp;
+    sm_gen g2 = j->gp;
     g2.max_tokens = j->gp.max_tokens - j->got;
     g2.seed = j->rng;
     j->preempt = j->cbstop = j->yflag = false;
     g2.yield = &j->yflag;
     g2.pf_yield = solo_pfy;
-    qw_gen_stats s2;
+    sm_gen_stats s2;
     const int got0 = j->got;
     const bool first = !j->st.prompt;
-    seg_t0 = qw_now();
+    seg_t0 = sm_now();
     if (!vis_set(j, j->sid)) { par_fail(j, 500, j->vmsg); *ng_out = 0; *pf_out = 0; return false; }
-    int fin = qw_engine_par_solo(E, j->sid, j->ids, j->np + j->got, &g2, solo_cb, j, &s2);
-    if (fin == QW_FIN_CALLBACK && !j->cbstop && j->g.wrap) fin = QW_FIN_YIELD; // 思考到上限停下（solo_cb）：當成讓出，下面插入收尾
-    double ms = (qw_now() - seg_t0) * 1e3;
+    int fin = sm_engine_par_solo(E, j->sid, j->ids, j->np + j->got, &g2, solo_cb, j, &s2);
+    if (fin == SM_FIN_CALLBACK && !j->cbstop && j->g.wrap) fin = SM_FIN_YIELD; // 思考到上限停下（solo_cb）：當成讓出，下面插入收尾
+    double ms = (sm_now() - seg_t0) * 1e3;
     *ng_out = 0;
     *pf_out = 0;
-    if (fin == QW_FIN_YIELD && s2.pf_done > 0) { // prompt 還沒算完就讓出：之後分段 prefill 接著算（快照在 pf_done）
+    if (fin == SM_FIN_YIELD && s2.pf_done > 0) { // prompt 還沒算完就讓出：之後分段 prefill 接著算（快照在 pf_done）
         j->pfy = true;
         j->pfx = s2.pf_done;
         j->st.cached = s2.cached;
@@ -1649,7 +1649,7 @@ static bool run_solo(job *j, int *ng_out, double *pf_out) {
     if (first) { // 第一段扣掉 prompt
         j->st.prompt = j->np;
         if (!j->pfy) j->st.cached = s2.cached; // 讓出過：重用的是第一次的（之後從自己的快照接續不算）
-        j->st.prefill_ms = (qw_now() - j->t0) * 1e3 - (ms - s2.prefill_ms); // 收進來到 prompt 算完的牆鐘
+        j->st.prefill_ms = (sm_now() - j->t0) * 1e3 - (ms - s2.prefill_ms); // 收進來到 prompt 算完的牆鐘
         j->tg0 = j->t0 + j->st.prefill_ms / 1e3; // 第一個 token 的時間：生成時間（gen_ms = 結束 − tg0）不含 prompt（同其他路徑）
         j->pfc_ms += s2.prefill_ms;
         pfw_add(s2.prefill_ms, j->np - (j->pfy ? j->pfx : s2.cached));
@@ -1666,38 +1666,38 @@ static bool run_solo(job *j, int *ng_out, double *pf_out) {
     j->st.ngram_rounds += s2.ngram_rounds;
     j->base = j->np + j->got; // generate_ex 結束時記了快照（不一定到最後一個 token，par_prefill / par_solo 會找能用的）
     j->rng = j->rng * 6364136223846793005ull + 1442695040888963407ull;
-    if (fin == QW_FIN_STOP && close_ok(j)) j->g.wrap = 2; // 還在思考就停了：收尾、接著回答（停止 token 不在 gen 裡）
-    if (j->g.wrap && (fin == QW_FIN_YIELD || fin == QW_FIN_STOP)) { // 下一段從 prompt + 已生成 + 收尾接續（快照在 generate_ex 結束時記了）
+    if (fin == SM_FIN_STOP && close_ok(j)) j->g.wrap = 2; // 還在思考就停了：收尾、接著回答（停止 token 不在 gen 裡）
+    if (j->g.wrap && (fin == SM_FIN_YIELD || fin == SM_FIN_STOP)) { // 下一段從 prompt + 已生成 + 收尾接續（快照在 generate_ex 結束時記了）
         const bool injected = wrap_inject(j);
         j->base = j->np + j->got; // 同 par_wrap：插入的 token 還沒進模型，取消時不能記進快照
-        if (fin == QW_FIN_YIELD || injected) {
-            if (j->g.hit || conn_dead(j->c)) { par_done(j, QW_FIN_CALLBACK); return false; }
-            if (j->got >= j->gp.max_tokens) { par_done(j, QW_FIN_LENGTH); return false; }
+        if (fin == SM_FIN_YIELD || injected) {
+            if (j->g.hit || conn_dead(j->c)) { par_done(j, SM_FIN_CALLBACK); return false; }
+            if (j->got >= j->gp.max_tokens) { par_done(j, SM_FIN_LENGTH); return false; }
             return true;
         }
     }
-    if (fin == QW_FIN_ERROR) { par_fail(j, 500, srv_eng_err(j->sid, "inference engine error (solo decode)")); return false; }
-    if (fin != QW_FIN_YIELD) { par_done(j, fin); return false; }
-    if (j->got >= j->gp.max_tokens) { par_done(j, QW_FIN_LENGTH); return false; }
+    if (fin == SM_FIN_ERROR) { par_fail(j, 500, srv_eng_err(j->sid, "inference engine error (solo decode)")); return false; }
+    if (fin != SM_FIN_YIELD) { par_done(j, fin); return false; }
+    if (j->got >= j->gp.max_tokens) { par_done(j, SM_FIN_LENGTH); return false; }
     return true;
 }
 // 加入一起 decode：從快照接續 prompt + 已生成的部分，取第一個 token（之後每步餵 j->last）
 static bool join_batch(job *j) {
     int cached = 0;
-    const double tj = qw_now();
-    qw_engine_par_persist(E, j->gp.persist, j->gp.npersist);
+    const double tj = sm_now();
+    sm_engine_par_persist(E, j->gp.persist, j->gp.npersist);
     int done = 0;
     int32_t t = 0;
     if (!vis_set(j, j->sid)) { par_fail(j, 500, j->vmsg); return false; }
-    const bool ok = qw_engine_par_prefill_tok(E, j->sid, j->ids, j->np + j->got, 0, &done, &cached, &j->gp, &j->rng, &t);
-    pfw_add((qw_now() - tj) * 1e3, ok ? j->np + j->got - cached : 0);
+    const bool ok = sm_engine_par_prefill_tok(E, j->sid, j->ids, j->np + j->got, 0, &done, &cached, &j->gp, &j->rng, &t);
+    pfw_add((sm_now() - tj) * 1e3, ok ? j->np + j->got - cached : 0);
     j->base = j->np + j->got;
     if (!ok) { par_fail(j, 500, srv_eng_err(j->sid, "inference engine error (prefill)")); return false; }
     if (!j->st.prompt) {
         j->st.prompt = j->np;
         j->st.cached = cached;
-        j->st.prefill_ms = (qw_now() - j->t0) * 1e3;
-        j->tg0 = qw_now();
+        j->st.prefill_ms = (sm_now() - j->t0) * 1e3;
+        j->tg0 = sm_now();
         j->pfc_ms += (j->tg0 - tj) * 1e3;
         pf_rate_note(j->np - cached, (j->tg0 - tj) * 1e3);
     }
@@ -1709,7 +1709,7 @@ static bool join_batch(job *j) {
 // Claude Code 一次派出好幾個同一種 subagent：工具、system、開頭的 system-reminder 都相同（約 14K token），只差任務文字。
 // 它們同時進來時誰都還沒算完那段前綴，以前每個都自己從頭算一次（實測 11 個各等 40–117 秒、重用 0）。
 // 現在：B 與一個「進度比較前面」的 A 共用至少 COAL_MIN（QW_COAL_MIN，預設 2048；0 = 關）個 token 時，B 先不算，
-// 等 A 算到交接點（共用前綴往下對齊到 64 的倍數）；A 的分段在交接點停下並記快照（qw_engine_par_snapat），
+// 等 A 算到交接點（共用前綴往下對齊到 64 的倍數）；A 的分段在交接點停下並記快照（sm_engine_par_snapat），
 // 之後 B 的下一段由 par_prefill_to 的 xs_copy 從 A 的 slot 複製那段前綴（KV 前 L 列只由這些 token 決定、快照在合法的分段點：
 // 與自己從頭算逐位元相同），只算自己的後綴。10 個相同的 14K 前綴 ≈ 1 × 14K + 10 × 後綴。
 // 排程：等著的 B 不排 prefill；A 算到交接點之後，B 先跑（複製）、A 暫停到它的 B 都複製完（A 往後的檢查點不會把交接快照擠掉）。
@@ -1728,7 +1728,7 @@ static int coal_lcp(job *a, job *b) { // 共用前綴長度（記在兩邊，同
     job *jj[2] = {a, b};
     for (int k = 0; k < 2; k++) {
         job *x = jj[k];
-        if (x->ncl >= QW_PAR_MAX) x->ncl = 0; // 滿了：重新記（id 不會重複，舊的只是用不到）
+        if (x->ncl >= SM_PAR_MAX) x->ncl = 0; // 滿了：重新記（id 不會重複，舊的只是用不到）
         x->cl_id[x->ncl] = k ? a->id : b->id;
         x->cl_n[x->ncl++] = l;
     }
@@ -1741,7 +1741,7 @@ static job *coal_find(job **act, int na, int id) {
 static bool coal_waiting(const job *j) { return j->lead && !j->coal_copy; }
 static int coal_have(job *j) { // 開始 prefill 時能直接還原到哪（問一次就記住）
     if (!j->have_ok) {
-        j->have = j->nvi ? 0 : qw_engine_par_have(E, j->sid, j->ids, j->np);
+        j->have = j->nvi ? 0 : sm_engine_par_have(E, j->sid, j->ids, j->np);
         j->have_ok = true;
     }
     return j->have;
@@ -1770,7 +1770,7 @@ static void coal_plan(job **act, int na) {
                 j->lead = 0;
             } else if (L) { // 到了（或已經算完整個 prompt）：下一段複製
                 // 領頭的剛好停在交接點附近（≤ 交接點的段尾）但沒有那裡的快照時補記（已經有就直接回傳）
-                if (L->pfing && L->pfd > 0 && L->pfd <= j->lead_at) qw_engine_par_snap(E, L->sid);
+                if (L->pfing && L->pfd > 0 && L->pfd <= j->lead_at) sm_engine_par_snap(E, L->sid);
                 j->coal_copy = true;
                 j->coal_done = true;
                 continue;
@@ -1802,7 +1802,7 @@ static void coal_plan(job **act, int na) {
                     best->np, best->id);
         }
     }
-    for (int i = 0; i < na; i++) { // 領頭的交接點：還沒到的、由小到大、不重複，最多 QW_PAR_SNAPAT_MAX 個
+    for (int i = 0; i < na; i++) { // 領頭的交接點：還沒到的、由小到大、不重複，最多 SM_PAR_SNAPAT_MAX 個
         job *f = act[i];
         if (!coal_waiting(f)) continue;
         job *L = coal_find(act, na, f->lead);
@@ -1810,7 +1810,7 @@ static void coal_plan(job **act, int na) {
         int k = 0;
         while (k < L->ncoal_pts && L->coal_pts[k] < f->lead_at) k++;
         if (k < L->ncoal_pts && L->coal_pts[k] == f->lead_at) continue;
-        if (L->ncoal_pts == QW_PAR_SNAPAT_MAX) { if (k == QW_PAR_SNAPAT_MAX) continue; L->ncoal_pts--; } // 滿了：丟最遠的
+        if (L->ncoal_pts == SM_PAR_SNAPAT_MAX) { if (k == SM_PAR_SNAPAT_MAX) continue; L->ncoal_pts--; } // 滿了：丟最遠的
         memmove(&L->coal_pts[k + 1], &L->coal_pts[k], sizeof(int) * (size_t)(L->ncoal_pts - k));
         L->coal_pts[k] = f->lead_at;
         L->ncoal_pts++;
@@ -1859,20 +1859,20 @@ static bool pf_chunk(job *j) {
     ch = ch < 256 ? 256 : ch > 8192 ? 8192 : ch;
     const bool copy = j->coal_copy;
     if (copy) { // 領頭的算到交接點了：pfd 歸零 → par_prefill_to 重新找快照，xs_copy 從它的 slot 複製最長的可用前綴
-        if (j->pfd > 0) qw_engine_par_snap(E, j->sid); // 自己已經算的部分先記快照（複製不成時從這裡接）
+        if (j->pfd > 0) sm_engine_par_snap(E, j->sid); // 自己已經算的部分先記快照（複製不成時從這裡接）
         j->pfd = 0;
     }
     int cached = 0;
     const bool first = j->pfd == 0;
     const int d0 = j->pfd;
-    const double t = qw_now();
-    qw_engine_par_persist(E, j->gp.persist, j->gp.npersist);
-    qw_engine_par_snapat(E, j->coal_pts, j->ncoal_pts); // 當領頭時：段尾停在交接點、記快照
+    const double t = sm_now();
+    sm_engine_par_persist(E, j->gp.persist, j->gp.npersist);
+    sm_engine_par_snapat(E, j->coal_pts, j->ncoal_pts); // 當領頭時：段尾停在交接點、記快照
     int32_t tk = 0;
     if (!vis_set(j, j->sid)) { par_fail(j, 500, j->vmsg); return false; }
-    const bool ok = qw_engine_par_prefill_tok(E, j->sid, j->ids, j->np, ch, &j->pfd, &cached, &j->gp, &j->rng, &tk);
-    if (copy) coal_after(j, ok ? qw_engine_par_copied(E) : 0);
-    const double dt = (qw_now() - t) * 1e3;
+    const bool ok = sm_engine_par_prefill_tok(E, j->sid, j->ids, j->np, ch, &j->pfd, &cached, &j->gp, &j->rng, &tk);
+    if (copy) coal_after(j, ok ? sm_engine_par_copied(E) : 0);
+    const double dt = (sm_now() - t) * 1e3;
     j->pfc_ms += dt;
     pfw_add(dt, ok ? j->pfd - (first ? cached : d0) : 0);
     pf_seg_ms = dt;
@@ -1883,16 +1883,16 @@ static bool pf_chunk(job *j) {
     j->pfing = false;
     j->base = j->np;
     j->st.prompt = j->np;
-    j->st.prefill_ms = (qw_now() - j->t0) * 1e3;
-    j->tg0 = qw_now();
+    j->st.prefill_ms = (sm_now() - j->t0) * 1e3;
+    j->tg0 = sm_now();
     j->inb = true;
     j->hasd = false;
     return par_emit(j, tk);
 }
-// ---- 連續批次（W45；QW_PAR_CB=0 關掉）：分段 prefill 不再與 decode 輪流：每輪一次多序列 kpf forward（qw_engine_par_pfstep：
+// ---- 連續批次（W45；QW_PAR_CB=0 關掉）：分段 prefill 不再與 decode 輪流：每輪一次多序列 kpf forward（sm_engine_par_pfstep：
 // 剩最少的 prompt 先排，合計 ≤ kpf_budget 個 token）＋ 一步一起 decode，decode 不會因為別人的 prompt 停住；新請求隨時加入、
 // 算完 prompt 就從下一輪起一起 decode。前綴合併（coal_plan）牽涉到的請求照舊走 pf_chunk
-static int CB = 1, KPF; // KPF：kpf 一段最多幾個 token（qw_engine_par_pf_max）
+static int CB = 1, KPF; // KPF：kpf 一段最多幾個 token（sm_engine_par_pf_max）
 // kpf 每輪 prefill 的 token 數（wait：等著 prefill 的 token 數）：
 // - 只有一個 prompt、沒有人在 decode：整段（KPF：每次 forward 固定讀一遍權重，段越大越快）
 // - KPF_DEC 個以上在 decode：KPF_MIX（decode 每輪停 ≤ 約 0.75 秒）
@@ -1913,18 +1913,18 @@ static bool MTP; // 並發 MTP 能用（main 在任何 prefill 之前載入 draf
 // 並發 MTP（≤ MTP_MAX 個對話，與一起 decode 照實測選快的）：≤ 8 個對話時驗證走 exact 路徑，greedy 輸出與單獨跑逐位元相同；
 // 更多時驗證走 tensor core，對單獨跑的偏離與一起 decode（超過 8 列也走 tensor core）相當（16 / 32 個不同的 prompt：
 // B = 16 逐項相同，B = 32 不合格的對話數相同、KL 較低）
-enum { MTP_MAX = QW_PAR_MAX };
+enum { MTP_MAX = SM_PAR_MAX };
 static bool cb_ok(const job *j) { return CB && j->pfing && !j->lead && !j->coal_copy && !j->ncoal_pts; }
 // 閒著時進來的請求（q_mu 拿著）：同一波一起送來的（實測 8、16 個間隔幾 ms）一起收，prompt 才會在同一次 kpf forward 裡 prefill
 // （以前第一個單獨 prefill，其他的在佇列等它算完：N=8 時各等約 0.43 秒）。BURST_GAP_MS 內沒有新的、要算的 prompt 夠一段 kpf、
 // 到並發上限、或等滿 BURST_MS 就開始（只有一個請求時多等 BURST_GAP_MS）
 enum { BURST_GAP_MS = 4, BURST_MS = 25 };
 static void burst_wait(void) {
-    const double t0 = qw_now();
+    const double t0 = sm_now();
     for (;;) {
         int n = 0, nt = 0;
         for (const job *j = q_head; j; j = j->next) { n++; nt += j->est_new; }
-        if (n >= PAR || nt >= kpf_budget(0, n, 0) || (qw_now() - t0) * 1e3 >= BURST_MS) return;
+        if (n >= PAR || nt >= kpf_budget(0, n, 0) || (sm_now() - t0) * 1e3 >= BURST_MS) return;
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
         ts.tv_nsec += BURST_GAP_MS * 1000000L;
@@ -1941,8 +1941,8 @@ static bool cb_finish(job *j, int32_t t) {
     j->cbs = false;
     j->base = j->np;
     j->st.prompt = j->np;
-    j->st.prefill_ms = (qw_now() - j->t0) * 1e3;
-    j->tg0 = qw_now();
+    j->st.prefill_ms = (sm_now() - j->t0) * 1e3;
+    j->tg0 = sm_now();
     j->inb = true;
     j->hasd = false;
     return par_emit(j, t);
@@ -1951,10 +1951,10 @@ static bool cb_finish(job *j, int32_t t) {
 static bool cb_begin(job *j) {
     int cached = 0;
     int32_t t = 0;
-    qw_engine_par_persist(E, j->gp.persist, j->gp.npersist);
-    qw_engine_par_snapat(E, NULL, 0);
+    sm_engine_par_persist(E, j->gp.persist, j->gp.npersist);
+    sm_engine_par_snapat(E, NULL, 0);
     if (!vis_set(j, j->sid)) { par_fail(j, 500, j->vmsg); return false; }
-    const int r = qw_engine_par_pf_begin(E, j->sid, j->ids, j->np, &j->pfd, &cached, &j->gp, &j->rng, &t);
+    const int r = sm_engine_par_pf_begin(E, j->sid, j->ids, j->np, &j->pfd, &cached, &j->gp, &j->rng, &t);
     if (r < 0) { par_fail(j, 500, srv_eng_err(j->sid, "inference engine error (prefill)")); return false; }
     if (!j->pfy) j->st.cached = cached;
     j->cbs = true;
@@ -1968,20 +1968,20 @@ static int cb_cmp(const void *a, const void *b) {
 // 連續批次的一段 prefill（act 裡 cb 中的 prompt 合成一次多序列 kpf forward，剩最少的先）：算完 prompt 的送出第一個 token、
 // 進入一起 decode；結束 / 失敗的從 act 拿掉。nb = 這段之後要 decode 的對話數（段長，kpf_budget）。回傳花的時間（ms）
 static double cb_step(job **act, int *na, int nb, bool prof) {
-    const double t0 = qw_now();
-    job *cj[QW_PAR_MAX];
+    const double t0 = sm_now();
+    job *cj[SM_PAR_MAX];
     int nc = 0;
     for (int i = 0; i < *na; i++) if (cb_ok(act[i]) && act[i]->cbs) cj[nc++] = act[i];
     qsort(cj, (size_t)nc, sizeof cj[0], cb_cmp);
-    qw_pfseg sg[QW_PAR_MAX];
+    sm_pfseg sg[SM_PAR_MAX];
     long wt = 0; // 等著 prefill 的 token 數
     for (int i = 0; i < nc; i++) {
-        sg[i] = (qw_pfseg){cj[i]->sid, cj[i]->ids, cj[i]->np, cj[i]->pfd, &cj[i]->gp, &cj[i]->rng, 0};
+        sg[i] = (sm_pfseg){cj[i]->sid, cj[i]->ids, cj[i]->np, cj[i]->pfd, &cj[i]->gp, &cj[i]->rng, 0};
         wt += cj[i]->np - cj[i]->pfd;
     }
     double gms = 0;
-    const int ptok = qw_engine_par_pfstep(E, sg, nc, kpf_budget(nb, nc, wt), &gms);
-    const double cdt = (qw_now() - t0) * 1e3;
+    const int ptok = sm_engine_par_pfstep(E, sg, nc, kpf_budget(nb, nc, wt), &gms);
+    const double cdt = (sm_now() - t0) * 1e3;
     pfw_add(cdt, ptok);
     for (int i = 0; i < nc; i++) {
         job *j = cj[i];
@@ -1998,15 +1998,15 @@ static double cb_step(job **act, int *na, int nb, bool prof) {
         *na = keep;
     }
     if (ptok > 0) pf_rate_note(ptok, cdt);
-    pf_last = qw_now();
+    pf_last = sm_now();
     pf_seg_ms = cdt;
     if (prof) fprintf(stderr, "[cb] prefill %d 個 token（%d 個 prompt 在等）：%.1f ms（GPU %.1f）；decode %d 列\n", ptok, nc, cdt, gms, nb);
     return cdt;
 }
 // 離開一起 decode：記快照（最後送出、還沒餵的 token 留給下一段當 prompt 結尾）
 static void leave_batch(job *j) {
-    if (j->mtk) { qw_engine_par_mtp_keep(E, j->sid, j->mtk); j->mtk = 0; }
-    qw_engine_par_finish(E, j->sid, j->ids + j->base, j->np + j->got - j->base);
+    if (j->mtk) { sm_engine_par_mtp_keep(E, j->sid, j->mtk); j->mtk = 0; }
+    sm_engine_par_finish(E, j->sid, j->ids + j->base, j->np + j->got - j->base);
     j->inb = false;
     j->hasd = false;
 }
@@ -2014,7 +2014,7 @@ static void leave_batch(job *j) {
 // 實測與一起 decode 差不多快（多驗證一列約 3 ms、猜中率約 70%，加上每輪猜測 / 接受的成本），所以預設關
 static int VS_MAX = 3; // 4 個以上一起 decode 已經夠快（實測推測解碼不會更快）
 static double vs_conf = 0.8; // 猜測的信心低於這個就截斷（同單獨推測解碼的 QW_DF_CONF）
-// 後綴猜測（同 qw_engine_generate_ex 的 prompt lookup）：最近 3 個 token 在前文出現過時，提出前文接在後面的（最多 7 個）。
+// 後綴猜測（同 sm_engine_generate_ex 的 prompt lookup）：最近 3 個 token 在前文出現過時，提出前文接在後面的（最多 7 個）。
 // 回傳個數，*mlen = 匹配長度
 static int suffix_draft(const int32_t *seq, int ns, int32_t *sf, int *mlen) {
     int best_i = -1, best_m = 0, ks = 0;
@@ -2036,12 +2036,12 @@ static int vspec_round(job **bj, int nb, job **out) {
     int32_t anc[8], dr[8][8], toks[8];
     float pp[8][8];
     for (int i = 0; i < nb; i++) if (!bj[i]->hasd) { need[nn] = bj[i]->sid; anc[nn++] = bj[i]->last; }
-    if (nn && qw_engine_par_vdraft(E, need, anc, nn)) return -1;
+    if (nn && sm_engine_par_vdraft(E, need, anc, nn)) return -1;
     int rows = nb;
     for (int i = 0; i < nb; i++) {
         bj[i]->hasd = true;
         sids[i] = bj[i]->sid;
-        const int m = qw_engine_par_draft(E, sids[i], dr[i], pp[i]);
+        const int m = sm_engine_par_draft(E, sids[i], dr[i], pp[i]);
         int k = 0;
         while (k < m && k < 7 && (k == 0 || pp[i][k] >= vs_conf)) k++;
         // 後綴：照抄（匹配 ≥ 20 且給得出 7 個）、或比 DFlash2 長且（匹配 ≥ 8、DFlash2 沒把握、或第一個一致）時改用（同單獨推測解碼）
@@ -2065,9 +2065,9 @@ static int vspec_round(job **bj, int nb, job **out) {
         toks[r++] = bj[i]->last;
         for (int t = 0; t < nd[i]; t++) toks[r++] = dr[i][t];
     }
-    const double t0 = qw_now();
+    const double t0 = sm_now();
     double gms = 0;
-    const float *lg = qw_engine_par_vstep(E, sids, n, toks, nb, &gms);
+    const float *lg = sm_engine_par_vstep(E, sids, n, toks, nb, &gms);
     if (!lg) return -1;
     int acc[8], r0[8];
     int32_t nx[8];
@@ -2077,9 +2077,9 @@ static int vspec_round(job **bj, int nb, job **out) {
     job **bjp = bj;
     #pragma omp parallel for schedule(dynamic, 1) // qwenark: dispatch_apply → OpenMP
     for (int i = 0; i < nb; i++)
-        accp[i] = qw_engine_spec_accept(lg + (size_t)r0p[i] * QW_VOCAB, drp[i], ndp[i], &bjp[i]->gp, &bjp[i]->rng, &nxp[i]);
-    if (qw_engine_par_vaccept(E, acc, nx)) return -1;
-    const double dt = (qw_now() - t0) * 1e3;
+        accp[i] = sm_engine_spec_accept(lg + (size_t)r0p[i] * SM_VOCAB, drp[i], ndp[i], &bjp[i]->gp, &bjp[i]->rng, &nxp[i]);
+    if (sm_engine_par_vaccept(E, acc, nx)) return -1;
+    const double dt = (sm_now() - t0) * 1e3;
     int ntok = 0, no = 0;
     for (int i = 0; i < nb; i++) ntok += acc[i] + 1;
     if (dt > 0 && !bsw) vs_rate[nb] = ema(vs_rate[nb], ntok * 1e3 / dt, 0.1);
@@ -2089,34 +2089,34 @@ static int vspec_round(job **bj, int nb, job **out) {
     if (prof) { static int c = 0; if (++c % 20 == 0) fprintf(stderr, "[parv] B=%d %d 列：%.1f ms、%d 個 token（%.0f tok/s，GPU 驗證 %.1f ms）\n", nb, r, dt, ntok, ntok * 1e3 / dt, gms); }
     for (int i = 0; i < nb; i++) {
         job *j = bj[i];
-        if (qw_engine_par_bad(E, j->sid)) { par_fail(j, 500, NF_MSG); continue; }
+        if (sm_engine_par_bad(E, j->sid)) { par_fail(j, 500, NF_MSG); continue; }
         j->brounds++;
         j->bacc += acc[i];
         bool alive = true;
         for (int t = 0; t < acc[i] && alive; t++) alive = par_emit(j, dr[i][t]);
         if (alive) alive = par_emit(j, nx[i]);
-        if (alive && j->np + j->got + 10 >= CTX) { par_done(j, QW_FIN_CTX); alive = false; }
+        if (alive && j->np + j->got + 10 >= CTX) { par_done(j, SM_FIN_CTX); alive = false; }
         if (alive) out[no++] = j;
     }
     return no;
 }
-// 並發 MTP 推測解碼一輪（qw_engine_par_mtp，Qwen4）：每個對話送出這輪產生的 1…8 個 token。中途停下的（停止 token、上限、
+// 並發 MTP 推測解碼一輪（sm_engine_par_mtp，Qwen4）：每個對話送出這輪產生的 1…8 個 token。中途停下的（停止 token、上限、
 // 思考收尾、斷線）在 par_done / leave_batch 先把 engine 的狀態退回到停下的地方（j->mtk）。回傳還在 batch 的個數（−1 = engine 失敗）
 static int mtp_round(job **bj, int nb, job **out) {
-    int sids[QW_PAR_MAX], n[QW_PAR_MAX];
-    int32_t toks[QW_PAR_MAX], o[QW_PAR_MAX][8];
-    const qw_gen *g[QW_PAR_MAX];
-    unsigned long long *rg[QW_PAR_MAX];
+    int sids[SM_PAR_MAX], n[SM_PAR_MAX];
+    int32_t toks[SM_PAR_MAX], o[SM_PAR_MAX][8];
+    const sm_gen *g[SM_PAR_MAX];
+    unsigned long long *rg[SM_PAR_MAX];
     for (int i = 0; i < nb; i++) {
         sids[i] = bj[i]->sid;
         toks[i] = bj[i]->last;
         g[i] = &bj[i]->gp;
         rg[i] = &bj[i]->rng;
     }
-    const double t0 = qw_now();
+    const double t0 = sm_now();
     double gms = 0;
-    if (qw_engine_par_mtp(E, sids, toks, nb, g, rg, o, n, &gms)) return -1;
-    const double dt = (qw_now() - t0) * 1e3;
+    if (sm_engine_par_mtp(E, sids, toks, nb, g, rg, o, n, &gms)) return -1;
+    const double dt = (sm_now() - t0) * 1e3;
     int ntok = 0, no = 0;
     for (int i = 0; i < nb; i++) ntok += n[i];
     if (dt > 0 && !bsw) mt_rate[nb] = ema(mt_rate[nb], ntok * 1e3 / dt, 0.1);
@@ -2136,7 +2136,7 @@ static int mtp_round(job **bj, int nb, job **out) {
         }
         if (!alive) continue; // 結束的不能再碰（連線執行緒會釋放）；思考收尾的已經離開 batch（mtk 歸零了）
         j->mtk = 0;
-        if (j->np + j->got + 10 >= CTX) { par_done(j, QW_FIN_CTX); continue; }
+        if (j->np + j->got + 10 >= CTX) { par_done(j, SM_FIN_CTX); continue; }
         out[no++] = j;
     }
     return no;
@@ -2151,9 +2151,9 @@ static bool pick_alt(int nb, const double *ar, const double *pr, int *cnt, int *
     int k = nb;
     if (a <= 0 || p <= 0) {
         k = 0;
-        for (int d = 1; !k && d < QW_PAR_MAX; d++) {
+        for (int d = 1; !k && d < SM_PAR_MAX; d++) {
             if (nb - d >= 1 && ar[nb - d] > 0 && pr[nb - d] > 0) k = nb - d;
-            else if (nb + d <= QW_PAR_MAX && ar[nb + d] > 0 && pr[nb + d] > 0) k = nb + d;
+            else if (nb + d <= SM_PAR_MAX && ar[nb + d] > 0 && pr[nb + d] > 0) k = nb + d;
         }
         a = k ? ar[k] : 1;
         p = k ? pr[k] : 0;
@@ -2178,22 +2178,22 @@ static int MEM_LEVEL_MIN = 20;
 static void mem_guard(job **act, int na) {
     unsigned long long busy = 0;
     for (int i = 0; i < na; i++) busy |= 1ull << act[i]->sid;
-    if (qw_engine_par_mem(E) > SLOT_BUDGET) { // 先縮閒置 slot 的 KV 容量（不丟快取的內容），還是超過才整組釋放
-        const size_t f = qw_engine_par_shrink(E, busy);
+    if (sm_engine_par_mem(E) > SLOT_BUDGET) { // 先縮閒置 slot 的 KV 容量（不丟快取的內容），還是超過才整組釋放
+        const size_t f = sm_engine_par_shrink(E, busy);
         if (f) { fprintf(stderr, "[mem] slot 超過 %.1f GB：縮小閒置 slot 的 KV，放掉 %.2f GB\n", SLOT_BUDGET / 1e9, f / 1e9); diag_mem("[mem] 縮小 KV 之後"); }
     }
-    const int n = qw_engine_par_trim(E, busy, SLOT_BUDGET, false);
-    st_mem = qw_engine_par_mem(E);
+    const int n = sm_engine_par_trim(E, busy, SLOT_BUDGET, false);
+    st_mem = sm_engine_par_mem(E);
     if (n) { fprintf(stderr, "[mem] slot 超過 %.1f GB：釋放 %d 組閒置的\n", SLOT_BUDGET / 1e9, n); diag_mem("[mem] 釋放 slot 之後"); }
     static double last;
-    if (qw_now() - last > 1) {
-        last = qw_now();
+    if (sm_now() - last > 1) {
+        last = sm_now();
         const int lvl = mem_level();
         if (lvl >= 0 && lvl < MEM_LEVEL_MIN) {
-            const size_t f = qw_engine_par_shrink(E, busy);
-            if (f) { fprintf(stderr, "[mem] 系統可用記憶體 %d%%：縮小閒置 slot 的 KV，放掉 %.2f GB\n", lvl, f / 1e9); diag_mem("[mem] 縮小 KV 之後"); st_mem = qw_engine_par_mem(E); return; }
-            if (qw_engine_par_trim(E, busy, 0, true)) { fprintf(stderr, "[mem] 系統可用記憶體 %d%%：釋放一組閒置的 slot\n", lvl); diag_mem("[mem] 釋放 slot 之後"); }
-            st_mem = qw_engine_par_mem(E);
+            const size_t f = sm_engine_par_shrink(E, busy);
+            if (f) { fprintf(stderr, "[mem] 系統可用記憶體 %d%%：縮小閒置 slot 的 KV，放掉 %.2f GB\n", lvl, f / 1e9); diag_mem("[mem] 縮小 KV 之後"); st_mem = sm_engine_par_mem(E); return; }
+            if (sm_engine_par_trim(E, busy, 0, true)) { fprintf(stderr, "[mem] 系統可用記憶體 %d%%：釋放一組閒置的 slot\n", lvl); diag_mem("[mem] 釋放 slot 之後"); }
+            st_mem = sm_engine_par_mem(E);
         }
     }
 }
@@ -2207,7 +2207,7 @@ static bool want_slice(job **act, int n, bool cur) {
     }
     double rb = bat_rate[n];
     if (rb <= 0 && MTP) return false; // 並發 MTP 的速度估不出來：先一起跑、量到再比（以前用一起 decode 的成本估，3 個對話時選了輪流就一直不會量一起的）
-    if (rb <= 0) { const double c = qw_engine_par_cost(E, n); rb = c > 0 ? n * 1e3 / c : 0; }
+    if (rb <= 0) { const double c = sm_engine_par_cost(E, n); rb = c > 0 ? n * 1e3 / c : 0; }
     if (rs <= 0 || rb <= 0) return false; // 沒數字：一起（2 個以上通常比較快）
     return rs > rb * (cur ? 0.95 : 1.05);
 }
@@ -2225,7 +2225,7 @@ static struct {
     double queue_s;     // 排隊（收到 → engine 收進來）
     double tg0, pub_t;  // 第一個 token 的時間、got 更新的時間（這路的 decode 速度 = got ÷ (pub_t − tg0)，同請求結束時的算法）
     double ttft_s;      // 收到 → prompt 算完、第一個 token（< 0 = 還在 prefill）
-} st_job[QW_PAR_MAX];
+} st_job[SM_PAR_MAX];
 static int st_n;
 static const char *st_mode = "idle";
 static void st_publish(job **act, int na, const char *mode) {
@@ -2254,7 +2254,7 @@ static void st_publish(job **act, int na, const char *mode) {
         st_job[i].queue_s = j->t0 > 0 ? j->t0 - j->tc : 0;
         st_job[i].ttft_s = j->st.prompt ? (j->t0 - j->tc) + j->st.prefill_ms / 1e3 : j->t1st > 0 ? j->t1st - j->tc : -1;
         st_job[i].tg0 = j->st.prompt ? j->tg0 : j->t1st;
-        st_job[i].pub_t = qw_now();
+        st_job[i].pub_t = sm_now();
     }
     if (mode) st_mode = mode;
     pthread_mutex_unlock(&st_mu);
@@ -2279,7 +2279,7 @@ static void st_retire(job *j) {
 // 輪流推測解碼的一段可能很長（只有一個對話時直到結束）：生成的 token 數每 0.2 秒更新一次（dashboard 用 generated 的增量算即時輸出速度）
 static void st_live(job *j) {
     static double last;
-    const double now = qw_now();
+    const double now = sm_now();
     if (now - last < 0.2) return;
     last = now;
     pthread_mutex_lock(&st_mu);
@@ -2314,7 +2314,7 @@ static lt_day lt_days[LT_DAYS_MAX];                       // 依日期排序（�
 static int lt_nd;
 static double lt_up_t;       // 服務時間記到哪個時間點（unix 秒；0 = 還沒開始服務）
 static long long lt_last[6]; // 上次存檔時的 done / in / cached / out / cancel / err
-static double lt_last_t;     // 上次存檔的時間（qw_now）
+static double lt_last_t;     // 上次存檔的時間（sm_now）
 static double wall_now(void) {
     struct timeval tv;
     gettimeofday(&tv, NULL);
@@ -2399,7 +2399,7 @@ static lt_stats lt_now(void) { // base + 這次的數字
     s.out += __atomic_load_n(&st_out, __ATOMIC_RELAXED);
     s.cancel += __atomic_load_n(&st_cancel, __ATOMIC_RELAXED);
     s.err += __atomic_load_n(&st_err, __ATOMIC_RELAXED);
-    if (T_START > 0) s.uptime += qw_now() - T_START;
+    if (T_START > 0) s.uptime += sm_now() - T_START;
     return s;
 }
 static bool lt_num(const js *v, const char *k, long long *o) { // 非負整數欄位
@@ -2520,7 +2520,7 @@ static void lt_save(bool force) {
     lt_prune(w);
     const lt_stats s = lt_now();
     const long long cur[6] = {s.done, s.in, s.cached, s.out, s.cancel, s.err};
-    const double now = qw_now();
+    const double now = sm_now();
     if (force || memcmp(cur, lt_last, sizeof cur) || now - lt_last_t >= 600) {
         if (lt_write(LT_PATH, &s)) { memcpy(lt_last, cur, sizeof cur); lt_last_t = now; }
         else fprintf(stderr, "[stats] 寫不進 %s（%s）\n", LT_PATH, strerror(errno));
@@ -2536,7 +2536,7 @@ static void lt_init(const char *path) { // 載入；path NULL = 不保留
     const lt_stats b = lt_base;
     const long long l[6] = {b.done, b.in, b.cached, b.out, b.cancel, b.err};
     memcpy(lt_last, l, sizeof lt_last);
-    lt_last_t = qw_now();
+    lt_last_t = sm_now();
     if (had)
         fprintf(stderr, "[stats] 累計（%s）：%lld 個請求、prompt %lld 個 token、生成 %lld 個 token；%d 天的紀錄\n", LT_PATH, b.done, b.in, b.out, lt_nd);
 }
@@ -2572,16 +2572,16 @@ typedef struct {
     double t, dur, ttft, pf_ms, dec_ms; // t = 結束的 unix 時間；dur = 收到 → 結束；ttft < 0 = prompt 沒算完
 } rq_rec;
 enum { RQ_KEEP = 500, RQ_SHOW = 12 };
-static rq_rec rq_ring[RQ_KEEP], rq_slot[QW_PAR_MAX];
+static rq_rec rq_ring[RQ_KEEP], rq_slot[SM_PAR_MAX];
 static int rq_n, rq_pos;               // 保留幾筆、下一筆寫在哪
 static unsigned long long rq_slot_has; // 哪些 slot 有完成過的請求
 static pthread_mutex_t rq_mu = PTHREAD_MUTEX_INITIALIZER;
 static void rq_add(const job *j, bool dead) {
-    const qw_gen_stats *st = &j->st;
-    rq_rec r = {.id = j->id, .slot = PAR > 1 && j->sid >= 0 && j->sid < QW_PAR_MAX ? j->sid : -1, .np = j->np, .cached = st->cached,
+    const sm_gen_stats *st = &j->st;
+    rq_rec r = {.id = j->id, .slot = PAR > 1 && j->sid >= 0 && j->sid < SM_PAR_MAX ? j->sid : -1, .np = j->np, .cached = st->cached,
                 .gen = st->gen, .rounds = st->rounds + j->brounds, .acc = st->accepted + j->bacc,
-                .fin = dead ? 'd' : j->fin == QW_FIN_ERROR ? 'e' : j->fin == QW_FIN_LENGTH ? 'l' : j->fin == QW_FIN_CTX ? 'c' : 's',
-                .t = wall_now(), .dur = qw_now() - j->tc, .ttft = st->prompt ? (j->t0 > 0 ? j->t0 - j->tc : 0) + st->prefill_ms / 1e3 : -1,
+                .fin = dead ? 'd' : j->fin == SM_FIN_ERROR ? 'e' : j->fin == SM_FIN_LENGTH ? 'l' : j->fin == SM_FIN_CTX ? 'c' : 's',
+                .t = wall_now(), .dur = sm_now() - j->tc, .ttft = st->prompt ? (j->t0 > 0 ? j->t0 - j->tc : 0) + st->prefill_ms / 1e3 : -1,
                 .pf_ms = j->pfc_ms, .dec_ms = st->gen_ms};
     pthread_mutex_lock(&rq_mu);
     rq_ring[rq_pos] = r;
@@ -2617,7 +2617,7 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
     pthread_mutex_unlock(&st_mu);
     sb_printf(&o, "{\"version\":\"%s\",\"profile\":\"%s\",\"uptime_s\":%.0f,\"parallel\":%d,\"done\":%lld,\"prompt_tokens\":%lld,"
                   "\"cached_tokens\":%lld,\"output_tokens\":%lld,\"queued\":%d,\"cancelled\":%lld,\"errors\":%lld",
-              QW_VERSION, PROFILE, qw_now() - T_START, PAR, st_done, st_in, st_cached, out, queued, st_cancel, st_err);
+              SM_VERSION, PROFILE, sm_now() - T_START, PAR, st_done, st_in, st_cached, out, queued, st_cancel, st_err);
     // qwenark: 圖片輸入：能不能用、每張圖的 token 上限、收到的圖片數與它們佔的 token 數
     sb_printf(&o, ",\"vision\":{\"available\":%s,\"image_max_tokens\":%d,\"images\":%lld,\"image_tokens\":%lld,\"encoded\":%lld,\"cache_hits\":%lld}",
               VIS_OK ? "true" : "false", IMG_MAX_TOKENS, __atomic_load_n(&st_img, __ATOMIC_RELAXED), __atomic_load_n(&st_img_tok, __ATOMIC_RELAXED),
@@ -2625,16 +2625,16 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
     // 系統記憶體（dashboard 顯示 swap 警告）：mem_level = 可用 %（qwenark: MemAvailable / MemTotal），swap_used_gb = 已用 swap
     if (getenv("QW_VERIFY_REUSE")) { // 重用狀態的自我檢查（QW_VERIFY_REUSE）的累計
         int v[5];
-        qw_engine_par_verify_stats(E, v);
+        sm_engine_par_verify_stats(E, v);
         sb_printf(&o, ",\"verify\":{\"ok\":%d,\"tie\":%d,\"mismatch\":%d,\"skipped\":%d,\"pending\":%d}", v[0], v[1], v[2], v[3], v[4]);
     }
-    if (*SYS_CACHE_DIR) { // SSD 快取的累計（engine 的 qw_engine_dc_stats；每件事 log 也有一行 [ssd]）
-        long long d[QW_DC_NSTAT];
-        qw_engine_dc_stats(E, d);
+    if (*SYS_CACHE_DIR) { // SSD 快取的累計（engine 的 sm_engine_dc_stats；每件事 log 也有一行 [ssd]）
+        long long d[SM_DC_NSTAT];
+        sm_engine_dc_stats(E, d);
         sb_printf(&o, ",\"ssd\":{\"written\":%lld,\"write_gb\":%.2f,\"write_failed\":%lld,\"evict_unsaved\":%lld,\"read_hits\":%lld,\"read_tokens\":%lld,"
                       "\"read_gb\":%.2f,\"read_failed\":%lld,\"read_misses\":%lld,\"not_read\":%lld,\"deleted\":%lld,\"takeover_lost\":%lld}",
-                  d[QW_DC_WRITTEN], d[QW_DC_WRITE_BYTES] / 1e9, d[QW_DC_WRITE_FAILED], d[QW_DC_EVICT_UNSAVED], d[QW_DC_READ_HITS], d[QW_DC_READ_TOKENS],
-                  d[QW_DC_READ_BYTES] / 1e9, d[QW_DC_READ_FAILED], d[QW_DC_READ_MISSES], d[QW_DC_NOT_READ], d[QW_DC_DELETED], d[QW_DC_TAKEOVER_LOST]);
+                  d[SM_DC_WRITTEN], d[SM_DC_WRITE_BYTES] / 1e9, d[SM_DC_WRITE_FAILED], d[SM_DC_EVICT_UNSAVED], d[SM_DC_READ_HITS], d[SM_DC_READ_TOKENS],
+                  d[SM_DC_READ_BYTES] / 1e9, d[SM_DC_READ_FAILED], d[SM_DC_READ_MISSES], d[SM_DC_NOT_READ], d[SM_DC_DELETED], d[SM_DC_TAKEOVER_LOST]);
     }
     const int ml = mem_level();
     const double sw = swap_used_gb();
@@ -2692,7 +2692,7 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
                   __atomic_load_n(&st_coal_n, __ATOMIC_RELAXED));
         sb_printf(&o, ",\"mode\":\"%s\",\"slot_mem_gb\":%.2f,\"slot_budget_gb\":%.1f,\"active\":[", st_n ? st_mode : "idle", st_mem / 1e9,
                   SLOT_BUDGET / 1e9);
-        const double now = qw_now();
+        const double now = sm_now();
         for (int i = 0; i < st_n; i++) {
             sb_printf(&o, "%s{\"id\":%d,\"prompt\":%d,\"cached\":%d,\"prefilled\":%d,\"generated\":%d,\"state\":\"%s\",\"tps\":%.1f,\"age_s\":%.1f,\"prefill_left\":%d,\"follows\":%d,"
                           "\"slot\":%d,\"max_tokens\":%d,\"queue_s\":%.2f,\"rounds\":%d,\"accepted\":%d,",
@@ -2709,16 +2709,16 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
             sb_puts(&o, "}");
         }
         pthread_mutex_unlock(&st_mu);
-        sb_puts(&o, "],\"queue\":["); // 排隊中的（還沒有 slot）：最多 QW_PAR_MAX 個
+        sb_puts(&o, "],\"queue\":["); // 排隊中的（還沒有 slot）：最多 SM_PAR_MAX 個
         pthread_mutex_lock(&q_mu);
         int nq = 0;
-        for (const job *q = q_head; q && nq < QW_PAR_MAX; q = q->next, nq++)
+        for (const job *q = q_head; q && nq < SM_PAR_MAX; q = q->next, nq++)
             sb_printf(&o, "%s{\"id\":%d,\"prompt\":%d,\"wait_s\":%.1f}", nq ? "," : "", q->id, q->np, now - q->tc);
         pthread_mutex_unlock(&q_mu);
         sb_puts(&o, "],\"slots_last\":["); // 每個 KV slot 最後完成的請求
         pthread_mutex_lock(&rq_mu);
         bool first = true;
-        for (int k = 0; k < PAR && k < QW_PAR_MAX; k++) {
+        for (int k = 0; k < PAR && k < SM_PAR_MAX; k++) {
             if (!(rq_slot_has >> k & 1)) continue;
             if (!first) sb_puts(&o, ",");
             first = false;
@@ -2729,23 +2729,23 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
         sb_printf(&o, "],\"round\":{\"rows\":%d,\"mode\":\"%s\"}", __atomic_load_n(&st_rnd_rows, __ATOMIC_RELAXED),
                   rm == 1 ? "vspec" : rm == 2 ? "mtp" : rm == 3 ? "solo" : "decode");
         sb_printf(&o, ",\"rate\":{\"spec\":%.1f,\"prefill\":%.0f", spec_rate, pf_rate * 1e3);
-        for (int n = 2; n <= QW_PAR_MAX; n++) if (bat_rate[n] > 0) sb_printf(&o, ",\"batch%d\":%.1f", n, bat_rate[n]);
-        for (int n = 2; n <= QW_PAR_MAX; n++) if (rr_rate[n] > 0) sb_printf(&o, ",\"slice%d\":%.1f", n, rr_rate[n]);
+        for (int n = 2; n <= SM_PAR_MAX; n++) if (bat_rate[n] > 0) sb_printf(&o, ",\"batch%d\":%.1f", n, bat_rate[n]);
+        for (int n = 2; n <= SM_PAR_MAX; n++) if (rr_rate[n] > 0) sb_printf(&o, ",\"slice%d\":%.1f", n, rr_rate[n]);
         sb_printf(&o, "}");
     }
     sb_printf(&o, "}");
     respond(c, 200, "application/json", o.p, o.n);
     sb_free(&o);
 }
-static job *vw[QW_PAR_MAX]; // qwenark: 等圖片編碼的請求（engine 執行緒；已經離開佇列、還沒選 slot）
+static job *vw[SM_PAR_MAX]; // qwenark: 等圖片編碼的請求（engine 執行緒；已經離開佇列、還沒選 slot）
 static int nvw;
 static void *par_loop(void *arg) {
     (void)arg;
-    job *act[QW_PAR_MAX];
+    job *act[SM_PAR_MAX];
     int na = 0, rr = 0;
     bool slice = false;
-    int sids[QW_PAR_MAX];
-    int32_t toks[QW_PAR_MAX];
+    int sids[SM_PAR_MAX];
+    int32_t toks[SM_PAR_MAX];
     static int prof = -1;
     if (prof < 0) prof = getenv("QW_PAR_PROF") != NULL;
     double mode_t = 0;              // 上一次換做法的時間（MODE_HOLD_S）
@@ -2753,8 +2753,8 @@ static void *par_loop(void *arg) {
     double rr_ms = 0;
     void *pool = NULL;
     for (;;) {
-        qw_pool_pop(pool); // 每輪一個 autorelease pool（迴圈裡有 continue：在下一輪開頭清上一輪的）
-        pool = qw_pool_push();
+        sm_pool_pop(pool); // 每輪一個 autorelease pool（迴圈裡有 continue：在下一輪開頭清上一輪的）
+        pool = sm_pool_push();
         for (int i = 0; i < nrejoin; i++) act[na++] = rejoin[i]; // 思考收尾後重新加入
         nrejoin = 0;
         { // 用戶端斷線（連線執行緒偵測到）：結束這個請求，GPU 不再為它算、slot 放出來
@@ -2766,24 +2766,24 @@ static void *par_loop(void *arg) {
                         j->pfing ? "分段 prefill 中" : j->pfy ? "prefill 讓出中" : j->inb ? "一起 decode 中" : "輪流中", j->got);
                 // 分段 prefill 中途：slot 停在段界（狀態一致），在那裡記快照 → 用戶端重試同一個 prompt 時從這裡接著算
                 // （以前每次重試都從頭：實測同一個 31K 的 prompt 重試 11 次、每次重用 0）
-                if (j->pfing && j->pfd > 0 && j->sid >= 0 && qw_engine_par_snap(E, j->sid))
+                if (j->pfing && j->pfd > 0 && j->sid >= 0 && sm_engine_par_snap(E, j->sid))
                     fprintf(stderr, "[par] 記下分段 prefill 的進度（%d / %d 個 token）：重試時接著算\n", j->pfd, j->np);
-                par_done(j, QW_FIN_CALLBACK);
+                par_done(j, SM_FIN_CALLBACK);
             }
             na = keep;
         }
         par_na = na;
         if (!na) st_publish(act, 0, "idle");
-        if (!na && qw_engine_par_verify_pending(E) > 0) { // QW_VERIFY_REUSE：閒置時從頭重算一筆用過快取的 prompt 比對（一次一筆，之間看有沒有新請求）
+        if (!na && sm_engine_par_verify_pending(E) > 0) { // QW_VERIFY_REUSE：閒置時從頭重算一筆用過快取的 prompt 比對（一次一筆，之間看有沒有新請求）
             pthread_mutex_lock(&q_mu);
             const bool idle = !q_head;
             pthread_mutex_unlock(&q_mu);
-            if (idle && qw_engine_par_verify(E) >= 0) continue;
+            if (idle && sm_engine_par_verify(E) >= 0) continue;
         }
         pthread_mutex_lock(&q_mu);
         while (!na && !q_head && !nvw) pthread_cond_wait(&q_cv, &q_mu);
         if (!na && !nvw) burst_wait();
-        job *adm[QW_PAR_MAX];
+        job *adm[SM_PAR_MAX];
         int nadm = 0;
         while (q_head && na + nvw + nadm < PAR) {
             adm[nadm++] = q_head;
@@ -2793,7 +2793,7 @@ static void *par_loop(void *arg) {
         }
         pthread_mutex_unlock(&q_mu);
         { // qwenark: 帶圖片的請求先編碼（每圈推進一點，別人照常 decode / prefill）；都好了才選 slot、開始 prefill
-            job *in[2 * QW_PAR_MAX];
+            job *in[2 * SM_PAR_MAX];
             int nin = 0, keep = 0;
             for (int i = 0; i < nvw; i++) in[nin++] = vw[i];
             for (int k = 0; k < nadm; k++) in[nin++] = adm[k];
@@ -2801,7 +2801,7 @@ static void *par_loop(void *arg) {
             for (int i = 0; i < nin; i++) {
                 job *j = in[i];
                 if (!j->nvi) { adm[nadm++] = j; continue; }
-                if (conn_dead(j->c)) { par_done(j, QW_FIN_CALLBACK); continue; }
+                if (conn_dead(j->c)) { par_done(j, SM_FIN_CALLBACK); continue; }
                 int code = 0;
                 const int v = vis_step(j, &code);
                 if (v < 0) par_fail(j, code, j->vmsg);
@@ -2814,18 +2814,18 @@ static void *par_loop(void *arg) {
                 nanosleep(&ts, NULL);
             }
         }
-        const double t_it = qw_now();
+        const double t_it = sm_now();
         double pf_ms = 0; // 這一輪花在 prefill 的時間（輪流速度的實測扣掉）
         for (int k = 0; k < nadm; k++) { // 新請求：選 slot
             job *j = adm[k];
             { // 記憶體：執行中的對話各自長到 prompt + max_tokens 的上限，加上這一個，合計要在 SLOT_BUDGET 以內（閒置 slot 的快取由 mem_guard 讓出）；
               // 放不下就照順序留在佇列前頭等別人做完，單獨一個就放不下的回 400
                 const int cap = j->np + (j->gp.max_tokens > 0 ? j->gp.max_tokens : 0) + 24;
-                const size_t need = qw_engine_par_need(E, cap < CTX ? cap : CTX, na + 1);
+                const size_t need = sm_engine_par_need(E, cap < CTX ? cap : CTX, na + 1);
                 size_t use = 0;
                 for (int i = 0; i < na; i++) {
                     const int c = act[i]->np + (act[i]->gp.max_tokens > 0 ? act[i]->gp.max_tokens : 0) + 24;
-                    use += qw_engine_par_need(E, c < CTX ? c : CTX, na + 1);
+                    use += sm_engine_par_need(E, c < CTX ? c : CTX, na + 1);
                 }
                 if (need > SLOT_BUDGET) {
                     snprintf(j->vmsg, sizeof j->vmsg, "prompt + max_tokens needs %.1f GB of KV memory, over the server's slot memory limit (%.1f GB)",
@@ -2847,13 +2847,13 @@ static void *par_loop(void *arg) {
             }
             unsigned long long busy = 0;
             for (int i = 0; i < na; i++) busy |= 1ull << act[i]->sid;
-            j->t0 = j->tg0 = qw_now();
+            j->t0 = j->tg0 = sm_now();
             j->rng = j->gp.seed ? j->gp.seed : 0x1234567ull;
-            if (conn_dead(j->c)) { par_done(j, QW_FIN_CALLBACK); continue; } // 排隊時就斷線了
-            j->sid = qw_engine_par_pick(E, j->ids, j->np, busy);
+            if (conn_dead(j->c)) { par_done(j, SM_FIN_CALLBACK); continue; } // 排隊時就斷線了
+            j->sid = sm_engine_par_pick(E, j->ids, j->np, busy);
             if (j->sid < 0) { par_fail(j, 529, "overloaded: no free KV slot"); continue; }
-            qw_engine_par_tag(E, j->sid, j->id);
-            if (j->gp.max_tokens <= 0) { par_done(j, QW_FIN_LENGTH); continue; }
+            sm_engine_par_tag(E, j->sid, j->id);
+            if (j->gp.max_tokens <= 0) { par_done(j, SM_FIN_LENGTH); continue; }
             act[na++] = j;
         }
         par_na = na;
@@ -2867,8 +2867,8 @@ static void *par_loop(void *arg) {
         { // 兩段之間至少讓其他對話生成 max(上一段的時間, DEC_MIN_MS)（pf_gap_ms；沒有別人可以生成時直接下一段）
             int nready = 0;
             for (int i = 0; i < na; i++) nready += !act[i]->pfing;
-            const bool go = nready == 0 || (qw_now() - pf_last) * 1e3 >= pf_gap_ms();
-            const double now = qw_now();
+            const bool go = nready == 0 || (sm_now() - pf_last) * 1e3 >= pf_gap_ms();
+            const double now = sm_now();
             coal_plan(act, na); // 前綴相同的：誰等誰、誰可以複製了
             if (CB) { // 連續批次：新的 prompt 先還原快取的前綴（之後隨 decode 每步算一段）；其他的（前綴合併）照舊分段
                 int keep = 0;
@@ -2879,7 +2879,7 @@ static void *par_loop(void *arg) {
                 }
                 na = keep;
             }
-            job *oj[QW_PAR_MAX];
+            job *oj[SM_PAR_MAX];
             int no = 0;
             for (int i = 0; i < na; i++) if (!cb_ok(act[i])) oj[no++] = act[i];
             job *pj = go ? pf_pick(oj, no, now) : NULL;
@@ -2888,23 +2888,23 @@ static void *par_loop(void *arg) {
             for (int i = 0; pj && !pj->coal_copy && i < na; i++)
                 if (cb_ok(act[i]) && act[i]->cbs && act[i]->np - act[i]->pfd < pj->np - pj->pfd) pj = NULL;
             const bool ok = !pj || pf_chunk(pj);
-            if (pj) { pf_last = qw_now(); pf_ms += (pf_last - now) * 1e3; }
+            if (pj) { pf_last = sm_now(); pf_ms += (pf_last - now) * 1e3; }
             int keep = 0;
             for (int i = 0; i < na; i++)
                 if (ok || act[i] != pj) act[keep++] = act[i];
             na = keep;
         }
-        job *rd[QW_PAR_MAX]; // 可以生成的（不在分段 prefill 中）
+        job *rd[SM_PAR_MAX]; // 可以生成的（不在分段 prefill 中）
         int nr = 0, ncb = 0;
         for (int i = 0; i < na; i++) if (!act[i]->pfing) rd[nr++] = act[i];
         for (int i = 0; i < na; i++) ncb += cb_ok(act[i]) && act[i]->cbs;
         if (!nr && !ncb) continue;
         bool s2 = nr ? want_slice(rd, nr, slice) : false;
         // 換做法之後至少維持 MODE_HOLD_S 秒（只有一個對話、或超過 SLICE_MAX_N 個時照規則直接換）
-        if (s2 != slice && nr > 1 && nr <= SLICE_MAX_N && qw_now() - mode_t < MODE_HOLD_S) s2 = slice;
+        if (s2 != slice && nr > 1 && nr <= SLICE_MAX_N && sm_now() - mode_t < MODE_HOLD_S) s2 = slice;
         st_publish(act, na, s2 ? "spec" : "batch");
         if (s2 != slice) {
-            mode_t = qw_now();
+            mode_t = sm_now();
             if (nr > 1) fprintf(stderr, "[par] %d 個對話：改成%s\n", nr, s2 ? "輪流推測解碼" : "一起 decode");
         }
         slice = s2;
@@ -2913,7 +2913,7 @@ static void *par_loop(void *arg) {
             for (int i = 0; i < nr; i++) if (rd[i]->inb) leave_batch(rd[i]);
             // 連續批次的 prompt：同一起 decode 的節奏（兩段之間至少 pf_gap_ms），段與段之間推測解碼跑一個時間片（par_pfwait：約 pf_gap_ms）。
             // 以前有 prompt 在連續批次 prefill 時一律改成一起 decode：只有一個對話在生成時也是 B = 1（約 35–50 tok/s，推測解碼約 70）
-            if (ncb && (qw_now() - pf_last) * 1e3 >= pf_gap_ms()) pf_ms += cb_step(act, &na, nr, prof);
+            if (ncb && (sm_now() - pf_last) * 1e3 >= pf_gap_ms()) pf_ms += cb_step(act, &na, nr, prof);
             job *j = rd[rr % nr];
             rr = rr % nr + 1;
             __atomic_store_n(&st_rnd_rows, 1, __ATOMIC_RELAXED);
@@ -2927,7 +2927,7 @@ static void *par_loop(void *arg) {
             par_pfwait = false;
             if (nr > 1) { // 輪流的總速度：牆鐘（含切換、快照、排程），扣掉 prefill；每量滿 1 秒更新一次
                 rr_tok += ng;
-                rr_ms += (qw_now() - t_it) * 1e3 - pf_ms - spf;
+                rr_ms += (sm_now() - t_it) * 1e3 - pf_ms - spf;
                 if (rr_ms >= 1000) {
                     rr_rate[nr] = ema(rr_rate[nr], rr_tok * 1e3 / rr_ms, 0.3);
                     if (prof) fprintf(stderr, "[par] 輪流 %d 個：實測 %.1f tok/s（%d 個 token / %.0f ms）\n", nr, rr_tok * 1e3 / rr_ms, rr_tok, rr_ms);
@@ -2942,7 +2942,7 @@ static void *par_loop(void *arg) {
             }
             continue;
         }
-        job *pf[QW_PAR_MAX], *bj[QW_PAR_MAX]; // 一起 decode：還沒加入的先接上（結束的請求之後不能再碰：連線執行緒會釋放）
+        job *pf[SM_PAR_MAX], *bj[SM_PAR_MAX]; // 一起 decode：還沒加入的先接上（結束的請求之後不能再碰：連線執行緒會釋放）
         int npf = 0, nb = 0;
         for (int i = 0; i < na; i++) if (act[i]->pfing) pf[npf++] = act[i];
         for (int i = 0; i < nr; i++) {
@@ -2959,7 +2959,7 @@ static void *par_loop(void *arg) {
             if (getenv("QW_DF_CONF")) vs_conf = atof(getenv("QW_DF_CONF"));
         }
         // 一起推測解碼 / 並發 MTP vs 一起 decode：照實測選快的（pick_alt）
-        static int vs_cnt[QW_PAR_MAX + 1], vs_cur[QW_PAR_MAX + 1], mt_cnt[QW_PAR_MAX + 1], mt_cur[QW_PAR_MAX + 1];
+        static int vs_cnt[SM_PAR_MAX + 1], vs_cur[SM_PAR_MAX + 1], mt_cnt[SM_PAR_MAX + 1], mt_cur[SM_PAR_MAX + 1];
         bool use_vs = !ncb && vs_on > 0 && nb >= 2 && nb <= VS_MAX && pick_alt(nb, vs_rate, pl_rate, &vs_cnt[nb], &vs_cur[nb], "一起推測解碼");
         bool use_mt = false;
         // 有 prompt 在連續批次 prefill 時也可以用並發 MTP：prefill 的段照時間排（兩段之間 pf_gap_ms），MTP 一輪比較長不會讓 prefill 晚做完
@@ -2982,30 +2982,30 @@ static void *par_loop(void *arg) {
             fprintf(stderr, "[par] 一起推測解碼不能用（沒有 DFlash2）：改回一起 decode\n");
             vs_on = 0; // 失敗只會在第一次（engine 不支援）發生，狀態沒有動過
         }
-        int32_t nx[QW_PAR_MAX]; // 一起 decode：裝置上取樣的下一個 token
-        const qw_gen *gv[QW_PAR_MAX];
-        unsigned long long *rv[QW_PAR_MAX];
+        int32_t nx[SM_PAR_MAX]; // 一起 decode：裝置上取樣的下一個 token
+        const sm_gen *gv[SM_PAR_MAX];
+        unsigned long long *rv[SM_PAR_MAX];
         for (int i = 0; i < nb; i++) { sids[i] = bj[i]->sid; toks[i] = bj[i]->last; gv[i] = &bj[i]->gp; rv[i] = &bj[i]->rng; bj[i]->hasd = false; }
-        qw_engine_par_keepdf(E, vs_on > 0 && nb >= 2 && nb <= VS_MAX);
-        double ts0 = qw_now();
+        sm_engine_par_keepdf(E, vs_on > 0 && nb >= 2 && nb <= VS_MAX);
+        double ts0 = sm_now();
         double gms = 0;
         bool ok; // 一起 decode 成功
         // 連續批次（kpf）：各 prompt 的下一段合成一次多序列 prefill（剩最少的先），之後照常一起 decode；有人在 decode 時
         // 兩段之間至少隔 pf_gap_ms（這段時間只 decode），沒有人在 decode 時每輪一段
-        if (ncb && (!nb || (qw_now() - pf_last) * 1e3 >= pf_gap_ms())) {
+        if (ncb && (!nb || (sm_now() - pf_last) * 1e3 >= pf_gap_ms())) {
             cb_step(act, &na, nb, prof);
             if (!nb) continue;
-            ts0 = qw_now();
-            ok = !use_mt && !qw_engine_par_decode(E, sids, toks, nb, gv, rv, nx, &gms);
-        } else ok = !use_mt && !qw_engine_par_decode(E, sids, toks, nb, gv, rv, nx, &gms);
+            ts0 = sm_now();
+            ok = !use_mt && !sm_engine_par_decode(E, sids, toks, nb, gv, rv, nx, &gms);
+        } else ok = !use_mt && !sm_engine_par_decode(E, sids, toks, nb, gv, rv, nx, &gms);
         if (use_mt) { // 並發 MTP：取樣在裝置上，送出在 mtp_round 裡
-            job *alive[QW_PAR_MAX];
+            job *alive[SM_PAR_MAX];
             const int no = mtp_round(bj, nb, alive);
             if (no < 0) for (int i = 0; i < nb; i++) par_fail(bj[i], 500, srv_eng_err(bj[i]->sid, "inference engine error (batch MTP)"));
             for (int i = 0; i < no; i++) act[na++] = alive[i];
             continue;
         }
-        const double dt = (qw_now() - ts0) * 1e3;
+        const double dt = (sm_now() - ts0) * 1e3;
         if (ok && dt > 0 && !bsw) {
             pl_rate[nb] = ema(pl_rate[nb], nb * 1e3 / dt, 0.1);
             bat_rate[nb] = bat_best(nb);
@@ -3014,8 +3014,8 @@ static void *par_loop(void *arg) {
         for (int i = 0; i < nb; i++) {
             job *j = bj[i];
             if (!ok) { par_fail(j, 500, srv_eng_err(j->sid, "inference engine error (batch decode)")); continue; }
-            if (qw_engine_par_bad(E, j->sid)) { par_fail(j, 500, NF_MSG); continue; }
-            if (j->np + j->got + 2 >= CTX) { par_done(j, QW_FIN_CTX); continue; }
+            if (sm_engine_par_bad(E, j->sid)) { par_fail(j, 500, NF_MSG); continue; }
+            if (j->np + j->got + 2 >= CTX) { par_done(j, SM_FIN_CTX); continue; }
             if (par_emit(j, nx[i])) act[na++] = j;
         }
     }
@@ -3035,7 +3035,7 @@ static bool q_cancel(job *j) {
         }
     pthread_mutex_unlock(&q_mu);
     if (got) {
-        j->fin = QW_FIN_CALLBACK;
+        j->fin = SM_FIN_CALLBACK;
         atomic_store(&j->done, true);
         fprintf(stderr, "[par] 用戶端斷線：取消排隊中的請求（prompt %d）\n", j->np);
     }
@@ -3045,7 +3045,7 @@ static bool q_cancel(job *j) {
 // （只有自己很長時照收：拒絕也不會變快）。*ra = retry-after 秒數（前面的大約要多久，2…60），*est / *ahead = 預估（秒）
 static bool adm_reject(const job *j, int *ra, double *est, double *ahead) {
     if (MAX_WAIT_S <= 0) return false;
-    int rem[QW_PAR_MAX + QUEUE_MAX], n = 0;
+    int rem[SM_PAR_MAX + QUEUE_MAX], n = 0;
     bool dec = false;
     pthread_mutex_lock(&st_mu);
     for (int i = 0; i < st_n; i++) {
@@ -3054,11 +3054,11 @@ static bool adm_reject(const job *j, int *ra, double *est, double *ahead) {
     }
     pthread_mutex_unlock(&st_mu);
     pthread_mutex_lock(&q_mu);
-    for (const job *q = q_head; q && n < QW_PAR_MAX + QUEUE_MAX; q = q->next) rem[n++] = q->est_new;
+    for (const job *q = q_head; q && n < SM_PAR_MAX + QUEUE_MAX; q = q->next) rem[n++] = q->est_new;
     pthread_mutex_unlock(&q_mu);
     *est = wait_est(rem, n, j->est_new, dec, pf_rate, ahead);
     if (*est <= MAX_WAIT_S || *ahead < 1) return false;
-    if (rej_overdue(ids_hash(j->ids, j->np), qw_now(), 2 * MAX_WAIT_S)) {
+    if (rej_overdue(ids_hash(j->ids, j->np), sm_now(), 2 * MAX_WAIT_S)) {
         fprintf(stderr, "[par] 預估 %.0f 秒，但這個 prompt 已經被拒絕超過 %.0f 秒：照收\n", *est, 2 * MAX_WAIT_S);
         return false;
     }
@@ -3126,7 +3126,7 @@ static void handle_count(conn *c, const char *body, size_t blen) {
     int np;
     if (!r.nimg) {
         tok_lock(); // engine 執行緒同時在 decode（tokenizer 有共用的快取）
-        np = qw_tok_encode(TK, prompt.p, prompt.n, NULL, 0);
+        np = sm_tok_encode(TK, prompt.p, prompt.n, NULL, 0);
         tok_unlock();
     } else { // qwenark: 圖片：每張 N + 2 個（N 由檔頭算，不必解碼像素）
         const int n = r.nimg;
@@ -3224,7 +3224,7 @@ int main(int argc, char **argv) {
     const char *host = "127.0.0.1", *cache_dir = "cache"; // 持久化前綴快取（SSD），"" = 不用
     const char *stats_file = NULL; // 累計數字的檔案：NULL = cache_dir/stats.json（cache_dir 是 "" 時不保留），"" = 不保留
     for (int i = 1; i < argc; i++)
-        if (!strcmp(argv[i], "--version")) { printf("qwenark %s\n", QW_VERSION); return 0; }
+        if (!strcmp(argv[i], "--version")) { printf("qwenark %s\n", SM_VERSION); return 0; }
     for (int i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
             printf("qwenark %s: Anthropic / OpenAI compatible server for Qwen4-35B-A3B on DGX Spark (GB10)\n\n"
@@ -3243,7 +3243,7 @@ int main(int argc, char **argv) {
                    "  --image-max-pixels N  source pixels per image, width x height (default 89478485)\n"
                    "  --max-body-mb N       request body size, inline images included (default 256)\n\n"
                    "endpoints: POST /v1/messages, /v1/messages/count_tokens, /v1/chat/completions; GET /v1/models, /health, /status[?days=N], /dashboard\n",
-                   QW_VERSION, IMG_MAX_TOKENS_DEF);
+                   SM_VERSION, IMG_MAX_TOKENS_DEF);
             return 0;
         }
     for (int i = 1; i < argc; i++) {
@@ -3253,7 +3253,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "⚠️  %s 沒有作用（qwental 的選項，CUDA engine 沒有實作），忽略\n", argv[i]);
             continue;
         }
-        if (!strcmp(argv[i], "--parallel") && (i + 1 >= argc || argv[i + 1][0] < '0' || argv[i + 1][0] > '9')) { PAR = 16; continue; } // 不給數字：上限 16，實際幾路照當下請求數（要更多就給數字，最多 QW_PAR_MAX）
+        if (!strcmp(argv[i], "--parallel") && (i + 1 >= argc || argv[i + 1][0] < '0' || argv[i + 1][0] > '9')) { PAR = 16; continue; } // 不給數字：上限 16，實際幾路照當下請求數（要更多就給數字，最多 SM_PAR_MAX）
         if (i + 1 >= argc) break;
         if (!strcmp(argv[i], "--gguf")) { MODEL_DIR = argv[i + 1]; fprintf(stderr, "⚠️  --gguf 是舊選項，等同 --model %s\n", argv[i + 1]); }
         else if (!strcmp(argv[i], "--port")) port = atoi(argv[i + 1]);
@@ -3266,8 +3266,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--parallel")) PAR = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--image-max-tokens")) { // qwenark: 圖片
             IMG_MAX_TOKENS = atoi(argv[i + 1]);
-            if (IMG_MAX_TOKENS < QW_VIS_MIN_TOKENS || IMG_MAX_TOKENS > QW_VIS_MAX_TOKENS) {
-                fprintf(stderr, "❌ --image-max-tokens 要在 %d…%d 之間\n", QW_VIS_MIN_TOKENS, QW_VIS_MAX_TOKENS);
+            if (IMG_MAX_TOKENS < SM_VIS_MIN_TOKENS || IMG_MAX_TOKENS > SM_VIS_MAX_TOKENS) {
+                fprintf(stderr, "❌ --image-max-tokens 要在 %d…%d 之間\n", SM_VIS_MIN_TOKENS, SM_VIS_MAX_TOKENS);
                 return 1;
             }
         } else if (!strcmp(argv[i], "--image-max-mb") || !strcmp(argv[i], "--max-body-mb")) {
@@ -3286,7 +3286,7 @@ int main(int argc, char **argv) {
     }
     // 預設：自動並發（上限 16）。≤ 8 個對話一起 decode 與單獨跑逐位元相同（README 的 Correctness）
     if (PAR < 0) PAR = 16;
-    if (PAR > QW_PAR_MAX) PAR = QW_PAR_MAX;
+    if (PAR > SM_PAR_MAX) PAR = SM_PAR_MAX;
     if (PAR > 1 && atoi(getenv("QW_SLOTS")) < PAR) { char v[8]; snprintf(v, sizeof v, "%d", PAR); setenv("QW_SLOTS", v, 1); } // 每個並發的對話一個 slot
     signal(SIGPIPE, SIG_IGN);
     diag_install(60); // diag：遺言 handler + atexit + 每 60 秒的記憶體紀錄（要在 lt_start 之前：它接手 SIGTERM / SIGINT）
@@ -3305,15 +3305,15 @@ int main(int argc, char **argv) {
     if (getenv("QW_PAR_CB")) CB = atoi(getenv("QW_PAR_CB")) > 0;
     if (getenv("QW_MAX_WAIT_S")) MAX_WAIT_S = atof(getenv("QW_MAX_WAIT_S"));
     if (getenv("QW_MEM_LEVEL_MIN")) MEM_LEVEL_MIN = atoi(getenv("QW_MEM_LEVEL_MIN"));
-    const double t0 = qw_now();
+    const double t0 = sm_now();
     CTX = ctx;
-    E = qw_engine_open(MODEL_DIR, ctx, err, sizeof err);
+    E = sm_engine_open(MODEL_DIR, ctx, err, sizeof err);
     if (!E) { fprintf(stderr, "❌ %s\n", err); return 1; }
     // 模型目錄的種類由 src/core/model.c 分辨（官方 Ultra 或 GGUF）。GGUF：tokenizer 用分類好的主檔（目錄裡還有 mtp-*.gguf、mmproj-*.gguf，
     // 不靠檔名順序找），模型名稱用主檔檔名
-    const qw_model *mm = qw_engine_model(E);
-    PROFILE = qw_engine_backend_name();
-    const bool gguf = mm->src == QW_SRC_GGUF;
+    const sm_model *mm = sm_engine_model(E);
+    PROFILE = sm_engine_backend_name();
+    const bool gguf = mm->src == SM_SRC_GGUF;
     if (gguf) {
         const char *b = strrchr(mm->gguf_path, '/');
         b = b ? b + 1 : mm->gguf_path;
@@ -3324,23 +3324,23 @@ int main(int argc, char **argv) {
         snprintf(MODEL_NAME, sizeof MODEL_NAME, "%s (GGUF, qwenark)", MODEL_ID);
         PROFILE = "gguf";
     }
-    TK = qw_tok_open_any(MODEL_DIR, gguf ? mm->gguf_path : NULL, err, sizeof err);
+    TK = sm_tok_open_any(MODEL_DIR, gguf ? mm->gguf_path : NULL, err, sizeof err);
     if (!TK) { fprintf(stderr, "❌ %s\n", err); return 1; }
-    IM_END = qw_tok_special(TK, "<|im_end|>");
-    EOT = qw_tok_special(TK, "<|endoftext|>");
+    IM_END = sm_tok_special(TK, "<|im_end|>");
+    EOT = sm_tok_special(TK, "<|endoftext|>");
     // qwenark: 圖片輸入（只看 vision 檔的檔頭；權重第一張圖才載入）。par_loop 還沒開：這裡就是 engine 執行緒
-    qw_vis_set_max_pixels(IMG_MAX_PIXELS); // probe / prep 之後只讀
-    VIS_OK = qw_engine_vis_available(E) && qw_tok_special(TK, "<|vision_start|>") >= 0 && qw_tok_special(TK, "<|vision_end|>") >= 0;
+    sm_vis_set_max_pixels(IMG_MAX_PIXELS); // probe / prep 之後只讀
+    VIS_OK = sm_engine_vis_available(E) && sm_tok_special(TK, "<|vision_start|>") >= 0 && sm_tok_special(TK, "<|vision_end|>") >= 0;
     if (VIS_OK) fprintf(stderr, "vision：可以收圖片（JPEG / PNG，每張最多 %d 個 token、%.0f MB、%lld 像素）\n", IMG_MAX_TOKENS, IMG_MAX_BYTES / 1048576.0, IMG_MAX_PIXELS);
     else fprintf(stderr, "vision：模型目錄沒有 vision 權重（*Vision.strata / mmproj-*.gguf）：帶圖片的請求回 400\n");
     { // 思考收尾的 token（</think> 是特殊 token，encode 會認出來）
-        const int nw = qw_tok_encode(TK, WRAP_TEXT, strlen(WRAP_TEXT), NULL, 0), nc = qw_tok_encode(TK, CLOSE_TEXT, strlen(CLOSE_TEXT), NULL, 0);
-        if (nw > 0 && nw <= (int)(sizeof WRAP_IDS / sizeof *WRAP_IDS)) NWRAP = qw_tok_encode(TK, WRAP_TEXT, strlen(WRAP_TEXT), WRAP_IDS, nw);
-        if (nc > 0 && nc <= (int)(sizeof CLOSE_IDS / sizeof *CLOSE_IDS)) NCLOSE = qw_tok_encode(TK, CLOSE_TEXT, strlen(CLOSE_TEXT), CLOSE_IDS, nc);
+        const int nw = sm_tok_encode(TK, WRAP_TEXT, strlen(WRAP_TEXT), NULL, 0), nc = sm_tok_encode(TK, CLOSE_TEXT, strlen(CLOSE_TEXT), NULL, 0);
+        if (nw > 0 && nw <= (int)(sizeof WRAP_IDS / sizeof *WRAP_IDS)) NWRAP = sm_tok_encode(TK, WRAP_TEXT, strlen(WRAP_TEXT), WRAP_IDS, nw);
+        if (nc > 0 && nc <= (int)(sizeof CLOSE_IDS / sizeof *CLOSE_IDS)) NCLOSE = sm_tok_encode(TK, CLOSE_TEXT, strlen(CLOSE_TEXT), CLOSE_IDS, nc);
     }
-    KPF = qw_engine_par_pf_max(E); // kpf：連續批次的 prefill 用多序列 kpf 的一段（qw_engine_par_pfstep）
-    MTP = PAR > 1 && qw_engine_par_mtp(E, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL) == 0;
-    qw_engine_set_cache_dir(E, cache_dir);
+    KPF = sm_engine_par_pf_max(E); // kpf：連續批次的 prefill 用多序列 kpf 的一段（sm_engine_par_pfstep）
+    MTP = PAR > 1 && sm_engine_par_mtp(E, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL) == 0;
+    sm_engine_set_cache_dir(E, cache_dir);
     SYS_CACHE_DIR = cache_dir;
     { // slot 的記憶體預算：QW_SLOT_MEM_GB，或「實體記憶體 − 權重檔 − 24 GB」（至少 4 GB；16 GB 時實測 swap 用滿）
         // 權重檔 = engine 實際開的檔：GGUF = 主檔 + MTP sidecar（主檔含留在 CPU 的 PLE 表）；
@@ -3356,58 +3356,58 @@ int main(int argc, char **argv) {
         SLOT_BUDGET = (size_t)((gb < 4 ? 4 : gb) * 1e9);
     }
     // qwenark: 後端還不能生成（M0 的 CUDA engine 是空殼）時跳過所有預熱；server 照常啟動，生成請求回報錯誤原因
-    const char *backend_err = qw_engine_backend_error(E);
+    const char *backend_err = sm_engine_backend_error(E);
     if (backend_err) fprintf(stderr, "⚠️  %s：跳過預熱，生成請求會回 500\n", backend_err);
     // 先跑一次短生成：把 prefill / 驗證用的 kernel 都編好
     if (!backend_err) {
         const int32_t w[4] = {760, 6511, 314, 9338};
-        qw_gen g = {.temperature = 0, .max_tokens = 4, .stop = NULL, .nstop = 0, .spec = !getenv("QW_NO_SPEC")};
-        qw_engine_generate_ex(E, w, 4, &g, NULL, NULL, NULL);
+        sm_gen g = {.temperature = 0, .max_tokens = 4, .stop = NULL, .nstop = 0, .spec = !getenv("QW_NO_SPEC")};
+        sm_engine_generate_ex(E, w, 4, &g, NULL, NULL, NULL);
         // 驗證 k 個 token 的 kernel 依 k（2…8）分別編譯（vk、dn / gh kernel、router），上面的短生成只用到其中幾個：
         // 每個寬度各驗證一次（同 run 的 QW_VB_BENCH 暖機），第一個推測解碼的請求就不必在中途編譯。QW_NO_VB_WARM=1 跳過。
-        // qw_engine_vb_bench 會改動目前位置之後的 KV / tok、DeltaNet / conv 的暫存狀態：之後 qw_engine_reset，
+        // sm_engine_vb_bench 會改動目前位置之後的 KV / tok、DeltaNet / conv 的暫存狀態：之後 sm_engine_reset，
         // 下一個請求不是從快照恢復（快照是另存的）就是從 0 開始，輸出不受影響
         if (g.spec && !getenv("QW_NO_VB_WARM")) {
-            const double tw = qw_now();
+            const double tw = sm_now();
             const int32_t vt[8] = {760, 6511, 314, 9338, 760, 6511, 314, 9338};
             int nk = 0;
-            for (int k = 2; k <= 8; k++) nk += qw_engine_vb_bench(E, vt, k, 1) > 0;
-            qw_engine_reset(E);
-            fprintf(stderr, "推測解碼驗證 kernel 預熱（%d 種寬度）%.1f 秒\n", nk, qw_now() - tw);
+            for (int k = 2; k <= 8; k++) nk += sm_engine_vb_bench(E, vt, k, 1) > 0;
+            sm_engine_reset(E);
+            fprintf(stderr, "推測解碼驗證 kernel 預熱（%d 種寬度）%.1f 秒\n", nk, sm_now() - tw);
         }
     }
     if (!backend_err && PAR > 1) { // 並發：slot 至少要有並發數那麼多；各個並發數的 kernel 先編好
-        const double tw = qw_now();
+        const double tw = sm_now();
         bool ok = true;
         int32_t w[4];
         int sids[8];
         const int WB = PAR < 8 ? PAR : 8; // 每步超過 8 個時分組，kernel 只到 8
-        const qw_gen wg = {.temperature = 0};
+        const sm_gen wg = {.temperature = 0};
         unsigned long long wr[8] = {0};
         for (int k = 0; k < WB && ok; k++) {
             for (int i = 0; i < 4; i++) w[i] = 760 + 13 * k + i;
             sids[k] = k;
             int d = 0;
             int32_t f;
-            if (!qw_engine_par_prefill_tok(E, k, w, 4, 0, &d, NULL, &wg, &wr[k], &f)) { ok = false; break; }
+            if (!sm_engine_par_prefill_tok(E, k, w, 4, 0, &d, NULL, &wg, &wr[k], &f)) { ok = false; break; }
         }
         int32_t t[8] = {0}, nx[8];
-        const qw_gen *gv[8];
+        const sm_gen *gv[8];
         unsigned long long *rv[8];
         for (int k = 0; k < 8; k++) { gv[k] = &wg; rv[k] = &wr[k]; }
         for (int r = 0; r < 4 && ok; r++) // 第一次編 kernel，之後量各組大小一步的時間（排程與分組用）
             for (int k = 1; k <= WB; k++)
-                if (qw_engine_par_decode(E, sids, t, k, gv, rv, nx, NULL)) { ok = false; break; }
+                if (sm_engine_par_decode(E, sids, t, k, gv, rv, nx, NULL)) { ok = false; break; }
         if (!ok) { fprintf(stderr, "❌ 並發預熱失敗\n"); return 1; }
         fprintf(stderr, "並發最多 %d 個（自動選推測解碼或一起 decode）：kernel 預熱 %.1f 秒；一步 B=1 %.1f ms、B=%d %.1f ms；slot 記憶體上限 %.0f GB\n", PAR,
-                qw_now() - tw, qw_engine_par_cost(E, 1), WB, qw_engine_par_cost(E, WB), SLOT_BUDGET / 1e9);
+                sm_now() - tw, sm_engine_par_cost(E, 1), WB, sm_engine_par_cost(E, WB), SLOT_BUDGET / 1e9);
     }
     { // slot 預算與 MEM_LEVEL_MIN 要一致：slot 用滿預算時，系統可用記憶體還要在 MEM_LEVEL_MIN + 2 %（餘量給 host 端隨 slot 長的小東西）之上。
         // 否則 slot 還沒到預算、可用記憶體就先低於門檻，mem_guard 每秒放掉一組閒置的 slot，預算形同虛設
         // （Spark：權重 38.5 + PLE 表 21.8 GB 之後可用 61 GB，QW_SLOT_MEM_GB=40 用滿時只剩 16%）。預熱的 slot 還在，算回可用的
         plat_mem pm;
         if (plat_meminfo(&pm) && pm.total) {
-            const double room = (double)pm.avail + (double)qw_engine_par_mem(E) - (double)pm.total * (MEM_LEVEL_MIN + 2) / 100;
+            const double room = (double)pm.avail + (double)sm_engine_par_mem(E) - (double)pm.total * (MEM_LEVEL_MIN + 2) / 100;
             if (room < (double)SLOT_BUDGET) {
                 const size_t nb = (size_t)(room < 4e9 ? 4e9 : room);
                 fprintf(stderr, "[mem] slot 預算 %.1f GB 用滿時系統可用記憶體會低於 %d%%（現在可用 %.1f GB / %.1f GB）：slot 預算改成 %.1f GB\n",
@@ -3416,12 +3416,12 @@ int main(int argc, char **argv) {
             }
         }
     }
-    if (qw_gpu_keepalive_start(qw_engine_gpu(E))) // 預熱之後才開（載入期間一直有工作）
+    if (sm_gpu_keepalive_start(sm_engine_gpu(E))) // 預熱之後才開（載入期間一直有工作）
         fprintf(stderr, "GPU keep-alive：閒置時每 %s ms，最多 %s 秒（QW_GPU_KEEPALIVE_MS=0 關掉）\n",
                 getenv("QW_GPU_KEEPALIVE_MS") ? getenv("QW_GPU_KEEPALIVE_MS") : "250", getenv("QW_GPU_KEEPALIVE_WINDOW_S") ? getenv("QW_GPU_KEEPALIVE_WINDOW_S") : "120");
-    fprintf(stderr, "qwenark %s：模型載入與預熱 %.1f 秒，context %d%s%s%s，監聽 http://%s:%d\n", QW_VERSION, qw_now() - t0, ctx,
+    fprintf(stderr, "qwenark %s：模型載入與預熱 %.1f 秒，context %d%s%s%s，監聽 http://%s:%d\n", SM_VERSION, sm_now() - t0, ctx,
             gguf ? "，GGUF " : "", gguf ? mm->gguf_path : "", gguf && !mm->has_mtp ? "（沒有 MTP sidecar）" : "", host, port);
-    T_START = qw_now();
+    T_START = sm_now();
     lt_serving();
     const int ls = socket(AF_INET, SOCK_STREAM, 0);
     const int one = 1;

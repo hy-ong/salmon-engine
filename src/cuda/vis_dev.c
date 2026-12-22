@@ -29,8 +29,8 @@ typedef struct {
 } vspan;
 
 typedef struct {
-    const qw_vis *v;
-    qw_gpu *g;
+    const sm_vis *v;
+    sm_gpu *g;
     char *dev;
     vspan *sp;
     int nsp;
@@ -76,65 +76,65 @@ static ssize_t dread(lctx *c, void *buf, size_t len, uint64_t a0) {
 
 static void *lworker(void *arg) {
     lctx *c = arg;
-    qw_stream *s = qw_stream_new(c->g);
+    sm_stream *s = sm_stream_new(c->g);
     void *buf[NBUF] = {0}, *cbuf[NBUF] = {0};
-    qw_event *ev[NBUF] = {0};
+    sm_event *ev[NBUF] = {0};
     bool used[NBUF] = {0};
     double rs = 0, cs = 0;
     for (int i = 0; i < NBUF && s; i++) {
-        buf[i] = qw_host_alloc(c->g, c->chunk + 2 * DIO);
-        cbuf[i] = qw_host_alloc(c->g, c->chunk / 2 + 64);
-        ev[i] = qw_event_new(false);
-        if (!buf[i] || !cbuf[i] || !ev[i]) { lfail(c, "vision 載入：pinned buffer 配置失敗：%s", qw_gpu_error()); goto out; }
+        buf[i] = sm_host_alloc(c->g, c->chunk + 2 * DIO);
+        cbuf[i] = sm_host_alloc(c->g, c->chunk / 2 + 64);
+        ev[i] = sm_event_new(false);
+        if (!buf[i] || !cbuf[i] || !ev[i]) { lfail(c, "vision 載入：pinned buffer 配置失敗：%s", sm_gpu_error()); goto out; }
     }
-    if (!s) { lfail(c, "vision 載入：stream 建立失敗：%s", qw_gpu_error()); goto out; }
-    cudaStream_t cs_ = (cudaStream_t)qw_stream_native(s);
+    if (!s) { lfail(c, "vision 載入：stream 建立失敗：%s", sm_gpu_error()); goto out; }
+    cudaStream_t cs_ = (cudaStream_t)sm_stream_native(s);
     for (int k = 0;; k++) {
         if (atomic_load(&c->fail)) break;
         const int idx = atomic_fetch_add(&c->next, 1);
         if (idx >= c->nsp) break;
         const vspan *q = &c->sp[idx];
         const int b = k % NBUF;
-        if (used[b] && !qw_event_sync(ev[b])) { lfail(c, "vision 載入：%s", qw_gpu_error()); break; }
+        if (used[b] && !sm_event_sync(ev[b])) { lfail(c, "vision 載入：%s", sm_gpu_error()); break; }
         const uint64_t a0 = q->a / DIO * DIO, lead = q->a - a0;
         const size_t len = (size_t)((lead + (q->b - q->a) + DIO - 1) / DIO * DIO);
-        double t = qw_now();
+        double t = sm_now();
         const ssize_t got = dread(c, buf[b], len, a0);
-        rs += qw_now() - t;
+        rs += sm_now() - t;
         if (got < 0 || (uint64_t)got < lead + (q->b - q->a)) { lfail(c, "vision 載入：讀 %s 失敗（%s）", c->v->path, got < 0 ? strerror(errno) : "檔案太短"); break; }
         const uint8_t *hb = (const uint8_t *)buf[b] + lead;
-        t = qw_now();
+        t = sm_now();
         size_t cpos = 0;
         char msg[384];
         for (int j = 0; j < q->ns; j++) {
             const qv_sub *u = &c->sub[q->s0 + j];
             const size_t c0 = cpos;
-            if (!qw_vis_conv(u, hb, cbuf[b], &cpos, q->a, msg, sizeof msg, c->v->path)) { lfail(c, "%s", msg); goto out; }
+            if (!sm_vis_conv(u, hb, cbuf[b], &cpos, q->a, msg, sizeof msg, c->v->path)) { lfail(c, "%s", msg); goto out; }
             bool ok;
-            if (u->kind == QV_P_COPY) ok = qw_memcpy_h2d(s, c->dev + u->dev, hb + u->src, u->n);
-            else if (u->kind == QV_P_NARROW) ok = qw_memcpy_h2d(s, c->dev + u->dev, (uint8_t *)cbuf[b] + c0, u->n / 2);
+            if (u->kind == QV_P_COPY) ok = sm_memcpy_h2d(s, c->dev + u->dev, hb + u->src, u->n);
+            else if (u->kind == QV_P_NARROW) ok = sm_memcpy_h2d(s, c->dev + u->dev, (uint8_t *)cbuf[b] + c0, u->n / 2);
             else // PATCH：每 256 個值（一個 (o, c)）→ 映像 [o][c][t][256] 的 t 那一格（列距 1024 B）
                 ok = cudaMemcpy2DAsync(c->dev + u->dev, 2 * QV_PATCH * QV_PATCH * 2, (uint8_t *)cbuf[b] + c0, QV_PATCH * QV_PATCH * 2, QV_PATCH * QV_PATCH * 2,
                                        u->n / (QV_PATCH * QV_PATCH * 4), cudaMemcpyHostToDevice, cs_) == cudaSuccess;
-            if (!ok) { lfail(c, "vision 載入：H2D 失敗：%s", qw_gpu_error()); goto out; }
+            if (!ok) { lfail(c, "vision 載入：H2D 失敗：%s", sm_gpu_error()); goto out; }
         }
-        cs += qw_now() - t;
-        if (!qw_event_record(ev[b], s)) { lfail(c, "vision 載入：%s", qw_gpu_error()); break; }
+        cs += sm_now() - t;
+        if (!sm_event_record(ev[b], s)) { lfail(c, "vision 載入：%s", sm_gpu_error()); break; }
         used[b] = true;
     }
 out:
-    if (s && !qw_stream_sync(s)) lfail(c, "vision 載入：%s", qw_gpu_error());
+    if (s && !sm_stream_sync(s)) lfail(c, "vision 載入：%s", sm_gpu_error());
     pthread_mutex_lock(&c->mu);
     c->read_secs += rs, c->conv_secs += cs;
     pthread_mutex_unlock(&c->mu);
-    for (int i = 0; i < NBUF; i++) { qw_event_free(ev[i]); qw_host_free(c->g, buf[i]); qw_host_free(c->g, cbuf[i]); }
-    qw_stream_free(s);
+    for (int i = 0; i < NBUF; i++) { sm_event_free(ev[i]); sm_host_free(c->g, buf[i]); sm_host_free(c->g, cbuf[i]); }
+    sm_stream_free(s);
     return NULL;
 }
 
 // 計畫 → 讀取段：依檔案位置；空隙 ≤ GAP 就併、每段至多 chunk；大段在值 / 列的邊界切開。子段的 dev 是映像內的位移
 static void build_spans(lctx *c) {
-    const qw_vis *v = c->v;
+    const sm_vis *v = c->v;
     int cap_sp = 64, cap_sub = 64;
     c->sp = malloc(sizeof *c->sp * (size_t)cap_sp);
     c->sub = malloc(sizeof *c->sub * (size_t)cap_sub);
@@ -170,21 +170,21 @@ static int envi(const char *k, int def, int lo, int hi) {
     return x < lo ? lo : x > hi ? hi : x;
 }
 
-bool qw_vis_load(qw_gpu *g, const qw_vis *v, qw_dbuf *out, qv_load_stat *st, char *err, size_t errlen) {
+bool sm_vis_load(sm_gpu *g, const sm_vis *v, sm_dbuf *out, qv_load_stat *st, char *err, size_t errlen) {
     memset(out, 0, sizeof *out);
     qv_load_stat dummy;
     if (!st) st = &dummy;
     memset(st, 0, sizeof *st);
     st->threads = envi("QW_LOAD_THREADS", 4, 1, 32);
     const int chunk_mb = envi("QW_LOAD_CHUNK_MB", 8, 4, 256); // PATCH 一段 3.5 MB 要能放進一段
-    const double t0 = qw_now();
-    if (!qw_dbuf_new(g, v->bytes, out)) { ferr(err, errlen, "vision 載入：%s", qw_gpu_error()); return false; }
-    st->alloc_secs = qw_now() - t0;
+    const double t0 = sm_now();
+    if (!sm_dbuf_new(g, v->bytes, out)) { ferr(err, errlen, "vision 載入：%s", sm_gpu_error()); return false; }
+    st->alloc_secs = sm_now() - t0;
     { // tensor 之間的對齊空隙填 0（兩種來源的映像要逐位元相同；載入的段都在這之後的 stream 上）
-        qw_stream *zs = qw_stream_new(g);
-        const bool zok = zs && qw_memset_d(zs, out->dev, 0, v->bytes) && qw_stream_sync(zs);
-        qw_stream_free(zs);
-        if (!zok) { ferr(err, errlen, "vision 載入：%s", qw_gpu_error()); qw_dbuf_free(g, out); return false; }
+        sm_stream *zs = sm_stream_new(g);
+        const bool zok = zs && sm_memset_d(zs, out->dev, 0, v->bytes) && sm_stream_sync(zs);
+        sm_stream_free(zs);
+        if (!zok) { ferr(err, errlen, "vision 載入：%s", sm_gpu_error()); sm_dbuf_free(g, out); return false; }
     }
     lctx c = {.v = v, .g = g, .dev = out->dev, .fd_d = -1, .fd_p = -1, .chunk = (size_t)chunk_mb << 20};
     pthread_mutex_init(&c.mu, NULL);
@@ -205,7 +205,7 @@ bool qw_vis_load(qw_gpu *g, const qw_vis *v, qw_dbuf *out, qv_load_stat *st, cha
         if (!nt) { ok = false; ferr(err, errlen, "vision 載入：開不了執行緒"); }
         else if (atomic_load(&c.fail)) { ok = false; ferr(err, errlen, "%s", c.err); }
     }
-    st->secs = qw_now() - t0;
+    st->secs = sm_now() - t0;
     st->read_secs = c.read_secs;
     st->conv_secs = c.conv_secs;
     st->direct = want_direct && c.fd_d >= 0 && !atomic_load(&c.nodirect);
@@ -214,6 +214,6 @@ bool qw_vis_load(qw_gpu *g, const qw_vis *v, qw_dbuf *out, qv_load_stat *st, cha
     free(c.sp);
     free(c.sub);
     pthread_mutex_destroy(&c.mu);
-    if (!ok) qw_dbuf_free(g, out);
+    if (!ok) sm_dbuf_free(g, out);
     return ok;
 }

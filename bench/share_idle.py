@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # qwenark: imported from qwental v1.8.0 (bench/share_idle.py, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
-# 平行派出的 subagent 共用前綴（tools + system + 同一段 user 文字），閒置縮減（qw_engine_par_shrink）之後再來一個同類 subagent，
+# 平行派出的 subagent 共用前綴（tools + system + 同一段 user 文字），閒置縮減（sm_engine_par_shrink）之後再來一個同類 subagent，
 # 接不接得上共用前綴。一個指令開 server、跑完、關掉：
 #   bench/share_idle.py [--serve build/qwenark-serve] [--shared 15000] [--subs 3] [--idle 5] [--out DIR] [--int8]
 # 流程（temperature 0、不思考）：
@@ -150,7 +150,7 @@ try:
     res["shared_prefix"] = shared
     res["shared_aligned"] = shared // 64 * 64
 
-    # 閒置縮減只在排程迴圈裡跑（mem_guard → qw_engine_par_trim），沒有請求時不跑：閒置超過 --idle 秒後送一個無關的短請求
+    # 閒置縮減只在排程迴圈裡跑（mem_guard → sm_engine_par_trim），沒有請求時不跑：閒置超過 --idle 秒後送一個無關的短請求
     # （像主對話在 subagent 回來之後繼續），讓它把閒置的 subagent slot 縮掉
     time.sleep(args.idle + 3)
     pos0 = len(read_log())

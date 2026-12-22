@@ -1,4 +1,4 @@
-// kops：推測解碼的接受判定（同 qwental src/engine.c 的 qw_engine_spec_accept、make_dist、dist_p、dist_draw、rng_next）。
+// kops：推測解碼的接受判定（同 qwental src/engine.c 的 sm_engine_spec_accept、make_dist、dist_p、dist_draw、rng_next）。
 // greedy：kops_argmax 每列，再逐一比對；取樣：kops_topk 每列（前 top_k 個，同值取編號小的 = make_dist 的插入排序），
 // 之後照 CPU 的順序做（dist.cuh，同 kops_sample；結果同 CPU 的順序，常見情況用整數算）。
 #include "dist.cuh"

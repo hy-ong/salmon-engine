@@ -9,7 +9,7 @@
 #include <time.h>
 
 // ---------------------------------------------------------------- GPU 端
-enum { V_QUEUED = 0, V_RUN = 1, V_DONE = 2 }; // 失敗：state < 0（QW_VIS_E_*）
+enum { V_QUEUED = 0, V_RUN = 1, V_DONE = 2 }; // 失敗：state < 0（SM_VIS_E_*）
 enum { V_INFLIGHT = 2 };                       // GPU 上最多排著幾段
 
 typedef struct {
@@ -18,10 +18,10 @@ typedef struct {
     int state;
     uint8_t sha[32];
     int gh, gw;              // merge 之後
-    qw_dbuf emb;             // FP32 [gh·gw][2048]
+    sm_dbuf emb;             // FP32 [gh·gw][2048]
     int refs;
     unsigned long long last, seq;
-    qw_vis_img *p;           // 編完之前留著（kernel 直接讀 p->im.rgb）
+    sm_vis_img *p;           // 編完之前留著（kernel 直接讀 p->im.rgb）
     kvis_job job;
     bool sent;               // job 全部送出了
     cudaEvent_t e0, e1;      // GPU 時間（第一段之前、最後一段之後）
@@ -32,9 +32,9 @@ struct eng_vis {
     eng *E;
     cudaStream_t s;
     bool loaded, load_failed;
-    qw_dbuf wbuf;
+    sm_dbuf wbuf;
     kvis_w w;
-    qw_dbuf ws;
+    sm_dbuf ws;
     vent *ent;
     int nent;
     size_t emb_bytes, cache_cap, ws_keep;
@@ -53,7 +53,7 @@ static double envd(const char *k, double d) {
 
 static int vfail(const char *what, cudaError_t e) {
     fprintf(stderr, "[vision] %s：%s\n", what, cudaGetErrorString(e));
-    return QW_VIS_E_GPU;
+    return SM_VIS_E_GPU;
 }
 
 eng_vis *eng_vis_new(eng *E) {
@@ -76,8 +76,8 @@ eng_vis *eng_vis_new(eng *E) {
 }
 
 static void ent_drop(eng_vis *V, vent *t) {
-    if (t->emb.dev) { V->emb_bytes -= t->emb.size; qw_dbuf_free(V->E->g, &t->emb); }
-    qw_vis_img_free(t->p);
+    if (t->emb.dev) { V->emb_bytes -= t->emb.size; sm_dbuf_free(V->E->g, &t->emb); }
+    sm_vis_img_free(t->p);
     if (t->e0) cudaEventDestroy(t->e0);
     if (t->e1) cudaEventDestroy(t->e1);
     const unsigned g = t->gen;
@@ -90,8 +90,8 @@ void eng_vis_free(eng_vis *V) {
     if (V->s) cudaStreamSynchronize(V->s);
     for (int i = 0; i < V->nent; i++) if (V->ent[i].used) ent_drop(V, &V->ent[i]);
     free(V->ent);
-    qw_dbuf_free(V->E->g, &V->ws);
-    qw_dbuf_free(V->E->g, &V->wbuf);
+    sm_dbuf_free(V->E->g, &V->ws);
+    sm_dbuf_free(V->E->g, &V->wbuf);
     for (int i = 0; i < V_INFLIGHT; i++) if (V->ev[i]) cudaEventDestroy(V->ev[i]);
     if (V->s) cudaStreamDestroy(V->s);
     free(V);
@@ -102,10 +102,10 @@ static bool load_w(eng_vis *V) {
     if (V->loaded) return true;
     if (V->load_failed) return false;
     eng *E = V->E;
-    const qw_vis *v = E->m->vis;
+    const sm_vis *v = E->m->vis;
     char err[512];
     qv_load_stat st;
-    if (!qw_vis_load(E->g, v, &V->wbuf, &st, err, sizeof err)) {
+    if (!sm_vis_load(E->g, v, &V->wbuf, &st, err, sizeof err)) {
         fprintf(stderr, "[vision] %s\n", err);
         V->load_failed = true;
         return false;
@@ -150,9 +150,9 @@ static void evict(eng_vis *V, size_t cap) {
     }
 }
 
-int eng_vis_submit(eng_vis *V, qw_vis_img *p) {
-    if (!p) return QW_VIS_E_ARG;
-    if (!V) { qw_vis_img_free(p); return QW_VIS_E_NOVIS; }
+int eng_vis_submit(eng_vis *V, sm_vis_img *p) {
+    if (!p) return SM_VIS_E_ARG;
+    if (!V) { sm_vis_img_free(p); return SM_VIS_E_NOVIS; }
     const int gh = p->im.gh / VIS_MERGE, gw = p->im.gw / VIS_MERGE;
     V->clock++;
     for (int i = 0; i < V->nent; i++) { // 同一張圖：共用（快取命中，或正在算 / 排隊中）
@@ -161,17 +161,17 @@ int eng_vis_submit(eng_vis *V, qw_vis_img *p) {
             t->refs++;
             t->last = V->clock;
             V->n_hit++;
-            qw_vis_img_free(p);
+            sm_vis_img_free(p);
             return h_of(V, t);
         }
     }
-    if (!load_w(V)) { qw_vis_img_free(p); return QW_VIS_E_GPU; }
+    if (!load_w(V)) { sm_vis_img_free(p); return SM_VIS_E_GPU; }
     int k = -1;
     for (int i = 0; i < V->nent && k < 0; i++) if (!V->ent[i].used) k = i;
     if (k < 0) {
-        if (V->nent >= 0xffff) { qw_vis_img_free(p); return QW_VIS_E_NOMEM; }
+        if (V->nent >= 0xffff) { sm_vis_img_free(p); return SM_VIS_E_NOMEM; }
         vent *ne = realloc(V->ent, sizeof(vent) * (size_t)(V->nent + 1));
-        if (!ne) { qw_vis_img_free(p); return QW_VIS_E_NOMEM; }
+        if (!ne) { sm_vis_img_free(p); return SM_VIS_E_NOMEM; }
         V->ent = ne;
         k = V->nent++;
         memset(&V->ent[k], 0, sizeof(vent));
@@ -185,11 +185,11 @@ int eng_vis_submit(eng_vis *V, qw_vis_img *p) {
     t->last = V->clock;
     t->seq = ++V->seq;
     t->p = p;
-    t->t_sub = qw_now();
+    t->t_sub = sm_now();
     return h_of(V, t);
 }
 
-static void ws_drop(eng_vis *V) { qw_dbuf_free(V->E->g, &V->ws); }
+static void ws_drop(eng_vis *V) { sm_dbuf_free(V->E->g, &V->ws); }
 
 // 開始編下一張（排隊最久的）：ws、輸出、event、kvis_job
 static void start_next(eng_vis *V) {
@@ -205,26 +205,26 @@ static void start_next(eng_vis *V) {
     const int pgh = t->p->im.gh, pgw = t->p->im.gw; // patch 格數
     const size_t need = kvis_ws_bytes(pgh, pgw);
     int rc = 0;
-    if (!need) rc = QW_VIS_E_ARG;
+    if (!need) rc = SM_VIS_E_ARG;
     if (!rc && V->ws.size < need) {
         ws_drop(V);
-        if (!qw_dbuf_new(V->E->g, need, &V->ws)) { fprintf(stderr, "[vision] ws %.2f GB：%s\n", need / 1e9, qw_gpu_error()); rc = QW_VIS_E_GPU; }
+        if (!sm_dbuf_new(V->E->g, need, &V->ws)) { fprintf(stderr, "[vision] ws %.2f GB：%s\n", need / 1e9, sm_gpu_error()); rc = SM_VIS_E_GPU; }
     }
     const size_t eb = (size_t)t->gh * t->gw * KVIS_OUT * sizeof(float);
     evict(V, V->cache_cap > eb ? V->cache_cap - eb : 0);
-    if (!rc && !qw_dbuf_new(V->E->g, eb, &t->emb)) { fprintf(stderr, "[vision] embedding %.1f MB：%s\n", eb / 1e6, qw_gpu_error()); rc = QW_VIS_E_GPU; }
+    if (!rc && !sm_dbuf_new(V->E->g, eb, &t->emb)) { fprintf(stderr, "[vision] embedding %.1f MB：%s\n", eb / 1e6, sm_gpu_error()); rc = SM_VIS_E_GPU; }
     if (!rc) V->emb_bytes += eb;
-    if (!rc && (cudaEventCreate(&t->e0) != cudaSuccess || cudaEventCreate(&t->e1) != cudaSuccess)) rc = QW_VIS_E_GPU;
-    if (!rc && kvis_job_init(&t->job, &V->w, t->p->im.rgb, pgh, pgw, t->emb.dev, V->ws.dev)) rc = QW_VIS_E_ARG;
-    if (!rc && cudaEventRecord(t->e0, V->s) != cudaSuccess) rc = QW_VIS_E_GPU;
+    if (!rc && (cudaEventCreate(&t->e0) != cudaSuccess || cudaEventCreate(&t->e1) != cudaSuccess)) rc = SM_VIS_E_GPU;
+    if (!rc && kvis_job_init(&t->job, &V->w, t->p->im.rgb, pgh, pgw, t->emb.dev, V->ws.dev)) rc = SM_VIS_E_ARG;
+    if (!rc && cudaEventRecord(t->e0, V->s) != cudaSuccess) rc = SM_VIS_E_GPU;
     if (rc) {
         t->state = rc;
-        qw_vis_img_free(t->p);
+        sm_vis_img_free(t->p);
         t->p = NULL;
         return;
     }
     t->state = V_RUN;
-    t->t_start = qw_now();
+    t->t_start = sm_now();
     V->n_enc++;
     V->run = (int)(t - V->ent);
 }
@@ -247,8 +247,8 @@ static void pump(eng_vis *V, bool wait) {
             vent *t = &V->ent[V->run];
             if (t->sent && !V->nev) { // 全部做完
                 t->state = V_DONE;
-                t->t_done = qw_now();
-                qw_vis_img_free(t->p); // kernel 讀完了
+                t->t_done = sm_now();
+                sm_vis_img_free(t->p); // kernel 讀完了
                 t->p = NULL;
                 V->run = -1;
                 evict(V, V->cache_cap);
@@ -261,7 +261,7 @@ static void pump(eng_vis *V, bool wait) {
             int more = 0;
             const int rc = kvis_job_run(V->s, &t->job, V->slice_ms, &more);
             if (rc) {
-                t->state = rc < 0 ? QW_VIS_E_ARG : vfail("kvis_job_run", (cudaError_t)rc);
+                t->state = rc < 0 ? SM_VIS_E_ARG : vfail("kvis_job_run", (cudaError_t)rc);
                 if (rc < 0) fprintf(stderr, "[vision] kvis_job_run：參數錯\n");
                 break;
             }
@@ -278,28 +278,28 @@ static void pump(eng_vis *V, bool wait) {
 }
 
 int eng_vis_poll(eng_vis *V, int h) {
-    if (!V) return QW_VIS_E_NOVIS;
+    if (!V) return SM_VIS_E_NOVIS;
     vent *t = ent_of(V, h);
-    if (!t) return QW_VIS_E_ARG;
+    if (!t) return SM_VIS_E_ARG;
     pump(V, false);
     return t->state == V_DONE ? 1 : t->state < 0 ? t->state : 0;
 }
 
 int eng_vis_wait(eng_vis *V, int h) {
-    if (!V) return QW_VIS_E_NOVIS;
+    if (!V) return SM_VIS_E_NOVIS;
     for (;;) {
         vent *t = ent_of(V, h);
-        if (!t) return QW_VIS_E_ARG;
+        if (!t) return SM_VIS_E_ARG;
         if (t->state == V_DONE) return 1;
         if (t->state < 0) return t->state;
         pump(V, true);
     }
 }
 
-bool eng_vis_get(eng_vis *V, int h, int r0, qw_img *out) {
+bool eng_vis_get(eng_vis *V, int h, int r0, sm_img *out) {
     vent *t = V ? ent_of(V, h) : NULL;
     if (!t || t->state != V_DONE || !out) return false;
-    *out = (qw_img){r0, t->gh, t->gw, {0}, t->emb.dev, 0};
+    *out = (sm_img){r0, t->gh, t->gw, {0}, t->emb.dev, 0};
     memcpy(out->sha, t->sha, 32);
     t->last = ++V->clock;
     return true;
@@ -341,6 +341,6 @@ void eng_vis_counts(const eng_vis *V, long long *encoded, long long *hits) {
     if (encoded) *encoded = V ? V->n_enc : 0;
     if (hits) *hits = V ? V->n_hit : 0;
 }
-void eng_vis_img_ms(const qw_vis_img *p, double ms[4]) {
+void eng_vis_img_ms(const sm_vis_img *p, double ms[4]) {
     ms[0] = p->im.ms_decode, ms[1] = p->im.ms_orient, ms[2] = p->im.ms_resize, ms[3] = p->ms_sha;
 }

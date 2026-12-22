@@ -29,23 +29,23 @@ static int cmp_main(int argc, char **argv) {
     char err[512];
     int diff = 0;
 #define DIFF(...) do { if (diff++ < 50) { printf("  差異："); printf(__VA_ARGS__); printf("\n"); } } while (0)
-    qw_gguf *g = qw_gguf_open(argv[2], err, sizeof err);
+    sm_gguf *g = sm_gguf_open(argv[2], err, sizeof err);
     if (!g) { fprintf(stderr, "%s\n", err); return 2; }
     size_t tn;
     char *tj = cmp_slurp(argv[3], &tn);
     js *root = tj ? js_parse(tj, tn, err, sizeof err) : NULL;
     if (!root) { fprintf(stderr, "讀不了 %s %s\n", argv[3], tj ? err : ""); return 2; }
     const js *model = js_get(root, "model"), *vocab = js_get(model, "vocab"), *merges = js_get(model, "merges"), *added = js_get(root, "added_tokens");
-    const qw_gkv *gt = qw_gguf_get(g, "tokenizer.ggml.tokens"), *gm = qw_gguf_get(g, "tokenizer.ggml.merges"), *gty = qw_gguf_get(g, "tokenizer.ggml.token_type");
-    if (!gt || !gm || !gty || gt->type != QW_GV_ARR || gt->atype != QW_GV_STR || gm->atype != QW_GV_STR || gty->atype != QW_GV_I32 || !vocab || !merges || !added) {
+    const sm_gkv *gt = sm_gguf_get(g, "tokenizer.ggml.tokens"), *gm = sm_gguf_get(g, "tokenizer.ggml.merges"), *gty = sm_gguf_get(g, "tokenizer.ggml.token_type");
+    if (!gt || !gm || !gty || gt->type != SM_GV_ARR || gt->atype != SM_GV_STR || gm->atype != SM_GV_STR || gty->atype != SM_GV_I32 || !vocab || !merges || !added) {
         fprintf(stderr, "缺 tokenizer 欄位\n");
         return 2;
     }
     char **tok = gt->arr, **mer = gm->arr;
     const int32_t *ty = gty->arr;
     const uint64_t nv = gt->n;
-    printf("GGUF：%s\n  tokenizer.ggml.model %s、pre %s；tokens %llu、merges %llu、token_type %llu\n", argv[2], qw_gguf_str(g, "tokenizer.ggml.model"),
-           qw_gguf_str(g, "tokenizer.ggml.pre"), (unsigned long long)nv, (unsigned long long)gm->n, (unsigned long long)gty->n);
+    printf("GGUF：%s\n  tokenizer.ggml.model %s、pre %s；tokens %llu、merges %llu、token_type %llu\n", argv[2], sm_gguf_str(g, "tokenizer.ggml.model"),
+           sm_gguf_str(g, "tokenizer.ggml.pre"), (unsigned long long)nv, (unsigned long long)gm->n, (unsigned long long)gty->n);
     printf("tokenizer.json：%s\n  model.type %s；vocab %d、merges %d、added_tokens %d\n", argv[3], js_str(model, "type"), vocab->n, merges->n, added->n);
     // 1. vocab：tokenizer.json 的每個 (字串, id) → GGUF tokens[id] 相同且 token_type = 1
     int nt[8] = {0};
@@ -94,26 +94,26 @@ static int cmp_main(int argc, char **argv) {
     const char *keys[] = {"tokenizer.ggml.bos_token_id", "tokenizer.ggml.eos_token_id", "tokenizer.ggml.padding_token_id", "tokenizer.ggml.unknown_token_id",
                           "tokenizer.ggml.add_bos_token", "tokenizer.ggml.add_eos_token"};
     for (int k = 0; k < 6; k++) {
-        const qw_gkv *e = qw_gguf_get(g, keys[k]);
+        const sm_gkv *e = sm_gguf_get(g, keys[k]);
         if (!e) printf("%s 沒有；", keys[k] + 15);
-        else if (e->type == QW_GV_BOOL) printf("%s %s；", keys[k] + 15, e->u ? "true" : "false");
-        else if (qw_gguf_int(g, keys[k], &v)) printf("%s %lld（%s）；", keys[k] + 15, (long long)v, v >= 0 && (uint64_t)v < nv ? tok[v] : "?");
+        else if (e->type == SM_GV_BOOL) printf("%s %s；", keys[k] + 15, e->u ? "true" : "false");
+        else if (sm_gguf_int(g, keys[k], &v)) printf("%s %lld（%s）；", keys[k] + 15, (long long)v, v >= 0 && (uint64_t)v < nv ? tok[v] : "?");
     }
     printf("\n");
-    // 5. 語料：兩邊的 qwenark tokenizer 各自編碼（GGUF 版 = qw_tok_open_gguf，tokenizer.json 版 = qw_tok_open_any(目錄)）
-    qw_tok *a = qw_tok_open_gguf(argv[2], err, sizeof err);
+    // 5. 語料：兩邊的 qwenark tokenizer 各自編碼（GGUF 版 = sm_tok_open_gguf，tokenizer.json 版 = sm_tok_open_any(目錄)）
+    sm_tok *a = sm_tok_open_gguf(argv[2], err, sizeof err);
     char dir[4096];
     snprintf(dir, sizeof dir, "%s", argv[3]);
     char *sl = strrchr(dir, '/');
     if (sl) *sl = 0; else snprintf(dir, sizeof dir, ".");
-    qw_tok *b = a ? qw_tok_open_any(dir, NULL, err, sizeof err) : NULL;
+    sm_tok *b = a ? sm_tok_open_any(dir, NULL, err, sizeof err) : NULL;
     if (!a || !b) { fprintf(stderr, "%s\n", err); return 2; }
-    printf("qwenark tokenizer：GGUF 版 vocab %d、tokenizer.json 版 vocab %d\n", qw_tok_vocab(a), qw_tok_vocab(b));
+    printf("qwenark tokenizer：GGUF 版 vocab %d、tokenizer.json 版 vocab %d\n", sm_tok_vocab(a), sm_tok_vocab(b));
     int dbad = 0;
-    const int nvb = qw_tok_vocab(b);
+    const int nvb = sm_tok_vocab(b);
     for (int id = 0; id < nvb; id++) {
         char x[256], y[256];
-        const int lx = qw_tok_decode1(a, id, x), ly = qw_tok_decode1(b, id, y);
+        const int lx = sm_tok_decode1(a, id, x), ly = sm_tok_decode1(b, id, y);
         if (lx != ly || memcmp(x, y, (size_t)lx)) { DIFF("decode1(%d) 不同", id); dbad++; }
     }
     printf("decode1：id 0–%d 逐一比對位元組，差異 %d\n", nvb - 1, dbad);
@@ -122,10 +122,10 @@ static int cmp_main(int argc, char **argv) {
         size_t n;
         char *s = cmp_slurp(argv[f], &n);
         if (!s) { fprintf(stderr, "讀不了 %s\n", argv[f]); return 2; }
-        const int ca = qw_tok_encode(a, s, n, NULL, 0), cb = qw_tok_encode(b, s, n, NULL, 0);
+        const int ca = sm_tok_encode(a, s, n, NULL, 0), cb = sm_tok_encode(b, s, n, NULL, 0);
         int32_t *ia = malloc(sizeof(int32_t) * (size_t)(ca + 1)), *ib = malloc(sizeof(int32_t) * (size_t)(cb + 1));
-        qw_tok_encode(a, s, n, ia, ca);
-        qw_tok_encode(b, s, n, ib, cb);
+        sm_tok_encode(a, s, n, ia, ca);
+        sm_tok_encode(b, s, n, ib, cb);
         int first = -1;
         for (int k = 0; k < (ca < cb ? ca : cb) && first < 0; k++)
             if (ia[k] != ib[k]) first = k;
@@ -136,9 +136,9 @@ static int cmp_main(int argc, char **argv) {
     }
     printf("語料：%d 個檔案，不同 %d 個\n", argc - 4, cbad);
     printf("== %s（差異共 %d 項）\n", diff ? "不同" : "完全相同", diff);
-    qw_tok_close(a); qw_tok_close(b);
+    sm_tok_close(a); sm_tok_close(b);
     js_free(root); free(tj); free(seen);
-    qw_gguf_close(g);
+    sm_gguf_close(g);
     return diff ? 1 : 0;
 #undef DIFF
 }
@@ -147,10 +147,10 @@ int main(int argc, char **argv) {
     if (argc >= 4 && !strcmp(argv[1], "--cmp")) return cmp_main(argc, argv); // qwenark: 比對模式
     if (argc < 2) { fprintf(stderr, "用法：%s 檔案 [-q]\n", argv[0]); return 2; }
     char err[512];
-    double t0 = qw_now();
-    qw_tok *t = qw_tok_open_any(getenv("QW_TOK_GGUF") ? getenv("QW_TOK_GGUF") : "models/qwen4-iq3s", NULL, err, sizeof err); // qwenark: Qwen4 GGUF 或 tokenizer.json
+    double t0 = sm_now();
+    sm_tok *t = sm_tok_open_any(getenv("QW_TOK_GGUF") ? getenv("QW_TOK_GGUF") : "models/qwen4-iq3s", NULL, err, sizeof err); // qwenark: Qwen4 GGUF 或 tokenizer.json
     if (!t) { fprintf(stderr, "%s\n", err); return 1; }
-    const double tl = qw_now() - t0;
+    const double tl = sm_now() - t0;
     FILE *f = fopen(argv[1], "rb");
     if (!f) return 1;
     fseek(f, 0, SEEK_END);
@@ -159,19 +159,19 @@ int main(int argc, char **argv) {
     char *s = malloc((size_t)n + 1);
     if (fread(s, 1, (size_t)n, f) != (size_t)n) return 1;
     fclose(f);
-    t0 = qw_now();
-    const int cnt = qw_tok_encode(t, s, (size_t)n, NULL, 0);
+    t0 = sm_now();
+    const int cnt = sm_tok_encode(t, s, (size_t)n, NULL, 0);
     int32_t *ids = malloc(sizeof(int32_t) * (size_t)(cnt + 1));
-    qw_tok_encode(t, s, (size_t)n, ids, cnt);
-    const double te = qw_now() - t0;
+    sm_tok_encode(t, s, (size_t)n, ids, cnt);
+    const double te = sm_now() - t0;
     char *back = malloc((size_t)cnt * 256 + 1);
     size_t bl = 0;
-    for (int i = 0; i < cnt; i++) bl += (size_t)qw_tok_decode1(t, ids[i], back + bl);
+    for (int i = 0; i < cnt; i++) bl += (size_t)sm_tok_decode1(t, ids[i], back + bl);
     const int same = bl == (size_t)n && !memcmp(back, s, (size_t)n);
     if (argc < 3)
         for (int i = 0; i < cnt; i++) printf("%d%s", ids[i], i + 1 < cnt ? "," : "\n");
     fprintf(stderr, "載入 %.2f 秒；%ld bytes → %d 個 token（%.1f ms，%.1f MB/s）；解碼還原：%s\n", tl, n, cnt, te * 1e3,
             n / te / 1e6, same ? "相同" : "不同");
-    qw_tok_close(t);
+    sm_tok_close(t);
     return 0;
 }

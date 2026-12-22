@@ -9,7 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 
-double qw_now(void) {
+double sm_now(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + ts.tv_nsec * 1e-9;

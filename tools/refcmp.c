@@ -28,7 +28,7 @@
 
 static const char *REFS = "refs", *PROM = "tests/ref/prompts";
 static int FAILS = 0;
-enum { V = QW_VOCAB };
+enum { V = SM_VOCAB };
 
 static void *rdfile(const char *path, size_t *n) {
     FILE *f = fopen(path, "rb");
@@ -127,29 +127,29 @@ static void cmp_rows(const char *name, const float *got, const float *ref, int r
     printf("  | 最差 L%d max|Δ| %.3e（|ref| %.3g，相對 %.2e）%s\n", wl, worst, wref, rel, rel <= tol_rel ? "" : "  ← 超出");
     if (!(rel <= tol_rel)) FAILS++;
 }
-static void mode_trace(qw_engine *e) {
+static void mode_trace(sm_engine *e) {
     int32_t ids[4096], gen[8];
     const int n = load_prompt(0, ids, gen);
     const int want[3] = {0, 27, 28};
     printf("## trace（p1_zh，逐 token decode）\n");
-    qw_engine_reset(e);
+    sm_engine_reset(e);
     int wi = 0;
     for (int p = 0; p <= 28 && wi < 3; p++) {
         const int32_t t = p < n ? ids[p] : gen[p - n];
-        float *dump = malloc(sizeof(float) * QW_LAYERS * E_HCD);
-        if (!qw_engine_step(e, t, p == want[wi] ? dump : NULL)) { printf("step 失敗\n"); FAILS++; return; }
+        float *dump = malloc(sizeof(float) * SM_LAYERS * E_HCD);
+        if (!sm_engine_step(e, t, p == want[wi] ? dump : NULL)) { printf("step 失敗\n"); FAILS++; return; }
         free(dump);
         if (p != want[wi]) continue;
         wi++;
-        const eng_trace *T = qw_engine_trace_buf(e, 0);
+        const eng_trace *T = sm_engine_trace_buf(e, 0);
         printf("### pos %d\n", p);
         float *r;
-        r = rdref(NULL, "p1_zh/trace/pos%d/resid_in.bin", p); cmp_rows("resid_in", &T->resid_in[0][0], r, QW_LAYERS, E_HCD, 2e-2); free(r);
-        r = rdref(NULL, "p1_zh/trace/pos%d/mixer_out.bin", p); cmp_rows("mixer_out", &T->mixer_out[0][0], r, QW_LAYERS, E_D, 2e-2); free(r);
-        r = rdref(NULL, "p1_zh/trace/pos%d/resid_mid.bin", p); cmp_rows("resid_mid", &T->resid_mid[0][0], r, QW_LAYERS, E_HCD, 2e-2); free(r);
-        r = rdref(NULL, "p1_zh/trace/pos%d/router_logits.bin", p); cmp_rows("router_logits", &T->router_logits[0][0], r, QW_LAYERS, E_E + 1, 2e-2); free(r);
-        r = rdref(NULL, "p1_zh/trace/pos%d/moe_out.bin", p); cmp_rows("moe_out", &T->moe_out[0][0], r, QW_LAYERS, E_D, 2e-2); free(r);
-        r = rdref(NULL, "p1_zh/trace/pos%d/resid_out.bin", p); cmp_rows("resid_out", &T->resid_out[0][0], r, QW_LAYERS, E_HCD, 2e-2); free(r);
+        r = rdref(NULL, "p1_zh/trace/pos%d/resid_in.bin", p); cmp_rows("resid_in", &T->resid_in[0][0], r, SM_LAYERS, E_HCD, 2e-2); free(r);
+        r = rdref(NULL, "p1_zh/trace/pos%d/mixer_out.bin", p); cmp_rows("mixer_out", &T->mixer_out[0][0], r, SM_LAYERS, E_D, 2e-2); free(r);
+        r = rdref(NULL, "p1_zh/trace/pos%d/resid_mid.bin", p); cmp_rows("resid_mid", &T->resid_mid[0][0], r, SM_LAYERS, E_HCD, 2e-2); free(r);
+        r = rdref(NULL, "p1_zh/trace/pos%d/router_logits.bin", p); cmp_rows("router_logits", &T->router_logits[0][0], r, SM_LAYERS, E_E + 1, 2e-2); free(r);
+        r = rdref(NULL, "p1_zh/trace/pos%d/moe_out.bin", p); cmp_rows("moe_out", &T->moe_out[0][0], r, SM_LAYERS, E_D, 2e-2); free(r);
+        r = rdref(NULL, "p1_zh/trace/pos%d/resid_out.bin", p); cmp_rows("resid_out", &T->resid_out[0][0], r, SM_LAYERS, E_HCD, 2e-2); free(r);
         r = rdref(NULL, "p1_zh/trace/pos%d/ple_h_in.bin", p); cmp_rows("ple_h_in", T->ple_h_in, r, 1, E_HCD, 2e-2); free(r);
         r = rdref(NULL, "p1_zh/trace/pos%d/ple_h_out.bin", p); cmp_rows("ple_h_out", T->ple_h_out, r, 1, E_HCD, 2e-2); free(r);
         r = rdref(NULL, "p1_zh/trace/pos%d/final_x.bin", p); cmp_rows("final_x", T->final_x, r, 1, E_D, 2e-2); free(r);
@@ -158,7 +158,7 @@ static void mode_trace(qw_engine *e) {
             float *rw = rdref(NULL, "p1_zh/trace/pos%d/router_weights.bin", p), *sg = rdref(NULL, "p1_zh/trace/pos%d/shared_gate.bin", p);
             int same_rank = 0, same_set = 0;
             double dw = 0, dg = 0;
-            for (int l = 0; l < QW_LAYERS; l++) {
+            for (int l = 0; l < SM_LAYERS; l++) {
                 same_rank += !memcmp(T->router_ids[l], ri + l * E_TOPK, E_TOPK * 4);
                 int hit = 0;
                 for (int a = 0; a < E_TOPK; a++) for (int b = 0; b < E_TOPK; b++) hit += T->router_ids[l][a] == ri[l * E_TOPK + b];
@@ -174,7 +174,7 @@ static void mode_trace(qw_engine *e) {
 }
 
 // ---------------------------------------------------------------- logits（三個 prompt × 8 步）
-static void mode_logits(qw_engine *e) {
+static void mode_logits(sm_engine *e) {
     printf("## dec logits（prompt 逐 token，之後餵參考的 greedy token）\n| prompt | 步 | top-1 | KL(ref‖ours) | max |Δ| |\n|---|---|---|---|---|\n");
     double kmax = 0;
     int top_ok = 0, top_n = 0;
@@ -182,9 +182,9 @@ static void mode_logits(qw_engine *e) {
         int32_t ids[4096], gen[8];
         const int n = load_prompt(p, ids, gen);
         float *ref = rdref(NULL, "%s/dec/logits.bin", PN[p]);
-        qw_engine_reset(e);
+        sm_engine_reset(e);
         const float *lg = NULL;
-        for (int i = 0; i < n; i++) if (!(lg = qw_engine_step(e, ids[i], NULL))) { printf("step 失敗\n"); FAILS++; return; }
+        for (int i = 0; i < n; i++) if (!(lg = sm_engine_step(e, ids[i], NULL))) { printf("step 失敗\n"); FAILS++; return; }
         for (int k = 0; k < 8; k++) {
             const float *r = ref + (size_t)k * V;
             const int a = argmax(lg), b = argmax(r);
@@ -193,7 +193,7 @@ static void mode_logits(qw_engine *e) {
             top_n++;
             if (K > kmax || isnan(K)) kmax = K;
             printf("| %s | %d | %s（%d / %d） | %.2e | %.3f |\n", PN[p], k, a == b ? "=" : "≠", a, b, K, d);
-            if (k < 7 && !(lg = qw_engine_step(e, gen[k], NULL))) { printf("step 失敗\n"); FAILS++; return; }
+            if (k < 7 && !(lg = sm_engine_step(e, gen[k], NULL))) { printf("step 失敗\n"); FAILS++; return; }
         }
         free(ref);
     }
@@ -203,29 +203,29 @@ static void mode_logits(qw_engine *e) {
 
 // ---------------------------------------------------------------- ppl
 // q300 decode-only 的 mean NLL（位置 32 … 298 計分；失敗 = NaN）
-static double dec_nll(qw_engine *e, int *cnt_out) {
+static double dec_nll(sm_engine *e, int *cnt_out) {
     int32_t ids[4096];
     char path[1024];
     snprintf(path, sizeof path, "%s/q300.ids", PROM);
     const int n = rdids(path, ids, 4096);
-    qw_engine_reset(e);
+    sm_engine_reset(e);
     double s = 0;
     int cnt = 0;
     for (int i = 0; i + 1 < n; i++) {
-        const float *lg = qw_engine_step(e, ids[i], NULL);
+        const float *lg = sm_engine_step(e, ids[i], NULL);
         if (!lg) { printf("step 失敗\n"); return NAN; }
         if (i >= 32) { s += nll(lg, ids[i + 1]); cnt++; }
     }
     *cnt_out = cnt;
     return s / cnt;
 }
-static void mode_ppl(qw_engine *e) {
+static void mode_ppl(sm_engine *e) {
     int cnt = 0;
-    const double t0 = qw_now(), m = dec_nll(e, &cnt);
+    const double t0 = sm_now(), m = dec_nll(e, &cnt);
     if (isnan(m)) { FAILS++; return; }
     const double s = m * cnt, ppl = exp(m), ref = 1.3207488470980695;
     printf("## q300 decode-only PPL\n%d 個 token 計分：mean NLL %.5f，PPL %.4f（參考 %.4f，差 %+.2f%%，門檻 0.5%%）；%.1f 秒\n", cnt, s / cnt, ppl, ref,
-           (ppl / ref - 1) * 100, qw_now() - t0);
+           (ppl / ref - 1) * 100, sm_now() - t0);
     if (!(fabs(ppl / ref - 1) < 0.005)) FAILS++;
 }
 
@@ -233,19 +233,19 @@ static void mode_ppl(qw_engine *e) {
 //   refs：prompt 一次 prefill，之後 decode 參考的 greedy token，logits 對 dec 參考（top-1、KL < 0.01）
 //   分段：同一段 token 一次 prefill 與在 64 的倍數處分段 prefill，最後的 logits 與之後 decode 4 步逐位元相同
 //   ppl ：q300 每個計分位置 i 各從頭一次 prefill ids[0 … i]，對 qwenark 的 decode 版 PPL（門檻 0.5%；另列 qwental 參考 1.3207）
-static int pf_run(qw_engine *e, const int32_t *ids, const int *cut, int ncut, float *out, int ndec) {
-    qw_engine_reset(e);
+static int pf_run(sm_engine *e, const int32_t *ids, const int *cut, int ncut, float *out, int ndec) {
+    sm_engine_reset(e);
     const float *lg = NULL;
     for (int i = 0; i + 1 < ncut; i++)
-        if (!(lg = qw_engine_prefill(e, ids + cut[i], cut[i + 1] - cut[i], NULL, NULL))) return -1;
+        if (!(lg = sm_engine_prefill(e, ids + cut[i], cut[i + 1] - cut[i], NULL, NULL))) return -1;
     memcpy(out, lg, (size_t)V * 4);
     for (int k = 0; k < ndec; k++) {
-        if (!(lg = qw_engine_step(e, argmax(out + (size_t)k * V), NULL))) return -1;
+        if (!(lg = sm_engine_step(e, argmax(out + (size_t)k * V), NULL))) return -1;
         memcpy(out + (size_t)(k + 1) * V, lg, (size_t)V * 4);
     }
     return 0;
 }
-static void mode_prefill(qw_engine *e) {
+static void mode_prefill(sm_engine *e) {
     printf("## prefill（kpf）對參考：prompt 一次 prefill，之後 decode\n| prompt | 步 | top-1 | KL(ref‖ours) | max |Δ| |\n|---|---|---|---|---|\n");
     double kmax = 0;
     int top_ok = 0, top_n = 0;
@@ -253,8 +253,8 @@ static void mode_prefill(qw_engine *e) {
         int32_t ids[4096], gen[8];
         const int n = load_prompt(p, ids, gen);
         float *ref = rdref(NULL, "%s/dec/logits.bin", PN[p]);
-        qw_engine_reset(e);
-        const float *lg = qw_engine_prefill(e, ids, n, NULL, NULL);
+        sm_engine_reset(e);
+        const float *lg = sm_engine_prefill(e, ids, n, NULL, NULL);
         if (!lg) { printf("prefill 失敗\n"); FAILS++; return; }
         for (int k = 0; k < 8; k++) {
             const float *r = ref + (size_t)k * V;
@@ -264,7 +264,7 @@ static void mode_prefill(qw_engine *e) {
             top_n++;
             if (K > kmax || isnan(K)) kmax = K;
             printf("| %s | %d | %s（%d / %d） | %.2e | %.3f |\n", PN[p], k, a == b ? "=" : "≠", a, b, K, d);
-            if (k < 7 && !(lg = qw_engine_step(e, gen[k], NULL))) { printf("step 失敗\n"); FAILS++; return; }
+            if (k < 7 && !(lg = sm_engine_step(e, gen[k], NULL))) { printf("step 失敗\n"); FAILS++; return; }
         }
         free(ref);
     }
@@ -305,10 +305,10 @@ static void mode_prefill(qw_engine *e) {
 
     double s = 0;
     int cnt = 0;
-    const double t0 = qw_now();
+    const double t0 = sm_now();
     for (int i = 32; i + 1 < nq; i++) {
-        qw_engine_reset(e);
-        const float *lg = qw_engine_prefill(e, q, i + 1, NULL, NULL);
+        sm_engine_reset(e);
+        const float *lg = sm_engine_prefill(e, q, i + 1, NULL, NULL);
         if (!lg) { printf("prefill 失敗\n"); FAILS++; return; }
         const double v = nll(lg, q[i + 1]);
         if (getenv("REFCMP_V")) printf("    pos %d nll %.5f\n", i, v);
@@ -318,20 +318,20 @@ static void mode_prefill(qw_engine *e) {
     int dn = 0;
     const double ppl = exp(s / cnt), ref = 1.3207488470980695, dec = exp(dec_nll(e, &dn));
     printf("## q300 PPL（每個位置各一次 prefill）\n%d 個 token 計分：mean NLL %.5f，PPL %.4f；qwenark decode 版 %.4f（差 %+.2f%%，門檻 0.5%%）；"
-           "qwental 參考 %.4f（差 %+.2f%%）；%.1f 秒\n", cnt, s / cnt, ppl, dec, (ppl / dec - 1) * 100, ref, (ppl / ref - 1) * 100, qw_now() - t0);
+           "qwental 參考 %.4f（差 %+.2f%%）；%.1f 秒\n", cnt, s / cnt, ppl, dec, (ppl / dec - 1) * 100, ref, (ppl / ref - 1) * 100, sm_now() - t0);
     if (!(fabs(ppl / dec - 1) < 0.005)) FAILS++;
 }
 
 // ---------------------------------------------------------------- 同一個輸入跑兩次（決定性）
-static void mode_repeat(qw_engine *e) {
+static void mode_repeat(sm_engine *e) {
     int32_t ids[4096], gen[8];
     const int n = load_prompt(0, ids, gen);
     float *a = malloc((size_t)n * V * 4);
     int same = 0, first_bad = -1;
     for (int r = 0; r < 2; r++) {
-        qw_engine_reset(e);
+        sm_engine_reset(e);
         for (int i = 0; i < n; i++) {
-            const float *lg = qw_engine_step(e, ids[i], NULL);
+            const float *lg = sm_engine_step(e, ids[i], NULL);
             if (!r) memcpy(a + (size_t)i * V, lg, (size_t)V * 4);
             else {
                 const bool eq = !memcmp(a + (size_t)i * V, lg, (size_t)V * 4);
@@ -348,7 +348,7 @@ static void mode_repeat(qw_engine *e) {
 // ---------------------------------------------------------------- 決定性（prefill + decode）：q300 重複成 4096 個 token 一次 prefill、之後 decode 32 步，
 // 跑 N 次，每次 33 列 logits 都要與第一次逐位元相同
 static int PFDET_ND = 32;
-static void mode_pfdet(qw_engine *e, int N) {
+static void mode_pfdet(sm_engine *e, int N) {
     int32_t q[4096];
     char path[1024];
     snprintf(path, sizeof path, "%s/q300.ids", PROM);
@@ -381,27 +381,27 @@ static void mode_pfdet(qw_engine *e, int N) {
 }
 
 // ---------------------------------------------------------------- 速度：context ctx（q300 的文字重複）prefill，之後 decode 128 個（裝置端迴圈）
-static void mode_speed(qw_engine *e, int ctx) {
+static void mode_speed(sm_engine *e, int ctx) {
     int32_t q[4096];
     char path[1024];
     snprintf(path, sizeof path, "%s/q300.ids", PROM);
     const int nq = rdids(path, q, 4096);
     int32_t *ids = malloc(sizeof(int32_t) * (size_t)ctx);
     for (int i = 0; i < ctx; i++) ids[i] = q[i % nq];
-    qw_engine_reset(e);
+    sm_engine_reset(e);
     double pf = 0;
-    const double t0 = qw_now();
-    if (!qw_engine_prefill(e, ids, ctx, NULL, &pf)) { printf("prefill 失敗\n"); FAILS++; return; }
-    const double pw = qw_now() - t0;
+    const double t0 = sm_now();
+    if (!sm_engine_prefill(e, ids, ctx, NULL, &pf)) { printf("prefill 失敗\n"); FAILS++; return; }
+    const double pw = sm_now() - t0;
     const int N = 128;
     int32_t out[128];
     double gms = 0;
-    const double t1 = qw_now();
-    const int got = qw_engine_generate(e, N, out, &gms);
-    const double w = (qw_now() - t1) * 1e3;
+    const double t1 = sm_now();
+    const int got = sm_engine_generate(e, N, out, &gms);
+    const double w = (sm_now() - t1) * 1e3;
     printf("## 速度（context %d）\nprefill %d 個 token：%.0f ms（%.0f tok/s）\ndecode %d 個（裝置端迴圈，一個 graph）：GPU %.1f ms → %.2f tok/s；牆鐘 %.1f ms → %.2f tok/s\n", ctx, ctx,
            pw * 1e3, ctx / pw, got - 1, gms, (got - 1) / gms * 1e3, w, (got - 1) / w * 1e3);
-    if (getenv("REFCMP_KBENCH")) qw_engine_kbench(e, 24);
+    if (getenv("REFCMP_KBENCH")) sm_engine_kbench(e, 24);
     free(ids);
 }
 
@@ -439,7 +439,7 @@ static int qt_dump(const char *p, int32_t *out, int max, int *rounds, int *acc) 
     fclose(f);
     return n;
 }
-static void mode_spec(qw_engine *e, const char *only) {
+static void mode_spec(sm_engine *e, const char *only) {
     static const char *P[] = {"p1_zh", "p2_en", "p3_code", "long_code"};
     const int N = getenv("SPEC_N") ? atoi(getenv("SPEC_N")) : 512, REP = getenv("SPEC_REP") ? atoi(getenv("SPEC_REP")) : 1;
     enum { MAXP = 40000 };
@@ -456,12 +456,12 @@ static void mode_spec(qw_engine *e, const char *only) {
         const int ctx = getenv("QW_CTX") ? atoi(getenv("QW_CTX")) : 8192;
         if (np + N + 16 > ctx) { printf("%s：prompt %d 個 token，QW_CTX 不夠，跳過\n", P[p], np); continue; }
         for (int r = 0; r < REP; r++) {
-            qw_gen g = {.temperature = 0, .max_tokens = N, .stop = stops, .nstop = 2, .spec = false};
-            qw_gen_stats s0, s1;
+            sm_gen g = {.temperature = 0, .max_tokens = N, .stop = stops, .nstop = 2, .spec = false};
+            sm_gen_stats s0, s1;
             coll ca = {a, 0, N}, cb = {b, 0, N};
-            qw_engine_generate_ex(e, ids, np, &g, coll_cb, &ca, &s0);
+            sm_engine_generate_ex(e, ids, np, &g, coll_cb, &ca, &s0);
             g.spec = true;
-            qw_engine_generate_ex(e, ids, np, &g, coll_cb, &cb, &s1);
+            sm_engine_generate_ex(e, ids, np, &g, coll_cb, &cb, &s1);
             int d = 0;
             while (d < ca.n && d < cb.n && a[d] == b[d]) d++;
             const bool same = ca.n == cb.n && d == ca.n;
@@ -483,17 +483,17 @@ static void mode_spec(qw_engine *e, const char *only) {
 
 // ---------------------------------------------------------------- MoE expert 的聯集（驗證 / 並發時 nb 個 token 要讀幾個不同的 expert）
 // q300 逐 token decode，記每層 router 的 top-10；連續 nb 個 token（推測解碼的驗證）與相隔 37 個位置的 nb 個 token（不同對話一起 decode 的近似）
-static void mode_union(qw_engine *e) {
+static void mode_union(sm_engine *e) {
     int32_t ids[4096];
     char path[1024];
     snprintf(path, sizeof path, "%s/q300.ids", PROM);
     const int n = rdids(path, ids, 4096) - 1;
-    int32_t (*sel)[QW_LAYERS][E_TOPK] = malloc(sizeof(*sel) * (size_t)n);
-    float *dump = malloc(sizeof(float) * QW_LAYERS * E_HCD);
-    qw_engine_reset(e);
+    int32_t (*sel)[SM_LAYERS][E_TOPK] = malloc(sizeof(*sel) * (size_t)n);
+    float *dump = malloc(sizeof(float) * SM_LAYERS * E_HCD);
+    sm_engine_reset(e);
     for (int i = 0; i < n; i++) {
-        if (!qw_engine_step(e, ids[i], dump)) { printf("step 失敗\n"); FAILS++; return; }
-        const eng_trace *T = qw_engine_trace_buf(e, 0);
+        if (!sm_engine_step(e, ids[i], dump)) { printf("step 失敗\n"); FAILS++; return; }
+        const eng_trace *T = sm_engine_trace_buf(e, 0);
         memcpy(sel[i], T->router_ids, sizeof sel[i]);
     }
     printf("## routed expert 的聯集（q300，%d 個位置、40 層平均）\n| nb | 連續 nb 個（驗證） | 相隔 37 個（並發近似） | 相對 nb × 8 |\n|---|---|---|---|\n", n);
@@ -503,7 +503,7 @@ static void mode_union(qw_engine *e) {
         for (int mode = 0; mode < 2; mode++) {
             const int step = mode ? 37 : 1;
             for (int p0 = 0; p0 + (nb - 1) * step < n; p0 += mode ? 1 : nb)
-                for (int l = 0; l < QW_LAYERS; l++) {
+                for (int l = 0; l < SM_LAYERS; l++) {
                     uint8_t seen[E_E] = {0};
                     int u = 0;
                     for (int k = 0; k < nb; k++)
@@ -518,24 +518,24 @@ static void mode_union(qw_engine *e) {
 }
 
 // ---------------------------------------------------------------- 並發 decode 的速度：B 個 slot（各自 prefill 一段 prompt）一起 decode
-static void mode_bstep(qw_engine *e) {
-    if (qw_engine_par_slots(e) < 8) { printf("  需要 QW_SLOTS ≥ 8，跳過\n"); return; }
+static void mode_bstep(sm_engine *e) {
+    if (sm_engine_par_slots(e) < 8) { printf("  需要 QW_SLOTS ≥ 8，跳過\n"); return; }
     int32_t ids[3][4096], gen[3][8];
     int n[3];
     for (int p = 0; p < 3; p++) n[p] = load_prompt(p, ids[p], gen[p]);
     int sids[8];
     int32_t t[8];
-    for (int k = 0; k < 8; k++) { sids[k] = k; t[k] = gen[k % 3][0]; if (!qw_engine_par_prefill(e, k, ids[k % 3], n[k % 3], NULL)) { FAILS++; return; } }
+    for (int k = 0; k < 8; k++) { sids[k] = k; t[k] = gen[k % 3][0]; if (!sm_engine_par_prefill(e, k, ids[k % 3], n[k % 3], NULL)) { FAILS++; return; } }
     printf("## 並發 decode（par_step，每個 B 跑 24 步取後 16 步）\n| B | ms / 步 | 每個對話 tok/s | 合計 tok/s |\n|---|---|---|---|\n");
     for (int B = 1; B <= 8; B++) {
         double t0 = 0;
         for (int k = 0; k < 24; k++) {
-            if (k == 8) t0 = qw_now();
-            const float *lg = qw_engine_par_step(e, sids, t, B, NULL);
+            if (k == 8) t0 = sm_now();
+            const float *lg = sm_engine_par_step(e, sids, t, B, NULL);
             if (!lg) { printf("par_step 失敗\n"); FAILS++; return; }
             for (int b = 0; b < B; b++) t[b] = argmax(lg + (size_t)b * V);
         }
-        const double ms = (qw_now() - t0) * 1e3 / 16;
+        const double ms = (sm_now() - t0) * 1e3 / 16;
         printf("| %d | %.1f | %.1f | %.1f |\n", B, ms, 1e3 / ms, B * 1e3 / ms);
     }
 }
@@ -563,19 +563,19 @@ static bool lg_ok(const float *got, const float *ref, int *same, double *kmax) {
 }
 // 一個 context：prefill ids 之後逐 token decode NR 步當參考（logits、每步之後的遞迴狀態），再對每個 (nb, j) 從頭 prefill、驗證、接受。
 // path 0：eng_spec_commit 重放寫回 → 比狀態 → decode 下一個 token；path 1：下一輪驗證（2 個）開頭重放 → 比狀態與 logits → 接受、重放 → 比狀態
-static void vf_ctx(qw_engine *e, const char *name, const int32_t *ids, int n) {
+static void vf_ctx(sm_engine *e, const char *name, const int32_t *ids, int n) {
     enum { NR = 10 };
-    eng *E = qw_engine_eng(e);
+    eng *E = sm_engine_eng(e);
     eng_slot *S = &E->slots[0];
-    qw_engine_reset(e);
-    const float *lg = qw_engine_prefill(e, ids, n, NULL, NULL);
+    sm_engine_reset(e);
+    const float *lg = sm_engine_prefill(e, ids, n, NULL, NULL);
     if (!lg) { printf("prefill 失敗\n"); FAILS++; return; }
     int32_t g[NR + 1];
     g[0] = argmax(lg);
     float *R = malloc((size_t)NR * V * 4);
     void *Sr[NR];
     for (int k = 0; k < NR; k++) {
-        if (!(lg = qw_engine_step(e, g[k], NULL))) { printf("step 失敗\n"); FAILS++; return; }
+        if (!(lg = sm_engine_step(e, g[k], NULL))) { printf("step 失敗\n"); FAILS++; return; }
         memcpy(R + (size_t)k * V, lg, (size_t)V * 4);
         g[k + 1] = argmax(lg);
         Sr[k] = st_copy(S);
@@ -587,8 +587,8 @@ static void vf_ctx(qw_engine *e, const char *name, const int32_t *ids, int n) {
         double km = 0, sd = 0;
         for (int j = 0; j < nb; j++)
             for (int path = 0; path < 2; path++) {
-                qw_engine_reset(e);
-                if (!qw_engine_prefill(e, ids, n, NULL, NULL)) { printf("prefill 失敗\n"); FAILS++; return; }
+                sm_engine_reset(e);
+                if (!sm_engine_prefill(e, ids, n, NULL, NULL)) { printf("prefill 失敗\n"); FAILS++; return; }
                 int32_t tok[E_TMAX];
                 for (int t = 0; t < nb; t++) tok[t] = g[t];
                 if (j + 1 < nb) tok[j + 1] = (g[j + 1] + 1) % V; // 第 j + 1 個猜錯：接受 j 個
@@ -607,7 +607,7 @@ static void vf_ctx(qw_engine *e, const char *name, const int32_t *ids, int n) {
                 if (path == 0) {
                     if (!eng_spec_commit(E, S)) { printf("重放失敗：%s\n", eng_err()); FAILS++; return; }
                     sr += st_same(S, Sr[j], &sd); sn++;
-                    if (!(lg = qw_engine_step(e, nx, NULL))) { printf("step 失敗\n"); FAILS++; return; }
+                    if (!(lg = sm_engine_step(e, nx, NULL))) { printf("step 失敗\n"); FAILS++; return; }
                     fr += lg_ok(lg, R + (size_t)(j + 1) * V, &fb, &km); fn++;
                 } else {
                     const int32_t t2[2] = {nx, g[j + 2]};
@@ -624,15 +624,15 @@ static void vf_ctx(qw_engine *e, const char *name, const int32_t *ids, int n) {
         if (lr != ln || ac != an || fr != fn) FAILS++;
     }
     // vb_bench（serve 啟動時的寬度暖機）：只列時間
-    qw_engine_reset(e);
-    qw_engine_prefill(e, ids, n, NULL, NULL);
+    sm_engine_reset(e);
+    sm_engine_prefill(e, ids, n, NULL, NULL);
     printf("vb_bench（ms）：");
-    for (int k = 1; k <= E_TMAX; k++) printf(" k=%d %.2f", k, qw_engine_vb_bench(e, g, k, 3));
+    for (int k = 1; k <= E_TMAX; k++) printf(" k=%d %.2f", k, sm_engine_vb_bench(e, g, k, 3));
     printf("\n");
     for (int k = 0; k < NR; k++) free(Sr[k]);
     free(R);
 }
-static void mode_verify(qw_engine *e) {
+static void mode_verify(sm_engine *e) {
     printf("## 推測解碼的驗證 ≈ 逐 token decode（top-1 相同、KL < 0.01）\n");
     int32_t ids[4096], gen[8];
     const int n = load_prompt(0, ids, gen);
@@ -655,7 +655,7 @@ static double margin(const float *l, int *top) {
     if (top) *top = a;
     return (double)l[a] - l[b];
 }
-static void mode_long(qw_engine *e, const char *only) {
+static void mode_long(sm_engine *e, const char *only) {
     static const char *D[3] = {"code", "en", "zh"};
     static const int LS[3] = {8192, 32768, 48128};
     printf("## 長 context（L − 64 個 token 一次 prefill、之後 decode 63 個；對 qwental def）\n"
@@ -672,10 +672,10 @@ static void mode_long(qw_engine *e, const char *only) {
             if (rdids(path, ids, 65536) != L) { printf("%s：ids 不是 %d 個\n", nm, L); FAILS++; continue; }
             float *ref = rdref(NULL, "long/%s.def.logits.bin", nm);
             double *rn = rdref(NULL, "long/%s.def.nll.bin", nm);
-            qw_engine_reset(e);
-            const double t0 = qw_now();
-            const float *lg = qw_engine_prefill(e, ids, L - 64, NULL, NULL);
-            const double pfs = qw_now() - t0;
+            sm_engine_reset(e);
+            const double t0 = sm_now();
+            const float *lg = sm_engine_prefill(e, ids, L - 64, NULL, NULL);
+            const double pfs = sm_now() - t0;
             if (!lg) { printf("%s：prefill 失敗\n", nm); FAILS++; free(ref); free(rn); continue; }
             int top = 0;
             double ks = 0, km = 0, ns = 0, rs = 0;
@@ -690,7 +690,7 @@ static void mode_long(qw_engine *e, const char *only) {
             double k8s = 0, k8m = 0, kr8s = 0, kr8m = 0;
             int t8 = 0, tr8 = 0;
             for (int r = 0; r < 64; r++) {
-                if (r && !(lg = qw_engine_step(e, ids[L - 65 + r], NULL))) { printf("%s：step 失敗\n", nm); FAILS++; break; }
+                if (r && !(lg = sm_engine_step(e, ids[L - 65 + r], NULL))) { printf("%s：step 失敗\n", nm); FAILS++; break; }
                 memcpy(got, lg, (size_t)V * 4);
                 const float *rr = ref + (size_t)r * V;
                 const int a = argmax(got), b = argmax(rr);
@@ -721,8 +721,8 @@ static void mode_long(qw_engine *e, const char *only) {
                 for (char *t = strtok_r(rl, ",", &sv); t; t = strtok_r(NULL, ",", &sv)) {
                     const int r = atoi(t);
                     if (r < 0 || r > 63) continue;
-                    qw_engine_reset(e);
-                    const float *pl = qw_engine_prefill(e, ids, L - 64 + r, NULL, NULL);
+                    sm_engine_reset(e);
+                    const float *pl = sm_engine_prefill(e, ids, L - 64 + r, NULL, NULL);
                     if (!pl) { printf("    prefill 失敗\n"); continue; }
                     const float *rr = ref + (size_t)r * V;
                     printf("    %s 列 %2d 改用 prefill：KL(ref‖pf) %.3e、KL(ref‖dec) %.3e、KL(dec‖pf) %.3e，top-1 pf %d / ref %d\n", nm, r,
@@ -741,28 +741,28 @@ static void mode_long(qw_engine *e, const char *only) {
 }
 
 // ---------------------------------------------------------------- batch == alone
-static void mode_batch(qw_engine *e) {
+static void mode_batch(sm_engine *e) {
     printf("## 並發 decode（3 個 slot 一起）與單獨跑\n");
-    if (qw_engine_par_slots(e) < 3) { printf("  需要 QW_SLOTS ≥ 3，跳過\n"); return; }
+    if (sm_engine_par_slots(e) < 3) { printf("  需要 QW_SLOTS ≥ 3，跳過\n"); return; }
     int32_t ids[3][4096], gen[3][8];
     int n[3];
     for (int p = 0; p < 3; p++) n[p] = load_prompt(p, ids[p], gen[p]);
     float *alone = malloc((size_t)3 * 8 * V * 4);
     for (int p = 0; p < 3; p++) { // 單獨：par_prefill + par_step（B = 1）
         int sid = p;
-        const float *lg = qw_engine_par_prefill(e, sid, ids[p], n[p], NULL);
+        const float *lg = sm_engine_par_prefill(e, sid, ids[p], n[p], NULL);
         if (!lg) { printf("par_prefill 失敗\n"); FAILS++; return; }
         for (int k = 0; k < 8; k++) {
-            lg = qw_engine_par_step(e, &sid, &gen[p][k], 1, NULL);
+            lg = sm_engine_par_step(e, &sid, &gen[p][k], 1, NULL);
             if (!lg) { printf("par_step 失敗\n"); FAILS++; return; }
             memcpy(alone + ((size_t)p * 8 + k) * V, lg, (size_t)V * 4);
         }
     }
-    for (int p = 0; p < 3; p++) qw_engine_par_prefill(e, p, ids[p], n[p], NULL);
+    for (int p = 0; p < 3; p++) sm_engine_par_prefill(e, p, ids[p], n[p], NULL);
     int sids[3] = {0, 1, 2}, same = 0;
     for (int k = 0; k < 8; k++) {
         int32_t t[3] = {gen[0][k], gen[1][k], gen[2][k]};
-        const float *lg = qw_engine_par_step(e, sids, t, 3, NULL);
+        const float *lg = sm_engine_par_step(e, sids, t, 3, NULL);
         if (!lg) { printf("par_step 失敗\n"); FAILS++; return; }
         for (int p = 0; p < 3; p++) {
             const bool eq = !memcmp(lg + (size_t)p * V, alone + ((size_t)p * 8 + k) * V, (size_t)V * 4);
@@ -790,7 +790,7 @@ int main(int argc, char **argv) {
     if (!getenv("QW_SLOTS")) setenv("QW_SLOTS", "8", 1);
     if (!nm) { static const char *all[] = {"trace", "logits", "ppl", "repeat", "prefill", "batch"}; memcpy(modes, all, sizeof all); nm = 6; }
     char err[1024];
-    qw_engine *e = qw_engine_open(getenv("QW_GGUF"), getenv("QW_CTX") ? atoi(getenv("QW_CTX")) : 8192, err, sizeof err);
+    sm_engine *e = sm_engine_open(getenv("QW_GGUF"), getenv("QW_CTX") ? atoi(getenv("QW_CTX")) : 8192, err, sizeof err);
     if (!e) { fprintf(stderr, "❌ %s\n", err); return 1; }
     for (int i = 0; i < nm; i++) {
         if (!strcmp(modes[i], "trace")) mode_trace(e);
@@ -809,7 +809,7 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "不認得的模式 %s\n", modes[i]); return 2; }
         fflush(stdout);
     }
-    qw_engine_close(e);
+    sm_engine_close(e);
     printf("\n%s\n", FAILS ? "❌ 有項目超出門檻" : "✅ 全部通過");
     return FAILS ? 1 : 0;
 }

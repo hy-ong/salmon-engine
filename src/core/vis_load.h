@@ -2,7 +2,7 @@
 //
 // 兩種來源，讀出**逐位元相同**的裝置映像（不轉檔、不重新量化）：
 //   Ultra 目錄：*Vision.strata（Strata 的 vision shard：16 KiB 版面、只有 S0 manifest 與 S3；manifest.tensors[] = {name, dtype, shape,
-//     offset（相對 S3）, nbytes}；333 個 BF16、HF 原名 model.visual.*）。strata.c 的 qw_strata_open 要求 S1，所以這裡自己解析。
+//     offset（相對 S3）, nbytes}；333 個 BF16、HF 原名 model.visual.*）。strata.c 的 sm_strata_open 要求 S1，所以這裡自己解析。
 //   GGUF 目錄：mmproj（general.architecture = clip、clip.projector_type = qwen3vl_merger；334 個 tensor）：矩陣 BF16 原樣；
 //     norm / bias / 位置表 / patch embed 是 F32 → 逐值檢查「有限、低 16 位元是 0」（= BF16 精確值）之後窄化成 BF16；
 //     patch embed 拆成 v.patch_embd.weight（時間幀 0）與 .weight.1（幀 1），各 [1152][3][16][16] → 交錯成 HF 的 [1152][3][2][16][16]。
@@ -51,7 +51,7 @@ typedef struct {
     uint64_t off, n, dev;
 } qv_piece;
 
-typedef struct qw_vis {
+typedef struct sm_vis {
     int src;               // QV_SRC_*
     char *path;            // 來源檔
     uint64_t bytes;        // 裝置映像的位元組
@@ -65,23 +65,23 @@ typedef struct qw_vis {
     int np;
     uint64_t file_bytes;   // 要從檔案讀的位元組（計畫合計）
     int ntensors;          // 來源檔的 tensor 數（白名單：全部用到）
-} qw_vis;
+} sm_vis;
 
 // Ultra：開 *Vision.strata（檔頭、section、manifest 的 vision_config 與 333 個 tensor 的白名單）。不讀 tensor 內容
-qw_vis *qw_vis_open_strata(const char *path, char *err, size_t errlen);
-// GGUF：mmproj（已由 model_gguf.c 用 qw_gguf_open 開好；這裡核對 metadata 與 334 個 tensor 的白名單）
-struct qw_gguf;
-qw_vis *qw_vis_open_gguf(const struct qw_gguf *g, char *err, size_t errlen);
-void qw_vis_close(qw_vis *v);
+sm_vis *sm_vis_open_strata(const char *path, char *err, size_t errlen);
+// GGUF：mmproj（已由 model_gguf.c 用 sm_gguf_open 開好；這裡核對 metadata 與 334 個 tensor 的白名單）
+struct sm_gguf;
+sm_vis *sm_vis_open_gguf(const struct sm_gguf *g, char *err, size_t errlen);
+void sm_vis_close(sm_vis *v);
 
-// 讀進主機記憶體的一段（後端的載入器與 qw_vis_build_host 共用）
+// 讀進主機記憶體的一段（後端的載入器與 sm_vis_build_host 共用）
 typedef struct {
     uint8_t kind, aux;
     uint64_t src, n, dev; // src：相對讀取段開頭；n：檔案位元組
 } qv_sub;
 // 段的每個子段：檢查 / 轉換（轉換的輸出寫進 cb + *cpos、*cpos 前進；COPY 只檢查），回傳 false = 有不合格的值（原因寫進 msg）
-bool qw_vis_conv(const qv_sub *u, const uint8_t *hb, uint8_t *cb, size_t *cpos, uint64_t span_a, char *msg, size_t ml, const char *path);
+bool sm_vis_conv(const qv_sub *u, const uint8_t *hb, uint8_t *cb, size_t *cpos, uint64_t span_a, char *msg, size_t ml, const char *path);
 // 照計畫在 CPU 組出整個映像（一般 pread，同樣的檢查與窄化）；給工具與測試比對裝置內容。dst 要有 v->bytes
-bool qw_vis_build_host(const qw_vis *v, void *dst, char *err, size_t errlen);
+bool sm_vis_build_host(const sm_vis *v, void *dst, char *err, size_t errlen);
 // tensor 名稱（HF 原名，例如 "model.visual.blocks.3.attn.qkv.weight"）→ 映像裡的位置；不認得回傳 false
-bool qw_vis_find(const qw_vis *v, const char *hf_name, qv_t *out);
+bool sm_vis_find(const sm_vis *v, const char *hf_name, qv_t *out);

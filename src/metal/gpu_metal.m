@@ -12,42 +12,42 @@
 #include <sys/sysctl.h>
 #include "gpu.h"
 
-#define QW_MAX_LIBS 1024 // GGUF profile 每部分依格式 / token 數各編一份 library
-#define QW_MAX_KERNELS 4096 // 並發（--parallel）每種 token 數各編一批，512 不夠
+#define SM_MAX_LIBS 1024 // GGUF profile 每部分依格式 / token 數各編一份 library
+#define SM_MAX_KERNELS 4096 // 並發（--parallel）每種 token 數各編一批，512 不夠
 
-struct qw_kernel {
+struct sm_kernel {
     char name[128];
     id<MTLComputePipelineState> pso;
 };
 
-#define QW_PROF_MAX 2048 // counter sample buffer 最多 32 KB（4096 個樣本）
-#define QW_MAX_BIND 32
+#define SM_PROF_MAX 2048 // counter sample buffer 最多 32 KB（4096 個樣本）
+#define SM_MAX_BIND 32
 
-struct qw_gpu {
+struct sm_gpu {
     id<MTLDevice> dev;
     id<MTLCommandQueue> queue;
-    id<MTLLibrary> libs[QW_MAX_LIBS];
+    id<MTLLibrary> libs[SM_MAX_LIBS];
     int nlibs;
-    struct qw_kernel kernels[QW_MAX_KERNELS];
+    struct sm_kernel kernels[SM_MAX_KERNELS];
     int nkernels;
     char name[128];
     // 依序執行：每個 command buffer 開頭等前一個的 event 值、結尾發出新值
     // （buffer 不追蹤依賴，沒有這個的話相鄰的 command buffer 可能在 GPU 上重疊）
     id<MTLEvent> event;
     uint64_t evv;
-    // 第二條串流（qw_gpu_set_stream(g, 1)）：自己的 queue 與 event 鏈，與串流 0 的工作互不等待，GPU 可以同時執行
+    // 第二條串流（sm_gpu_set_stream(g, 1)）：自己的 queue 與 event 鏈，與串流 0 的工作互不等待，GPU 可以同時執行
     // （並發模式的 mixed step：prefill 一段在串流 0 跑的同時，decode 在串流 1 跑；兩邊寫的 buffer 不重疊由呼叫端保證）
     id<MTLCommandQueue> queue1;
     id<MTLEvent> event1;
     uint64_t evv1;
-    int stream; // 之後 qw_batch_begin 用哪條（0 / 1）
+    int stream; // 之後 sm_batch_begin 用哪條（0 / 1）
     // profiling
     bool prof;
     id<MTLCounterSampleBuffer> sbuf;
     int nprof;
-    const char *prof_name[QW_PROF_MAX];
-    double prof_us[QW_PROF_MAX];
-    // keep-alive（qw_gpu_keepalive_start）
+    const char *prof_name[SM_PROF_MAX];
+    double prof_us[SM_PROF_MAX];
+    // keep-alive（sm_gpu_keepalive_start）
     pthread_t ka_th;
     bool ka_on;
     _Atomic bool ka_stop;
@@ -58,36 +58,36 @@ struct qw_gpu {
     int ka_lvl_min;
 };
 
-enum { QW_FLUSH_MAX = 8 };
-struct qw_batch {
+enum { SM_FLUSH_MAX = 8 };
+struct sm_batch {
     id<MTLCommandBuffer> cb;
     id<MTLComputeCommandEncoder> enc;
-    id<MTLCommandBuffer> done[QW_FLUSH_MAX]; // qw_batch_flush 先送出的 command buffer（依序；最後一個 cb 完成時它們都已完成）
+    id<MTLCommandBuffer> done[SM_FLUSH_MAX]; // sm_batch_flush 先送出的 command buffer（依序；最後一個 cb 完成時它們都已完成）
     int ndone;
     bool conc;
     int stream; // 這個 batch 在哪條串流（queue 與 event 鏈）
-    bool ka; // 已算進 ka_inflight（第一次 commit 時；qw_batch_end / qw_batch_wait 扣回）
+    bool ka; // 已算進 ka_inflight（第一次 commit 時；sm_batch_end / sm_batch_wait 扣回）
     // profiling：綁定先記下來，dispatch 時才開 encoder
-    qw_gpu *g;
+    sm_gpu *g;
     bool prof;
-    struct qw_kernel *k;
-    id<MTLBuffer> bufs[QW_MAX_BIND];
-    size_t offs[QW_MAX_BIND];
-    uint8_t bytes[QW_MAX_BIND][256];
-    size_t blen[QW_MAX_BIND];
-    size_t tglen[QW_MAX_BIND];
+    struct sm_kernel *k;
+    id<MTLBuffer> bufs[SM_MAX_BIND];
+    size_t offs[SM_MAX_BIND];
+    uint8_t bytes[SM_MAX_BIND][256];
+    size_t blen[SM_MAX_BIND];
+    size_t tglen[SM_MAX_BIND];
     int n;
 };
 
-// ---- GPU keep-alive（qw_gpu_keepalive_start；想法來自 Strata #6078，MIT）
+// ---- GPU keep-alive（sm_gpu_keepalive_start；想法來自 Strata #6078，MIT）
 // macOS 在約 1 秒沒有 command buffer 之後放掉這個 process 的 GPU 配置，下一個 command buffer 要先等它們回來：
 // M5 Max、SC117、21 token 的短請求，間隔 ≤ 1 秒 150 ms，間隔 2–4 秒 650 ms。閒置時每 QW_GPU_KEEPALIVE_MS 送一個
-// 1 thread 的 kernel，useResource 列出所有登記的 buffer（qw_buf_new / qw_buf_wrap），配置就一直留著。
+// 1 thread 的 kernel，useResource 列出所有登記的 buffer（sm_buf_new / sm_buf_wrap），配置就一直留著。
 // 只在沒有工作在跑、距上次工作至少一個週期、且不超過 QW_GPU_KEEPALIVE_WINDOW_S 時送；系統記憶體吃緊時暫停（wired 的記憶體還給系統）。
 // 用自己的 command queue：不排在真正的工作前面，也不碰 event 鏈；kernel 只寫自己的 16 bytes，數值完全不受影響。
 // 只用 MTLResidencySet（requestResidency、addResidencySet 到兩條 queue）實測沒用：間隔 2–4 秒仍是 470–1090 ms（同 Strata 的結果）
 static pthread_mutex_t reg_mu = PTHREAD_MUTEX_INITIALIZER;
-static void **reg; // 登記的 MTLBuffer（不 retain；送 keep-alive 時在鎖裡 retain 一份，qw_buf_free 先移除再 release）
+static void **reg; // 登記的 MTLBuffer（不 retain；送 keep-alive 時在鎖裡 retain 一份，sm_buf_free 先移除再 release）
 static size_t nreg, capreg;
 static void reg_add(void *h) {
     pthread_mutex_lock(&reg_mu);
@@ -111,14 +111,14 @@ static _Atomic uint64_t ka_last;     // 上次 commit 或完成的 mach_absolute
 static void ka_touch(void) { atomic_store_explicit(&ka_last, mach_absolute_time(), memory_order_relaxed); }
 static void ka_begin(void) { atomic_fetch_add_explicit(&ka_inflight, 1, memory_order_relaxed); ka_touch(); }
 static void ka_end(void) { atomic_fetch_sub_explicit(&ka_inflight, 1, memory_order_relaxed); ka_touch(); }
-// batch 的第一個 command buffer commit 時算一次（qw_batch_flush 先送出的那段也算在跑）
+// batch 的第一個 command buffer commit 時算一次（sm_batch_flush 先送出的那段也算在跑）
 #define KA_COMMIT(b) do { if (!(b)->ka) { (b)->ka = true; ka_begin(); } else ka_touch(); } while (0)
 
-qw_gpu *qw_gpu_open(void) {
+sm_gpu *sm_gpu_open(void) {
     @autoreleasepool {
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) return NULL;
-        qw_gpu *g = calloc(1, sizeof *g);
+        sm_gpu *g = calloc(1, sizeof *g);
         g->dev = dev;
         g->queue = [dev newCommandQueue];
         g->event = [dev newEvent];
@@ -128,7 +128,7 @@ qw_gpu *qw_gpu_open(void) {
     }
 }
 
-void qw_gpu_close(qw_gpu *g) {
+void sm_gpu_close(sm_gpu *g) {
     if (!g) return;
     if (g->ka_on) {
         atomic_store(&g->ka_stop, true);
@@ -147,12 +147,12 @@ void qw_gpu_close(qw_gpu *g) {
     free(g);
 }
 
-const char *qw_gpu_name(const qw_gpu *g) { return g->name; }
-size_t qw_gpu_max_working_set(const qw_gpu *g) { return (size_t)g->dev.recommendedMaxWorkingSetSize; }
+const char *sm_gpu_name(const sm_gpu *g) { return g->name; }
+size_t sm_gpu_max_working_set(const sm_gpu *g) { return (size_t)g->dev.recommendedMaxWorkingSetSize; }
 
-bool qw_gpu_compile(qw_gpu *g, const char *src, size_t len, char *err, size_t errlen) {
+bool sm_gpu_compile(sm_gpu *g, const char *src, size_t len, char *err, size_t errlen) {
     @autoreleasepool {
-        if (g->nlibs >= QW_MAX_LIBS) {
+        if (g->nlibs >= SM_MAX_LIBS) {
             snprintf(err, errlen, "too many libraries");
             return false;
         }
@@ -173,10 +173,10 @@ bool qw_gpu_compile(qw_gpu *g, const char *src, size_t len, char *err, size_t er
     }
 }
 
-qw_kernel *qw_kernel_get(qw_gpu *g, const char *name) {
+sm_kernel *sm_kernel_get(sm_gpu *g, const char *name) {
     for (int i = 0; i < g->nkernels; i++)
         if (strcmp(g->kernels[i].name, name) == 0) return &g->kernels[i];
-    if (g->nkernels >= QW_MAX_KERNELS) return NULL;
+    if (g->nkernels >= SM_MAX_KERNELS) return NULL;
     @autoreleasepool {
         NSString *n = [NSString stringWithUTF8String:name];
         for (int i = g->nlibs - 1; i >= 0; i--) {
@@ -188,7 +188,7 @@ qw_kernel *qw_kernel_get(qw_gpu *g, const char *name) {
                 fprintf(stderr, "pipeline %s: %s\n", name, e.localizedDescription.UTF8String);
                 return NULL;
             }
-            struct qw_kernel *k = &g->kernels[g->nkernels++];
+            struct sm_kernel *k = &g->kernels[g->nkernels++];
             snprintf(k->name, sizeof k->name, "%s", name);
             k->pso = pso;
             return k;
@@ -197,15 +197,15 @@ qw_kernel *qw_kernel_get(qw_gpu *g, const char *name) {
     return NULL;
 }
 
-unsigned qw_kernel_max_threads(const qw_kernel *k) { return (unsigned)k->pso.maxTotalThreadsPerThreadgroup; }
-unsigned qw_kernel_simd_width(const qw_kernel *k) { return (unsigned)k->pso.threadExecutionWidth; }
+unsigned sm_kernel_max_threads(const sm_kernel *k) { return (unsigned)k->pso.maxTotalThreadsPerThreadgroup; }
+unsigned sm_kernel_simd_width(const sm_kernel *k) { return (unsigned)k->pso.threadExecutionWidth; }
 
 extern void *objc_autoreleasePoolPush(void);
 extern void objc_autoreleasePoolPop(void *);
-void *qw_pool_push(void) { return objc_autoreleasePoolPush(); }
-void qw_pool_pop(void *pool) { if (pool) objc_autoreleasePoolPop(pool); }
+void *sm_pool_push(void) { return objc_autoreleasePoolPush(); }
+void sm_pool_pop(void *pool) { if (pool) objc_autoreleasePoolPop(pool); }
 
-bool qw_buf_new(qw_gpu *g, size_t size, qw_buf *out) {
+bool sm_buf_new(sm_gpu *g, size_t size, sm_buf *out) {
     id<MTLBuffer> b;
     @autoreleasepool {
         b = [g->dev newBufferWithLength:size options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
@@ -221,7 +221,7 @@ bool qw_buf_new(qw_gpu *g, size_t size, qw_buf *out) {
     return true;
 }
 
-bool qw_buf_wrap(qw_gpu *g, void *ptr, size_t len, qw_buf *out) {
+bool sm_buf_wrap(sm_gpu *g, void *ptr, size_t len, sm_buf *out) {
     const size_t page = (size_t)getpagesize();
     if ((uintptr_t)ptr % page) return false;
     size_t plen = (len + page - 1) / page * page;
@@ -240,11 +240,11 @@ bool qw_buf_wrap(qw_gpu *g, void *ptr, size_t len, qw_buf *out) {
     return true;
 }
 
-void qw_buf_free(qw_buf *b) {
+void sm_buf_free(sm_buf *b) {
     if (b && b->handle) {
         reg_del(b->handle);
         @autoreleasepool {
-            CFRelease(b->handle); // 對應 qw_buf_new 的 __bridge_retained
+            CFRelease(b->handle); // 對應 sm_buf_new 的 __bridge_retained
         }
         b->handle = NULL;
         b->ptr = NULL;
@@ -252,7 +252,7 @@ void qw_buf_free(qw_buf *b) {
     }
 }
 
-void qw_profile_enable(qw_gpu *g, bool on) {
+void sm_profile_enable(sm_gpu *g, bool on) {
     g->prof = on;
     if (on && !g->sbuf) {
         id<MTLCounterSet> ts = nil;
@@ -266,7 +266,7 @@ void qw_profile_enable(qw_gpu *g, bool on) {
         MTLCounterSampleBufferDescriptor *d = [MTLCounterSampleBufferDescriptor new];
         d.counterSet = ts;
         d.storageMode = MTLStorageModeShared;
-        d.sampleCount = 2 * QW_PROF_MAX;
+        d.sampleCount = 2 * SM_PROF_MAX;
         NSError *e = nil;
         g->sbuf = [g->dev newCounterSampleBufferWithDescriptor:d error:&e];
         if (!g->sbuf) {
@@ -276,17 +276,17 @@ void qw_profile_enable(qw_gpu *g, bool on) {
     }
 }
 
-int qw_profile_count(const qw_gpu *g) { return g->nprof; }
-const char *qw_profile_get(const qw_gpu *g, int i, double *us) {
+int sm_profile_count(const sm_gpu *g) { return g->nprof; }
+const char *sm_profile_get(const sm_gpu *g, int i, double *us) {
     *us = g->prof_us[i];
     return g->prof_name[i];
 }
 
-static id<MTLCommandQueue> st_queue(qw_gpu *g, int s) { return s ? g->queue1 : g->queue; }
-static id<MTLEvent> st_event(qw_gpu *g, int s) { return s ? g->event1 : g->event; }
-static uint64_t *st_evv(qw_gpu *g, int s) { return s ? &g->evv1 : &g->evv; }
+static id<MTLCommandQueue> st_queue(sm_gpu *g, int s) { return s ? g->queue1 : g->queue; }
+static id<MTLEvent> st_event(sm_gpu *g, int s) { return s ? g->event1 : g->event; }
+static uint64_t *st_evv(sm_gpu *g, int s) { return s ? &g->evv1 : &g->evv; }
 
-void qw_gpu_set_stream(qw_gpu *g, int s) {
+void sm_gpu_set_stream(sm_gpu *g, int s) {
     if (s && !g->queue1) {
         g->queue1 = [g->dev newCommandQueue];
         g->event1 = [g->dev newEvent];
@@ -295,8 +295,8 @@ void qw_gpu_set_stream(qw_gpu *g, int s) {
     g->stream = s && g->queue1 ? 1 : 0;
 }
 
-qw_batch *qw_batch_begin(qw_gpu *g, bool concurrent) {
-    qw_batch *b = calloc(1, sizeof *b);
+sm_batch *sm_batch_begin(sm_gpu *g, bool concurrent) {
+    sm_batch *b = calloc(1, sizeof *b);
     b->g = g;
     b->stream = g->prof ? 0 : g->stream; // profiling 只用串流 0
     @autoreleasepool { // cb / enc 是 strong 欄位，pool 清掉之後仍在；不包的話 autorelease 的那份要等執行緒結束才放
@@ -313,10 +313,10 @@ qw_batch *qw_batch_begin(qw_gpu *g, bool concurrent) {
     return b;
 }
 
-void qw_batch_flush(qw_batch *b) {
-    if (b->prof || b->ndone >= QW_FLUSH_MAX) return;
+void sm_batch_flush(sm_batch *b) {
+    if (b->prof || b->ndone >= SM_FLUSH_MAX) return;
     @autoreleasepool {
-        qw_gpu *g = b->g;
+        sm_gpu *g = b->g;
         [b->enc endEncoding];
         [b->cb encodeSignalEvent:st_event(g, b->stream) value:++*st_evv(g, b->stream)];
         KA_COMMIT(b);
@@ -329,7 +329,7 @@ void qw_batch_flush(qw_batch *b) {
 }
 
 // 先送出的 command buffer：GPU 時間加總、檢查狀態，然後釋放
-static double batch_done_time(qw_batch *b) {
+static double batch_done_time(sm_batch *b) {
     double t = 0;
     for (int i = 0; i < b->ndone; i++) {
         id<MTLCommandBuffer> c = b->done[i];
@@ -345,12 +345,12 @@ static double batch_done_time(qw_batch *b) {
     return t;
 }
 
-void qw_batch_kernel(qw_batch *b, qw_kernel *k) {
+void sm_batch_kernel(sm_batch *b, sm_kernel *k) {
     if (b->prof) { b->k = k; return; }
     [b->enc setComputePipelineState:k->pso];
 }
 
-void qw_batch_buf(qw_batch *b, unsigned index, const qw_buf *buf, size_t offset) {
+void sm_batch_buf(sm_batch *b, unsigned index, const sm_buf *buf, size_t offset) {
     if (b->prof) {
         b->bufs[index] = (__bridge id<MTLBuffer>)buf->handle;
         b->offs[index] = offset;
@@ -360,7 +360,7 @@ void qw_batch_buf(qw_batch *b, unsigned index, const qw_buf *buf, size_t offset)
     [b->enc setBuffer:(__bridge id<MTLBuffer>)buf->handle offset:offset atIndex:index];
 }
 
-void qw_batch_bytes(qw_batch *b, unsigned index, const void *data, size_t len) {
+void sm_batch_bytes(sm_batch *b, unsigned index, const void *data, size_t len) {
     if (b->prof) {
         memcpy(b->bytes[index], data, len);
         b->blen[index] = len;
@@ -370,16 +370,16 @@ void qw_batch_bytes(qw_batch *b, unsigned index, const void *data, size_t len) {
     [b->enc setBytes:data length:len atIndex:index];
 }
 
-void qw_batch_threadgroup_mem(qw_batch *b, unsigned index, size_t len) {
+void sm_batch_threadgroup_mem(sm_batch *b, unsigned index, size_t len) {
     if (b->prof) { b->tglen[index] = len; return; }
     [b->enc setThreadgroupMemoryLength:len atIndex:index];
 }
 
-void qw_batch_dispatch(qw_batch *b, unsigned gx, unsigned gy, unsigned gz,
+void sm_batch_dispatch(sm_batch *b, unsigned gx, unsigned gy, unsigned gz,
                        unsigned tx, unsigned ty, unsigned tz) {
     if (b->prof) {
-        qw_gpu *g = b->g;
-        if (g->nprof >= QW_PROF_MAX) return;
+        sm_gpu *g = b->g;
+        if (g->nprof >= SM_PROF_MAX) return;
         MTLComputePassDescriptor *pd = [MTLComputePassDescriptor computePassDescriptor];
         pd.dispatchType = MTLDispatchTypeSerial;
         pd.sampleBufferAttachments[0].sampleBuffer = g->sbuf;
@@ -387,7 +387,7 @@ void qw_batch_dispatch(qw_batch *b, unsigned gx, unsigned gy, unsigned gz,
         pd.sampleBufferAttachments[0].endOfEncoderSampleIndex = 2 * g->nprof + 1;
         id<MTLComputeCommandEncoder> enc = [b->cb computeCommandEncoderWithDescriptor:pd];
         [enc setComputePipelineState:b->k->pso];
-        for (int i = 0; i < QW_MAX_BIND; i++) {
+        for (int i = 0; i < SM_MAX_BIND; i++) {
             if (b->bufs[i]) [enc setBuffer:b->bufs[i] offset:b->offs[i] atIndex:i];
             else if (b->blen[i]) [enc setBytes:b->bytes[i] length:b->blen[i] atIndex:i];
             if (b->tglen[i]) [enc setThreadgroupMemoryLength:b->tglen[i] atIndex:i];
@@ -400,12 +400,12 @@ void qw_batch_dispatch(qw_batch *b, unsigned gx, unsigned gy, unsigned gz,
     [b->enc dispatchThreadgroups:MTLSizeMake(gx, gy, gz) threadsPerThreadgroup:MTLSizeMake(tx, ty, tz)];
 }
 
-void qw_batch_barrier(qw_batch *b) {
+void sm_batch_barrier(sm_batch *b) {
     if (b->prof) return; // 每個 dispatch 都是獨立 encoder，本來就依序
     [b->enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 }
 
-double qw_batch_end(qw_batch *b) {
+double sm_batch_end(sm_batch *b) {
     double t = -1;
     @autoreleasepool {
         if (!b->prof) [b->enc endEncoding];
@@ -440,22 +440,22 @@ double qw_batch_end(qw_batch *b) {
     return t;
 }
 
-void qw_batch_submit(qw_batch *b) {
+void sm_batch_submit(sm_batch *b) {
     @autoreleasepool {
         [b->enc endEncoding];
         b->enc = nil;
         [b->cb encodeSignalEvent:st_event(b->g, b->stream) value:++*st_evv(b->g, b->stream)];
-        KA_COMMIT(b); // 對應 qw_batch_wait 的 ka_end
+        KA_COMMIT(b); // 對應 sm_batch_wait 的 ka_end
         [b->cb commit];
     }
 }
 
-bool qw_batch_poll(qw_batch *b) {
+bool sm_batch_poll(sm_batch *b) {
     const MTLCommandBufferStatus st = b->cb.status; // 最後一個 command buffer 完成時，先送出的（flush）都已完成（event 鏈）
     return st == MTLCommandBufferStatusCompleted || st == MTLCommandBufferStatusError;
 }
 
-double qw_batch_wait(qw_batch *b) {
+double sm_batch_wait(sm_batch *b) {
     double t = -1;
     @autoreleasepool {
         [b->cb waitUntilCompleted];
@@ -472,8 +472,8 @@ double qw_batch_wait(qw_batch *b) {
     return t;
 }
 
-double qw_gpu_empty_commit_latency(qw_gpu *g, qw_kernel *k, int n) {
-    double t0 = qw_now();
+double sm_gpu_empty_commit_latency(sm_gpu *g, sm_kernel *k, int n) {
+    double t0 = sm_now();
     for (int i = 0; i < n; i++) {
         @autoreleasepool {
             id<MTLCommandBuffer> cb = [g->queue commandBufferWithUnretainedReferences];
@@ -487,7 +487,7 @@ double qw_gpu_empty_commit_latency(qw_gpu *g, qw_kernel *k, int n) {
             ka_end();
         }
     }
-    return (qw_now() - t0) / n;
+    return (sm_now() - t0) / n;
 }
 
 // 系統記憶體吃緊：VM pressure 高於 normal，或可用記憶體 %（kern.memorystatus_level，同 serve 的 mem_guard）低於下限
@@ -500,7 +500,7 @@ static bool ka_pressure(int lvl_min) {
 }
 
 static void *ka_loop(void *arg) {
-    qw_gpu *g = arg;
+    sm_gpu *g = arg;
     static mach_timebase_info_data_t tb;
     mach_timebase_info(&tb);
     const useconds_t us = (useconds_t)(g->ka_ms * 1e3);
@@ -528,7 +528,7 @@ static void *ka_loop(void *arg) {
         if (!go) continue;
         @autoreleasepool { // 每一輪自己的 pool：command buffer、encoder、retain 的 buffer 清單這一輪就放掉
             NSMutableArray *bufs = [NSMutableArray new];
-            pthread_mutex_lock(&reg_mu); // 在鎖裡 retain：qw_buf_free 先移除再 release，這一輪送完前 buffer 都還在
+            pthread_mutex_lock(&reg_mu); // 在鎖裡 retain：sm_buf_free 先移除再 release，這一輪送完前 buffer 都還在
             for (size_t i = 0; i < nreg; i++) [bufs addObject:(__bridge id)reg[i]];
             pthread_mutex_unlock(&reg_mu);
             id<MTLCommandBuffer> cb = [g->ka_q commandBuffer];
@@ -546,7 +546,7 @@ static void *ka_loop(void *arg) {
     return NULL;
 }
 
-int qw_gpu_keepalive_start(qw_gpu *g) {
+int sm_gpu_keepalive_start(sm_gpu *g) {
     if (g->ka_on) return 1;
     const char *e = getenv("QW_GPU_KEEPALIVE_MS");
     g->ka_ms = e && *e ? atof(e) : 250;
@@ -558,8 +558,8 @@ int qw_gpu_keepalive_start(qw_gpu *g) {
     if (g->ka_ms < 10) g->ka_ms = 10; // 再短沒有意義，只是忙等
     @autoreleasepool {
         NSError *err = nil;
-        id<MTLLibrary> l = [g->dev newLibraryWithSource:@"kernel void qw_keepalive(device uint *b [[buffer(0)]]) { b[0] += 1u; }" options:nil error:&err];
-        id<MTLFunction> f = l ? [l newFunctionWithName:@"qw_keepalive"] : nil;
+        id<MTLLibrary> l = [g->dev newLibraryWithSource:@"kernel void sm_keepalive(device uint *b [[buffer(0)]]) { b[0] += 1u; }" options:nil error:&err];
+        id<MTLFunction> f = l ? [l newFunctionWithName:@"sm_keepalive"] : nil;
         g->ka_pso = f ? [g->dev newComputePipelineStateWithFunction:f error:&err] : nil;
         g->ka_buf = [g->dev newBufferWithLength:16 options:MTLResourceStorageModeShared];
         g->ka_q = [g->dev newCommandQueue];
@@ -575,7 +575,7 @@ int qw_gpu_keepalive_start(qw_gpu *g) {
     return 1;
 }
 
-bool qw_on_battery(void) {
+bool sm_on_battery(void) {
     CFTypeRef info = IOPSCopyPowerSourcesInfo();
     if (!info) return false;
     CFStringRef type = IOPSGetProvidingPowerSourceType(info);
@@ -584,7 +584,7 @@ bool qw_on_battery(void) {
     return batt;
 }
 
-void qw_power_desc(char *out, size_t len) {
+void sm_power_desc(char *out, size_t len) {
     @autoreleasepool {
         int pct = -1;
         CFTypeRef info = IOPSCopyPowerSourcesInfo();
@@ -604,7 +604,7 @@ void qw_power_desc(char *out, size_t len) {
         const char *therm[] = {"正常", "偏熱", "嚴重", "臨界"};
         NSInteger ts = pi.thermalState;
         snprintf(out, len, "電源：%s（電量 %d%%）、低耗電模式：%s、散熱狀態：%s",
-                 qw_on_battery() ? "電池" : "插電", pct, pi.lowPowerModeEnabled ? "開" : "關",
+                 sm_on_battery() ? "電池" : "插電", pct, pi.lowPowerModeEnabled ? "開" : "關",
                  (ts >= 0 && ts < 4) ? therm[ts] : "未知");
     }
 }

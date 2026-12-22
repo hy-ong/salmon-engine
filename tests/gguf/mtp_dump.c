@@ -1,6 +1,6 @@
 // MTP drafter 的傾印與量測（GGUF 或 Ultra 模型目錄；#include eng_mtp4.c 直接呼叫它的 static 函式）。
 // 用法：build/mtp_dump <模型目錄> <ids 檔（逗號或空白分隔的 token id）> <輸出目錄> [K（預設 3）] [量測次數（預設 0）]
-//   1. 逐 token 餵 prompt（qw_engine_step；MTP 的 hook 每步寫 KV），每步之後存主模型的殘差流 h（mixer 之前，[HCD]）→ h.f32 [np][HCD]、
+//   1. 逐 token 餵 prompt（sm_engine_step；MTP 的 hook 每步寫 KV），每步之後存主模型的殘差流 h（mixer 之前，[HCD]）→ h.f32 [np][HCD]、
 //      最後位置的 greedy token = first
 //   2. 同 eng_mtp4_start（位置 np − 1、token first）一步一步猜 K 個，每步存 draft head 的 logits（前 lm.N 列）、MTP 的殘差流 Rm、猜測：
 //      lg.f32 [K][N]、rm.f32 [K][HCD]、dtok.i32 [K]、pr.f32 [K]；meta.txt（np first K N）
@@ -44,9 +44,9 @@ int main(int argc, char **argv) {
     if (np < 2) { fprintf(stderr, "ids 檔 %s 讀不到（至少 2 個）\n", argv[2]); return 2; }
     mkdir(argv[3], 0755);
     char err[2048];
-    qw_engine *e = qw_engine_open(argv[1], np + 64 > 4096 ? np + 64 : 4096, err, sizeof err);
+    sm_engine *e = sm_engine_open(argv[1], np + 64 > 4096 ? np + 64 : 4096, err, sizeof err);
     if (!e) { fprintf(stderr, "engine：%s\n", err); return 1; }
-    eng *E = qw_engine_eng(e);
+    eng *E = sm_engine_eng(e);
     eng_mtp4 *M = eng_mtp4_open(E, K, err, sizeof err);
     if (!M) { fprintf(stderr, "MTP：%s\n", err[0] ? err : "模型沒有 MTP"); return 1; }
     E->mtp = eng_mtp4_feed;
@@ -62,11 +62,11 @@ int main(int argc, char **argv) {
         free(b);
     }
     // 1. prompt
-    qw_engine_reset(e);
+    sm_engine_reset(e);
     float *hh = malloc((size_t)np * E_HCD * 4);
     const float *lg = NULL;
     for (int p = 0; p < np; p++) {
-        lg = qw_engine_step(e, ids[p], NULL);
+        lg = sm_engine_step(e, ids[p], NULL);
         if (!lg) { fprintf(stderr, "第 %d 個 token 失敗：%s\n", p, eng_err()); return 1; }
         CK(cudaStreamSynchronize(E->s));
         CK(cudaMemcpy(hh + (size_t)p * E_HCD, E->h, (size_t)E_HCD * 4, cudaMemcpyDeviceToHost));
@@ -161,6 +161,6 @@ int main(int argc, char **argv) {
     }
     eng_mtp4_close(M);
     E->mtp = NULL;
-    qw_engine_close(e);
+    sm_engine_close(e);
     return 0;
 }

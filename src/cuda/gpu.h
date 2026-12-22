@@ -1,5 +1,5 @@
 // qwenark GPU 介面：所有 CUDA 呼叫都藏在 gpu_cuda.cu 裡，其他部分只用這個 C API。
-// （Metal 版在 src/metal/gpu.h；serve.c / run.c 用到的 qw_pool_*、qw_gpu_keepalive_start、qw_profile_* 在兩邊共用的 src/core/gpu_api.h）
+// （Metal 版在 src/metal/gpu.h；serve.c / run.c 用到的 sm_pool_*、sm_gpu_keepalive_start、sm_profile_* 在兩邊共用的 src/core/gpu_api.h）
 //
 // 依 docs/SPARK.md 的量測：
 //   - 權重、KV、activation 一律放 cudaMalloc（262 GB/s）；hostreg / malloc / managed / mmap 只有 163 GB/s
@@ -17,72 +17,72 @@
 extern "C" {
 #endif
 
-double qw_now(void); // 單調時鐘（秒；plat.c）
+double sm_now(void); // 單調時鐘（秒；plat.c）
 
-typedef struct qw_stream qw_stream;
-typedef struct qw_event qw_event;
-typedef struct qw_graph qw_graph;
-typedef struct qw_kernel qw_kernel;
+typedef struct sm_stream sm_stream;
+typedef struct sm_event sm_event;
+typedef struct sm_graph sm_graph;
+typedef struct sm_kernel sm_kernel;
 
 // 最近一次失敗的原因（每個執行緒各一份）
-const char *qw_gpu_error(void);
+const char *sm_gpu_error(void);
 
 // ---- 裝置
-qw_gpu *qw_gpu_open(void); // 失敗回傳 NULL（qw_gpu_error 說原因）
-void qw_gpu_close(qw_gpu *g);
-const char *qw_gpu_name(const qw_gpu *g);
-int qw_gpu_sm_count(const qw_gpu *g);
-void qw_gpu_mem_info(size_t *free_b, size_t *total_b); // cudaMemGetInfo
-size_t qw_gpu_allocated(const qw_gpu *g);              // 這個程序經由 qw_dbuf_new 配置的合計（bytes）
-size_t qw_gpu_budget(const qw_gpu *g);                 // 配置上限（QW_GPU_MAX_GB）
-bool qw_gpu_sync(qw_gpu *g);
+sm_gpu *sm_gpu_open(void); // 失敗回傳 NULL（sm_gpu_error 說原因）
+void sm_gpu_close(sm_gpu *g);
+const char *sm_gpu_name(const sm_gpu *g);
+int sm_gpu_sm_count(const sm_gpu *g);
+void sm_gpu_mem_info(size_t *free_b, size_t *total_b); // cudaMemGetInfo
+size_t sm_gpu_allocated(const sm_gpu *g);              // 這個程序經由 sm_dbuf_new 配置的合計（bytes）
+size_t sm_gpu_budget(const sm_gpu *g);                 // 配置上限（QW_GPU_MAX_GB）
+bool sm_gpu_sync(sm_gpu *g);
 
 // ---- 裝置記憶體（cudaMalloc）
 typedef struct {
     void *dev;
     size_t size;
-} qw_dbuf;
-bool qw_dbuf_new(qw_gpu *g, size_t size, qw_dbuf *out); // 超過預算或 MemAvailable 不夠時失敗
-void qw_dbuf_free(qw_gpu *g, qw_dbuf *b);
+} sm_dbuf;
+bool sm_dbuf_new(sm_gpu *g, size_t size, sm_dbuf *out); // 超過預算或 MemAvailable 不夠時失敗
+void sm_dbuf_free(sm_gpu *g, sm_dbuf *b);
 
 // ---- pinned host 記憶體（cudaMallocHost；page 對齊，可以直接當 O_DIRECT 的 buffer）
-void *qw_host_alloc(qw_gpu *g, size_t size);
-void qw_host_free(qw_gpu *g, void *p);
+void *sm_host_alloc(sm_gpu *g, size_t size);
+void sm_host_free(sm_gpu *g, void *p);
 
 // ---- stream（non-blocking）
-qw_stream *qw_stream_new(qw_gpu *g);
-void qw_stream_free(qw_stream *s);
-bool qw_stream_sync(qw_stream *s);
+sm_stream *sm_stream_new(sm_gpu *g);
+void sm_stream_free(sm_stream *s);
+bool sm_stream_sync(sm_stream *s);
 // 底層的 cudaStream_t（給 kq / kops / kdraft 這些直接收 cudaStream_t 的 kernel 庫；s 為 NULL 時回傳 NULL = legacy stream）
 struct CUstream_st;
-struct CUstream_st *qw_stream_native(qw_stream *s);
-bool qw_memcpy_h2d(qw_stream *s, void *dst, const void *src, size_t n); // 非同步（src 要是 pinned 才真的非同步）
-bool qw_memcpy_d2h(qw_stream *s, void *dst, const void *src, size_t n);
-bool qw_memcpy_d2d(qw_stream *s, void *dst, const void *src, size_t n);
-bool qw_memset_d(qw_stream *s, void *dst, int v, size_t n);
+struct CUstream_st *sm_stream_native(sm_stream *s);
+bool sm_memcpy_h2d(sm_stream *s, void *dst, const void *src, size_t n); // 非同步（src 要是 pinned 才真的非同步）
+bool sm_memcpy_d2h(sm_stream *s, void *dst, const void *src, size_t n);
+bool sm_memcpy_d2d(sm_stream *s, void *dst, const void *src, size_t n);
+bool sm_memset_d(sm_stream *s, void *dst, int v, size_t n);
 
 // ---- event（timing = true 時可量時間）
-qw_event *qw_event_new(bool timing);
-void qw_event_free(qw_event *e);
-bool qw_event_record(qw_event *e, qw_stream *s);
-bool qw_event_sync(qw_event *e);
-bool qw_event_done(qw_event *e); // 不等
-bool qw_stream_wait(qw_stream *s, qw_event *e); // s 之後的工作等 e
-double qw_event_ms(qw_event *a, qw_event *b);   // a → b 的 GPU 時間（ms；失敗 < 0）
+sm_event *sm_event_new(bool timing);
+void sm_event_free(sm_event *e);
+bool sm_event_record(sm_event *e, sm_stream *s);
+bool sm_event_sync(sm_event *e);
+bool sm_event_done(sm_event *e); // 不等
+bool sm_stream_wait(sm_stream *s, sm_event *e); // s 之後的工作等 e
+double sm_event_ms(sm_event *a, sm_event *b);   // a → b 的 GPU 時間（ms；失敗 < 0）
 
 // ---- CUDA Graph：在 s 上 capture，結束時 instantiate（或用 cudaGraphExecUpdate 更新既有的 exec）
-bool qw_graph_begin(qw_stream *s);
+bool sm_graph_begin(sm_stream *s);
 // *g 是 NULL：建一個新的；不是 NULL：先試 cudaGraphExecUpdate，拓樸不同才重新 instantiate。成功回傳 true
-bool qw_graph_end(qw_stream *s, qw_graph **g);
-bool qw_graph_launch(qw_graph *g, qw_stream *s);
-void qw_graph_free(qw_graph *g);
-int qw_graph_nodes(const qw_graph *g);
+bool sm_graph_end(sm_stream *s, sm_graph **g);
+bool sm_graph_launch(sm_graph *g, sm_stream *s);
+void sm_graph_free(sm_graph *g);
+int sm_graph_nodes(const sm_graph *g);
 
 // ---- kernel：依名稱找編進執行檔的 kernel（gpu_cuda.cu 的表）
-qw_kernel *qw_kernel_get(qw_gpu *g, const char *name); // 找不到回傳 NULL
-const char *qw_kernel_name(const qw_kernel *k);
+sm_kernel *sm_kernel_get(sm_gpu *g, const char *name); // 找不到回傳 NULL
+const char *sm_kernel_name(const sm_kernel *k);
 // args：每個參數的位址（同 cudaLaunchKernel）。pdl = true：加 programmatic stream serialization（PDL）
-bool qw_kernel_launch(qw_stream *s, const qw_kernel *k, const unsigned grid[3], const unsigned block[3], size_t smem, void **args, bool pdl);
+bool sm_kernel_launch(sm_stream *s, const sm_kernel *k, const unsigned grid[3], const unsigned block[3], size_t smem, void **args, bool pdl);
 
 #ifdef __cplusplus
 }

@@ -24,13 +24,13 @@ static void meminfo(const char *when) {
     plat_mem m;
     plat_meminfo(&m);
     size_t gf = 0, gt = 0;
-    qw_gpu_mem_info(&gf, &gt);
+    sm_gpu_mem_info(&gf, &gt);
     printf("[mem] %-10s MemTotal %.1f GB、MemAvailable %.1f GB、MemFree %.1f GB、Cached %.1f GB；cudaMemGetInfo free %.1f / %.1f GB\n", when, m.total / 1e9,
            m.avail / 1e9, m.free / 1e9, m.cached / 1e9, gf / 1e9, gt / 1e9);
 }
 
 // ---------------------------------------------------------------- manifest 摘要
-static void summary(const qw_strata *s, bool list) {
+static void summary(const sm_strata *s, bool list) {
     printf("## %s\n", s->path);
     printf("檔案 %.2f GB；flags 0x%x、profile %u、%s 版面、tile_layout %u\n", s->fsize / 1e9, s->flags, s->profile, s->page16k ? "16 KiB" : "4 KiB", s->tile_layout);
     static const char *const sn[6] = {"manifest", "trunk", "預取提示", "expert 目錄", "expert slab", "selfcheck"};
@@ -42,25 +42,25 @@ static void summary(const qw_strata *s, bool list) {
     printf("  manifest JSON %zu 位元組（zstd %llu）；fwht_block %g\n", s->manifest_len, (unsigned long long)s->sec[0].len, js_num(s->man, "fwht_block", 0));
     uint64_t by[64] = {0}, cnt[64] = {0}, tot = 0;
     for (int i = 0; i < s->nt; i++) {
-        const qw_strata_tensor *t = &s->t[i];
+        const sm_strata_tensor *t = &s->t[i];
         by[t->fmt] += t->bytes;
         cnt[t->fmt]++;
         tot += t->bytes;
         if (list) {
-            printf("  T %-80s %-6s [", t->name, qw_sq_name(t->fmt));
+            printf("  T %-80s %-6s [", t->name, sm_sq_name(t->fmt));
             for (int d = 0; d < t->ndim; d++) printf("%s%lld", d ? ", " : "", (long long)t->shape[d]);
             printf("] %llu B @%llu\n", (unsigned long long)t->bytes, (unsigned long long)t->off);
         }
     }
     printf("  trunk tensor %d 個，依格式：", s->nt);
     for (int f = 0; f < 64; f++)
-        if (cnt[f]) printf(" %s×%llu（%.3f GB）", qw_sq_name(f), (unsigned long long)cnt[f], by[f] / 1e9);
+        if (cnt[f]) printf(" %s×%llu（%.3f GB）", sm_sq_name(f), (unsigned long long)cnt[f], by[f] / 1e9);
     printf("；合計 %.3f GB\n", tot / 1e9);
 }
 
 // ---------------------------------------------------------------- 對應覆蓋：model 的每個欄位指到哪個 trunk tensor
 typedef struct {
-    const qw_model *m;
+    const sm_model *m;
     bool *used[16];
 } cover;
 
@@ -87,34 +87,34 @@ static void mark(cover *cv, const st_tensor *t) {
     }
     printf("  ！%s 不在任何區域\n", t->name);
 }
-static void mark_hc(cover *cv, const qw_hyper *h) { mark(cv, h->norm); mark(cv, h->down.t); mark(cv, h->up.t); mark(cv, h->inject.t); }
-static void mark_layer(cover *cv, const qw_layer *L) {
+static void mark_hc(cover *cv, const sm_hyper *h) { mark(cv, h->norm); mark(cv, h->down.t); mark(cv, h->up.t); mark(cv, h->inject.t); }
+static void mark_layer(cover *cv, const sm_layer *L) {
     mark_hc(cv, &L->attn_hc);
     mark_hc(cv, &L->mlp_hc);
     if (L->full_attn) {
-        const qw_attn *A = &L->att;
+        const sm_attn *A = &L->att;
         mark(cv, A->q.t); mark(cv, A->k.t); mark(cv, A->v.t); mark(cv, A->o.t); mark(cv, A->idx_q.t); mark(cv, A->idx_k.t);
         mark(cv, A->q_norm); mark(cv, A->k_norm); mark(cv, A->idx_q_norm); mark(cv, A->idx_k_norm);
     } else {
-        const qw_deltanet *N = &L->lin;
+        const sm_deltanet *N = &L->lin;
         mark(cv, N->qkv.t); mark(cv, N->z.t); mark(cv, N->a.t); mark(cv, N->b.t); mark(cv, N->out.t);
         mark(cv, N->conv1d); mark(cv, N->A_neg); mark(cv, N->dt_bias); mark(cv, N->norm);
     }
-    const qw_moe *E = &L->moe;
+    const sm_moe *E = &L->moe;
     mark(cv, E->router.t); mark(cv, E->sh_gate.t); mark(cv, E->sh_up.t); mark(cv, E->sh_down.t); mark(cv, E->sh_gate_w.t); mark(cv, E->slab);
     if (L->has_ple) {
-        const qw_ple *P = &L->ple;
+        const sm_ple *P = &L->ple;
         mark(cv, P->key.t); mark(cv, P->value.t); mark(cv, P->norm_key); mark(cv, P->norm_query); mark(cv, P->norm_conv); mark(cv, P->conv1d);
     }
 }
 
-static int coverage(const qw_model *m) {
+static int coverage(const sm_model *m) {
     cover cv = {m, {0}};
     const st_model *st = m->st;
     for (int i = 0; i < st->nfiles && i < 16; i++) cv.used[i] = calloc((size_t)st->files[i]->ntensors + 1, 1);
     mark(&cv, m->embed.t); mark(&cv, m->lm_head.t); mark(&cv, m->e8p);
     mark_hc(&cv, &m->mixer);
-    for (int l = 0; l < QW_LAYERS; l++) mark_layer(&cv, &m->layers[l]);
+    for (int l = 0; l < SM_LAYERS; l++) mark_layer(&cv, &m->layers[l]);
     if (m->has_mtp) {
         mark_layer(&cv, &m->mtp);
         mark(&cv, m->mtp_fc_emb.t); mark(&cv, m->mtp_fc_hidden.t); mark(&cv, m->mtp_norm_emb); mark(&cv, m->mtp_norm_hidden);
@@ -173,13 +173,13 @@ static float bf2f(const uint8_t *p) {
     return f;
 }
 // 矩陣第 r 列的前 n 個權重
-static void mat_row(const char *tag, const qw_mat *a, int r, int n, const uint8_t *e8p) {
+static void mat_row(const char *tag, const sm_mat *a, int r, int n, const uint8_t *e8p) {
     const uint8_t *row = (const uint8_t *)a->t->data + a->off + (uint64_t)r * a->row_bytes;
-    printf("  %-44s %s[%d] 列 %d：", tag, qw_sq_name(a->fmt), a->out, r);
+    printf("  %-44s %s[%d] 列 %d：", tag, sm_sq_name(a->fmt), a->out, r);
     for (int i = 0; i < n; i++) printf(" %.6g", a->fmt == SQ_BF16 ? bf2f(row + 2 * i) : sk_w(row, a->fmt, i, e8p));
     printf("\n");
 }
-static void vec_show(const char *tag, qw_t t, int n) {
+static void vec_show(const char *tag, sm_t t, int n) {
     double s = 0;
     const int64_t ne = (int64_t)(t->nbytes / 4);
     for (int64_t i = 0; i < ne; i++) s += ((const float *)t->data)[i];
@@ -187,10 +187,10 @@ static void vec_show(const char *tag, qw_t t, int n) {
     for (int i = 0; i < n; i++) printf(" %.6g", ((const float *)t->data)[i]);
     printf("\n");
 }
-static void expert_show(const char *tag, const qw_moe *E, int e, const uint8_t *e8p) {
-    const qw_expert *x = &E->ex[e];
+static void expert_show(const char *tag, const sm_moe *E, int e, const uint8_t *e8p) {
+    const sm_expert *x = &E->ex[e];
     const uint8_t *s = (const uint8_t *)E->slab->data + x->off;
-    printf("  %-44s off %llu、%u B、gu %s、dn %s、dn_off %u\n", tag, (unsigned long long)x->off, x->bytes, qw_sq_name(x->gu), qw_sq_name(x->dn), x->dn_off);
+    printf("  %-44s off %llu、%u B、gu %s、dn %s、dn_off %u\n", tag, (unsigned long long)x->off, x->bytes, sm_sq_name(x->gu), sm_sq_name(x->dn), x->dn_off);
     if (E->sxd) printf("    S_xd[0..3]：%.6g %.6g %.6g %.6g\n", h2f(s), h2f(s + 2), h2f(s + 4), h2f(s + 6));
     printf("    W_gu 列 0：");
     for (int i = 0; i < 4; i++) printf(" %.6g", sk_w(s + E->sxd, x->gu, i, e8p));
@@ -199,10 +199,10 @@ static void expert_show(const char *tag, const qw_moe *E, int e, const uint8_t *
     printf("\n");
 }
 
-static void spot(const qw_model *m) {
+static void spot(const sm_model *m) {
     const uint8_t *e8p = m->e8p->data;
     printf("\n## 抽查（前 4 個值；norm 是前處理後的值）\n");
-    const qw_layer *L0 = &m->layers[0], *L3 = &m->layers[3];
+    const sm_layer *L0 = &m->layers[0], *L3 = &m->layers[3];
     vec_show("L0 attn_hc.norm（1+w）", L0->attn_hc.norm, 4);
     vec_show("mixer.norm（1+w）", m->mixer.norm, 4);
     vec_show("L0 linear_attn.norm（原值）", L0->lin.norm, 4);
@@ -234,28 +234,28 @@ static void spot(const qw_model *m) {
     }
 }
 
-static void experts_info(const char *tag, const qw_model *m, const qw_layer *Ls, int nl, uint64_t s4len) {
+static void experts_info(const char *tag, const sm_model *m, const sm_layer *Ls, int nl, uint64_t s4len) {
     int pair[9][9] = {{0}};
     uint64_t bytes = 0, maxend = 0;
     int bad = 0;
     for (int l = 0; l < nl; l++)
-        for (int e = 0; e < QW_EXPERTS; e++) {
-            const qw_expert *x = &Ls[l].moe.ex[e];
+        for (int e = 0; e < SM_EXPERTS; e++) {
+            const sm_expert *x = &Ls[l].moe.ex[e];
             pair[x->gu][x->dn]++;
             bytes += x->bytes;
             if (x->off + x->bytes > maxend) maxend = x->off + x->bytes;
             bad += x->off % 16384 || x->off + x->bytes > s4len || x->dn_off >= x->bytes;
         }
-    printf("  %s：%d 筆（%d 層 × %d），slab 合計 %.3f GB、最大結尾 %llu / S4 %llu，超出或不對齊 %d 筆；S_xd 前綴 %u B\n", tag, nl * QW_EXPERTS, nl, QW_EXPERTS,
+    printf("  %s：%d 筆（%d 層 × %d），slab 合計 %.3f GB、最大結尾 %llu / S4 %llu，超出或不對齊 %d 筆；S_xd 前綴 %u B\n", tag, nl * SM_EXPERTS, nl, SM_EXPERTS,
            bytes / 1e9, (unsigned long long)maxend, (unsigned long long)s4len, bad, Ls[0].moe.sxd);
     printf("    格式組合（gu, dn）：");
     for (int g = 1; g <= 8; g++)
         for (int d = 1; d <= 8; d++)
-            if (pair[g][d]) printf(" (%s, %s) %d", qw_sq_name(g), qw_sq_name(d), pair[g][d]);
+            if (pair[g][d]) printf(" (%s, %s) %d", sm_sq_name(g), sm_sq_name(d), pair[g][d]);
     printf("\n");
     if (nl > 1) {
         uint64_t l0 = 0;
-        for (int e = 0; e < QW_EXPERTS; e++) l0 += Ls[0].moe.ex[e].bytes;
+        for (int e = 0; e < SM_EXPERTS; e++) l0 += Ls[0].moe.ex[e].bytes;
         printf("    第 0 層 slab 合計 %llu B\n", (unsigned long long)l0);
     }
     (void)m;
@@ -263,32 +263,32 @@ static void experts_info(const char *tag, const qw_model *m, const qw_layer *Ls,
 
 // ---------------------------------------------------------------- qwenark: GGUF 模式
 // 1. 檔案摘要（版本、metadata 數、tensor 依 ggml type）；2. 視圖與擺放計畫的統計、PLE 表；3. 抽查（照計畫從檔案讀回）；
-// 4. --load：qw_wload_plan 載入（時間、記憶體）、--verify N：計畫的每一段抽查 + 排列類（V head 排回、beta / alpha、ssm_out 欄、conv1d、
+// 4. --load：sm_wload_plan 載入（時間、記憶體）、--verify N：計畫的每一段抽查 + 排列類（V head 排回、beta / alpha、ssm_out 欄、conv1d、
 //    ssm_a / dt_bias、eh_proj 切半）由 CPU 依公式重算、router 窄化逐值核對、每層 N 個 expert 的 slab 全量比對；
 // --views / --plan / --mem：傾印視圖、計畫、記憶體區域（tests/gguf/gguf_vs_ultra.py 用）
-static int gsl_tv(int j) { return (j & 1) * (QW_LIN_VH / 2) + (j >> 1); } // grouped 的 V head j 在 tiled 的位置（與 model_gguf.c 各自寫）
+static int gsl_tv(int j) { return (j & 1) * (SM_LIN_VH / 2) + (j >> 1); } // grouped 的 V head j 在 tiled 的位置（與 model_gguf.c 各自寫）
 
-static void gsl_file(const qw_gguf *g) {
+static void gsl_file(const sm_gguf *g) {
     uint64_t by[64] = {0}, cnt[64] = {0}, tot = 0;
     for (int i = 0; i < g->nt; i++) {
-        const qw_gtensor *t = &g->t[i];
+        const sm_gtensor *t = &g->t[i];
         if (t->type < 64) { by[t->type] += t->bytes; cnt[t->type]++; }
         tot += t->bytes;
     }
     printf("## %s\n檔案 %llu B；GGUF v%u、%d 個 metadata、%d 個 tensor、alignment %u、資料區 %llu；architecture %s、name %s\n  tensor 依格式：", g->path,
-           (unsigned long long)g->fsize, g->version, g->nkv, g->nt, g->align, (unsigned long long)g->data0, qw_gguf_str(g, "general.architecture"),
-           qw_gguf_str(g, "general.name") ? qw_gguf_str(g, "general.name") : "?");
+           (unsigned long long)g->fsize, g->version, g->nkv, g->nt, g->align, (unsigned long long)g->data0, sm_gguf_str(g, "general.architecture"),
+           sm_gguf_str(g, "general.name") ? sm_gguf_str(g, "general.name") : "?");
     for (int t = 0; t < 64; t++)
-        if (cnt[t]) printf(" %s×%llu（%.3f GB）", qw_ggml_name(t), (unsigned long long)cnt[t], by[t] / 1e9);
+        if (cnt[t]) printf(" %s×%llu（%.3f GB）", sm_ggml_name(t), (unsigned long long)cnt[t], by[t] / 1e9);
     printf("；合計 %.3f GB\n", tot / 1e9);
 }
 
-static const char *gsl_fmt(int f) { return f == SQ_Q8_0 ? "Q8_0" : qw_sq_name(f); }
+static const char *gsl_fmt(int f) { return f == SQ_Q8_0 ? "Q8_0" : sm_sq_name(f); }
 
 // ---- 視圖傾印：V 名稱 區域（0 = 裝置映像、1 = 記憶體）位移 fmt out in row_bytes；X 層 expert slab_off bytes dn_off
 typedef struct {
     FILE *f;
-    const qw_model *m;
+    const sm_model *m;
 } gsl_vw;
 static void gsl_t(gsl_vw *v, const char *name, const st_tensor *t, uint64_t off, int fmt, int out, int in, size_t rb) {
     if (!t) { fprintf(v->f, "V %s - 0 0 0 0 0\n", name); return; }
@@ -296,9 +296,9 @@ static void gsl_t(gsl_vw *v, const char *name, const st_tensor *t, uint64_t off,
     const st_file *rf = reg ? v->m->mem : v->m->plan->region;
     fprintf(v->f, "V %s %d %llu %s %d %d %zu\n", name, reg, (unsigned long long)((const char *)t->data - (const char *)rf->map + off), gsl_fmt(fmt), out, in, rb);
 }
-static void gsl_m(gsl_vw *v, const char *name, const qw_mat *a) { gsl_t(v, name, a->t, a->off, a->fmt, a->out, a->in, a->row_bytes); }
-static void gsl_v(gsl_vw *v, const char *name, qw_t t) { gsl_t(v, name, t, 0, SQ_F32, 1, t ? (int)(t->nbytes / 4) : 0, t ? t->nbytes : 0); }
-static void gsl_hc(gsl_vw *v, const char *p, const qw_hyper *h) {
+static void gsl_m(gsl_vw *v, const char *name, const sm_mat *a) { gsl_t(v, name, a->t, a->off, a->fmt, a->out, a->in, a->row_bytes); }
+static void gsl_v(gsl_vw *v, const char *name, sm_t t) { gsl_t(v, name, t, 0, SQ_F32, 1, t ? (int)(t->nbytes / 4) : 0, t ? t->nbytes : 0); }
+static void gsl_hc(gsl_vw *v, const char *p, const sm_hyper *h) {
     char n[256];
     snprintf(n, sizeof n, "%s.hc_norm.weight", p), gsl_v(v, n, h->norm);
     snprintf(n, sizeof n, "%s.input_mix_weight_down.weight", p), gsl_m(v, n, &h->down);
@@ -306,12 +306,12 @@ static void gsl_hc(gsl_vw *v, const char *p, const qw_hyper *h) {
     if (h->inject.t) snprintf(n, sizeof n, "%s.block_inject_weight.weight", p), gsl_m(v, n, &h->inject);
 }
 // 欄位名稱用 Ultra 的 tensor 名稱（norm 的值是 1 + w、A_neg = −exp(A_log)），python 端據此對照
-static void gsl_layer(gsl_vw *v, const char *p, const qw_layer *L, int li) {
+static void gsl_layer(gsl_vw *v, const char *p, const sm_layer *L, int li) {
     char n[256], h[200];
     snprintf(h, sizeof h, "%s.attn_hyper_connection", p), gsl_hc(v, h, &L->attn_hc);
     snprintf(h, sizeof h, "%s.mlp_hyper_connection", p), gsl_hc(v, h, &L->mlp_hc);
     if (L->full_attn) {
-        const qw_attn *A = &L->att;
+        const sm_attn *A = &L->att;
         snprintf(n, sizeof n, "%s.self_attn.q_proj.weight", p), gsl_m(v, n, &A->q);
         snprintf(n, sizeof n, "%s.self_attn.k_proj.weight", p), gsl_m(v, n, &A->k);
         snprintf(n, sizeof n, "%s.self_attn.v_proj.weight", p), gsl_m(v, n, &A->v);
@@ -323,7 +323,7 @@ static void gsl_layer(gsl_vw *v, const char *p, const qw_layer *L, int li) {
         snprintf(n, sizeof n, "%s.self_attn.indexer.q_layernorm.weight", p), gsl_v(v, n, A->idx_q_norm);
         snprintf(n, sizeof n, "%s.self_attn.indexer.k_layernorm.weight", p), gsl_v(v, n, A->idx_k_norm);
     } else {
-        const qw_deltanet *N = &L->lin;
+        const sm_deltanet *N = &L->lin;
         snprintf(n, sizeof n, "%s.linear_attn.in_proj_qkv.weight", p), gsl_m(v, n, &N->qkv);
         snprintf(n, sizeof n, "%s.linear_attn.in_proj_z.weight", p), gsl_m(v, n, &N->z);
         snprintf(n, sizeof n, "%s.linear_attn.in_proj_a.weight", p), gsl_m(v, n, &N->a);
@@ -334,14 +334,14 @@ static void gsl_layer(gsl_vw *v, const char *p, const qw_layer *L, int li) {
         snprintf(n, sizeof n, "%s.linear_attn.dt_bias", p), gsl_v(v, n, N->dt_bias);
         snprintf(n, sizeof n, "%s.linear_attn.norm.weight", p), gsl_v(v, n, N->norm);
     }
-    const qw_moe *E = &L->moe;
+    const sm_moe *E = &L->moe;
     snprintf(n, sizeof n, "%s.mlp.gate.weight", p), gsl_m(v, n, &E->router);
     snprintf(n, sizeof n, "%s.mlp.shared_expert.gate_proj.weight", p), gsl_m(v, n, &E->sh_gate);
     snprintf(n, sizeof n, "%s.mlp.shared_expert.up_proj.weight", p), gsl_m(v, n, &E->sh_up);
     snprintf(n, sizeof n, "%s.mlp.shared_expert.down_proj.weight", p), gsl_m(v, n, &E->sh_down);
     snprintf(n, sizeof n, "%s.mlp.shared_expert_gate.weight", p), gsl_m(v, n, &E->sh_gate_w);
     if (L->has_ple) {
-        const qw_ple *P = &L->ple;
+        const sm_ple *P = &L->ple;
         snprintf(n, sizeof n, "%s.ple.key_proj.weight", p), gsl_m(v, n, &P->key);
         snprintf(n, sizeof n, "%s.ple.value_proj.weight", p), gsl_m(v, n, &P->value);
         snprintf(n, sizeof n, "%s.ple.norm_key.weight", p), gsl_v(v, n, P->norm_key);
@@ -350,12 +350,12 @@ static void gsl_layer(gsl_vw *v, const char *p, const qw_layer *L, int li) {
         snprintf(n, sizeof n, "%s.ple.conv1d.weight", p), gsl_v(v, n, P->conv1d);
     }
     const uint64_t so = (uint64_t)((const char *)E->slab->data - (const char *)v->m->plan->region->map);
-    for (int e = 0; e < QW_EXPERTS; e++) {
-        const qw_expert *x = &E->ex[e];
+    for (int e = 0; e < SM_EXPERTS; e++) {
+        const sm_expert *x = &E->ex[e];
         fprintf(v->f, "X %d %d %llu %u %u %s %s\n", li, e, (unsigned long long)(so + x->off), x->bytes, x->dn_off, gsl_fmt(x->gu), gsl_fmt(x->dn));
     }
 }
-static bool gsl_dump_views(const qw_model *m, const char *path) {
+static bool gsl_dump_views(const sm_model *m, const char *path) {
     FILE *f = fopen(path, "w");
     if (!f) return false;
     gsl_vw v = {f, m};
@@ -364,13 +364,13 @@ static bool gsl_dump_views(const qw_model *m, const char *path) {
     gsl_m(&v, "model.language_model.embed_tokens.weight", &m->embed);
     gsl_m(&v, "lm_head.weight", &m->lm_head);
     gsl_hc(&v, "model.language_model.hyper_connection_mixer", &m->mixer);
-    for (int l = 0; l < QW_LAYERS; l++) {
+    for (int l = 0; l < SM_LAYERS; l++) {
         char p[96];
         snprintf(p, sizeof p, "model.language_model.layers.%d", l);
         gsl_layer(&v, p, &m->layers[l], l);
     }
     if (m->has_mtp) {
-        gsl_layer(&v, "mtp.layers.0", &m->mtp, QW_LAYERS);
+        gsl_layer(&v, "mtp.layers.0", &m->mtp, SM_LAYERS);
         gsl_m(&v, "mtp.fc_embedding.weight", &m->mtp_fc_emb);
         gsl_m(&v, "mtp.fc_hidden.weight", &m->mtp_fc_hidden);
         gsl_v(&v, "mtp.pre_fc_norm_embedding.weight", m->mtp_norm_emb);
@@ -379,15 +379,15 @@ static bool gsl_dump_views(const qw_model *m, const char *path) {
     }
     return fclose(f) == 0;
 }
-static bool gsl_dump_plan(const qw_model *m, const char *path) {
+static bool gsl_dump_plan(const sm_model *m, const char *path) {
     FILE *f = fopen(path, "w");
     if (!f) return false;
-    const qw_gplan *pl = m->plan;
+    const sm_gplan *pl = m->plan;
     fprintf(f, "D %llu\n", (unsigned long long)pl->dev_bytes);
     for (int i = 0; i < pl->np; i++) {
-        const qw_gpiece *p = &pl->p[i];
-        if (p->kind == QW_PL_COPY) fprintf(f, "P %u %llu %llu %llu\n", p->file, (unsigned long long)p->off, (unsigned long long)p->n, (unsigned long long)p->dev);
-        else if (p->kind == QW_PL_C2D)
+        const sm_gpiece *p = &pl->p[i];
+        if (p->kind == SM_PL_COPY) fprintf(f, "P %u %llu %llu %llu\n", p->file, (unsigned long long)p->off, (unsigned long long)p->n, (unsigned long long)p->dev);
+        else if (p->kind == SM_PL_C2D)
             fprintf(f, "Q %u %llu %u %u %u %llu %u\n", p->file, (unsigned long long)p->off, p->width, p->height, p->spitch, (unsigned long long)p->dev, p->dpitch);
         else fprintf(f, "C %u %llu %llu %llu\n", p->file, (unsigned long long)p->off, (unsigned long long)p->n, (unsigned long long)p->dev);
     }
@@ -396,14 +396,14 @@ static bool gsl_dump_plan(const qw_model *m, const char *path) {
 
 // Q8_0 / BF16 / F32 的一列前 n 個值（照計畫從檔案讀回）
 static float gsl_h2f(uint16_t h) { _Float16 x; memcpy(&x, &h, 2); return (float)x; }
-static void gsl_row(const qw_model *m, const int fds[2], const char *tag, const qw_mat *a, int r, int n) {
+static void gsl_row(const sm_model *m, const int fds[2], const char *tag, const sm_mat *a, int r, int n) {
     uint8_t b[4096];
     const st_file *mem = m->mem;
     const bool inmem = (const char *)a->t->data >= (const char *)mem->map && (const char *)a->t->data < (const char *)mem->map + mem->size;
     const size_t need = a->fmt == SQ_Q8_0 ? 34 * (size_t)((n + 31) / 32) : (size_t)n * (a->fmt == SQ_BF16 ? 2 : 4);
     const uint64_t at = (uint64_t)((const char *)a->t->data - (const char *)(inmem ? mem->map : m->plan->region->map)) + a->off + (uint64_t)r * a->row_bytes;
     if (inmem) memcpy(b, (const char *)mem->map + at, need);
-    else if (!qw_gplan_read(m->plan, fds, at, b, need)) { printf("  %-44s 讀不到\n", tag); return; }
+    else if (!sm_gplan_read(m->plan, fds, at, b, need)) { printf("  %-44s 讀不到\n", tag); return; }
     printf("  %-44s %s[%d] 列 %d：", tag, gsl_fmt(a->fmt), a->out, r);
     for (int i = 0; i < n; i++) {
         float v;
@@ -414,24 +414,24 @@ static void gsl_row(const qw_model *m, const int fds[2], const char *tag, const 
     }
     printf("\n");
 }
-static void gsl_vec(const qw_model *m, const int fds[2], const char *tag, qw_t t, int n) {
-    qw_mat a = {.t = t, .fmt = SQ_F32, .out = 1, .in = (int)(t->nbytes / 4), .row_bytes = t->nbytes};
+static void gsl_vec(const sm_model *m, const int fds[2], const char *tag, sm_t t, int n) {
+    sm_mat a = {.t = t, .fmt = SQ_F32, .out = 1, .in = (int)(t->nbytes / 4), .row_bytes = t->nbytes};
     gsl_row(m, fds, tag, &a, 0, n);
 }
 
 // ---- 載入後的驗證：排列類由 CPU 依公式重算（不經計畫），與裝置內容全量比對
 typedef struct {
-    const qw_model *m;
-    const qw_wload *w;
+    const sm_model *m;
+    const sm_wload *w;
     int fds[2];
-    qw_stream *s;
+    sm_stream *s;
     uint8_t *hd, *hf;
     size_t cap;
     int bad, n;
 } gsl_ck;
 static bool gsl_d2h(gsl_ck *k, const st_tensor *t, uint64_t off, size_t n) {
-    void *d = qw_wload_dev(k->w, t);
-    return d && qw_memcpy_d2h(k->s, k->hd, (char *)d + off, n) && qw_stream_sync(k->s);
+    void *d = sm_wload_dev(k->w, t);
+    return d && sm_memcpy_d2h(k->s, k->hd, (char *)d + off, n) && sm_stream_sync(k->s);
 }
 static bool gsl_rd(gsl_ck *k, int file, uint64_t off, void *dst, size_t n) { return pread(k->fds[file], dst, n, (off_t)off) == (ssize_t)n; }
 static void gsl_res(gsl_ck *k, const char *what, bool ok) {
@@ -439,16 +439,16 @@ static void gsl_res(gsl_ck *k, const char *what, bool ok) {
     if (!ok) { k->bad++; printf("  ✗ %s\n", what); }
 }
 static void gsl_verify_perm(gsl_ck *k, int nexp) {
-    const qw_model *m = k->m;
-    const qw_gguf *g = m->gg;
+    const sm_model *m = k->m;
+    const sm_gguf *g = m->gg;
     char nm[128];
-    for (int l = 0; l < QW_LAYERS; l++) {
-        const qw_layer *L = &m->layers[l];
+    for (int l = 0; l < SM_LAYERS; l++) {
+        const sm_layer *L = &m->layers[l];
         if (!L->full_attn) {
-            const qw_deltanet *N = &L->lin;
+            const sm_deltanet *N = &L->lin;
             // qkv_gate：q、k 原樣；v、z 每 128 列一塊，grouped j ← tiled tv(j)
             snprintf(nm, sizeof nm, "blk.%d.attn_qkv_gate.weight", l);
-            const qw_gtensor *t = qw_gguf_find(g, nm);
+            const sm_gtensor *t = sm_gguf_find(g, nm);
             const size_t rb = 2176, blk = 128 * rb, n = t->bytes;
             bool ok = gsl_d2h(k, N->qkv.t, N->qkv.off, n) && gsl_rd(k, 0, t->off, k->hf, n);
             for (size_t i = 0; ok && i < 4096 * rb; i++) ok = k->hd[i] == k->hf[i];
@@ -458,7 +458,7 @@ static void gsl_verify_perm(gsl_ck *k, int nexp) {
             snprintf(nm, sizeof nm, "第 %d 層 attn_qkv_gate（v / z 排回 grouped）", l), gsl_res(k, nm, ok);
             // beta_alpha → [a = alpha | b = beta]
             snprintf(nm, sizeof nm, "blk.%d.ssm_beta_alpha.weight", l);
-            t = qw_gguf_find(g, nm);
+            t = sm_gguf_find(g, nm);
             ok = gsl_d2h(k, N->a.t, N->a.off, t->bytes) && gsl_rd(k, 0, t->off, k->hf, t->bytes);
             for (int j = 0; ok && j < 32; j++)
                 ok = !memcmp(k->hd + j * 4096, k->hf + (32 + gsl_tv(j)) * 4096, 4096) && !memcmp(k->hd + (32 + j) * 4096, k->hf + gsl_tv(j) * 4096, 4096);
@@ -466,14 +466,14 @@ static void gsl_verify_perm(gsl_ck *k, int nexp) {
             snprintf(nm, sizeof nm, "第 %d 層 ssm_beta_alpha → a（alpha）/ b（beta），排回 grouped", l), gsl_res(k, nm, ok);
             // ssm_out：每列 32 段 × 136 B，段 j ← tv(j)
             snprintf(nm, sizeof nm, "blk.%d.ssm_out.weight", l);
-            t = qw_gguf_find(g, nm);
+            t = sm_gguf_find(g, nm);
             ok = gsl_d2h(k, N->out.t, N->out.off, t->bytes) && gsl_rd(k, 0, t->off, k->hf, t->bytes);
             for (int r = 0; ok && r < 2048; r++)
                 for (int j = 0; ok && j < 32; j++) ok = !memcmp(k->hd + (size_t)r * 4352 + j * 136, k->hf + (size_t)r * 4352 + gsl_tv(j) * 136, 136);
             snprintf(nm, sizeof nm, "第 %d 層 ssm_out（欄排回 grouped）", l), gsl_res(k, nm, ok);
             // conv1d（記憶體區域，也比裝置上的複本）
             snprintf(nm, sizeof nm, "blk.%d.ssm_conv1d.weight", l);
-            t = qw_gguf_find(g, nm);
+            t = sm_gguf_find(g, nm);
             ok = gsl_d2h(k, N->conv1d, 0, t->bytes) && gsl_rd(k, 0, t->off, k->hf, t->bytes) && !memcmp(k->hd, N->conv1d->data, t->bytes);
             ok = ok && !memcmp(k->hd, k->hf, 4096 * 16);
             for (int j = 0; ok && j < 32; j++) ok = !memcmp(k->hd + 4096 * 16 + j * 2048, k->hf + 4096 * 16 + gsl_tv(j) * 2048, 2048);
@@ -482,18 +482,18 @@ static void gsl_verify_perm(gsl_ck *k, int nexp) {
             const st_tensor *vt[2] = {N->A_neg, N->dt_bias};
             for (int q = 0; q < 2; q++) {
                 snprintf(nm, sizeof nm, "blk.%d.%s", l, vn[q]);
-                t = qw_gguf_find(g, nm);
+                t = sm_gguf_find(g, nm);
                 ok = gsl_d2h(k, vt[q], 0, 128) && gsl_rd(k, 0, t->off, k->hf, 128) && !memcmp(k->hd, vt[q]->data, 128);
                 for (int j = 0; ok && j < 32; j++) ok = !memcmp(k->hd + 4 * j, k->hf + 4 * gsl_tv(j), 4);
                 snprintf(nm, sizeof nm, "第 %d 層 %s（排回 grouped）", l, vn[q]), gsl_res(k, nm, ok);
             }
         }
         // router、shared_expert_gate：BF16 << 16 == F32 原值（逐值）
-        const qw_mat *rm[2] = {&L->moe.router, &L->moe.sh_gate_w};
+        const sm_mat *rm[2] = {&L->moe.router, &L->moe.sh_gate_w};
         static const char *const rn[2] = {"ffn_gate_inp.weight", "ffn_gate_inp_shexp.weight"};
         for (int q = 0; q < 2; q++) {
             snprintf(nm, sizeof nm, "blk.%d.%s", l, rn[q]);
-            const qw_gtensor *t = qw_gguf_find(g, nm);
+            const sm_gtensor *t = sm_gguf_find(g, nm);
             const size_t ne = t->bytes / 4;
             bool ok = gsl_d2h(k, rm[q]->t, rm[q]->off, ne * 2) && gsl_rd(k, 0, t->off, k->hf, t->bytes);
             for (size_t i = 0; ok && i < ne; i++) {
@@ -509,18 +509,18 @@ static void gsl_verify_perm(gsl_ck *k, int nexp) {
         for (int q = 0; q < nexp; q++) {
             const int e = q == 0 ? 0 : q == 1 ? 255 : (l * 37 + q * 101) % 256;
             static const char *const en[3] = {"ffn_gate_exps", "ffn_up_exps", "ffn_down_exps"};
-            const qw_expert *x = &L->moe.ex[e];
+            const sm_expert *x = &L->moe.ex[e];
             bool ok = gsl_d2h(k, L->moe.slab, x->off, x->bytes);
             for (int z = 0; ok && z < 3; z++) {
                 snprintf(nm, sizeof nm, "blk.%d.%s.weight", l, en[z]);
-                const qw_gtensor *t = qw_gguf_find(g, nm);
+                const sm_gtensor *t = sm_gguf_find(g, nm);
                 ok = gsl_rd(k, 0, t->off + (uint64_t)e * 1114112, k->hf, 1114112) && !memcmp(k->hd + (z == 2 ? (size_t)x->dn_off : (size_t)z * 1114112), k->hf, 1114112);
             }
             snprintf(nm, sizeof nm, "第 %d 層 expert %d 的 slab（gate | up → W_gu、down → dn_off）", l, e), gsl_res(k, nm, ok);
         }
     }
     if (m->has_mtp) { // eh_proj 切半
-        const qw_gtensor *t = qw_gguf_find(m->gg_mtp, "blk.40.nextn.eh_proj.weight");
+        const sm_gtensor *t = sm_gguf_find(m->gg_mtp, "blk.40.nextn.eh_proj.weight");
         bool ok = gsl_d2h(k, m->mtp_fc_emb.t, m->mtp_fc_emb.off, t->bytes) && gsl_rd(k, 1, t->off, k->hf, t->bytes);
         for (int r = 0; ok && r < 2048; r++)
             ok = !memcmp(k->hd + (size_t)r * 2176, k->hf + (size_t)r * 4352, 2176) && !memcmp(k->hd + (size_t)(2048 + r) * 2176, k->hf + (size_t)r * 4352 + 2176, 2176);
@@ -530,8 +530,8 @@ static void gsl_verify_perm(gsl_ck *k, int nexp) {
 }
 
 // ---------------------------------------------------------------- qwenark: vision encoder
-static int vis_section(const qw_model *m, bool load, const char *dump) {
-    const qw_vis *v = m->vis;
+static int vis_section(const sm_model *m, bool load, const char *dump) {
+    const sm_vis *v = m->vis;
     if (!v) return 0;
     int nk[3] = {0};
     for (int i = 0; i < v->np; i++) nk[v->p[i].kind]++;
@@ -539,24 +539,24 @@ static int vis_section(const qw_model *m, bool load, const char *dump) {
            v->path, v->src == QV_SRC_STRATA ? "Vision.strata" : "GGUF mmproj", v->ntensors, v->bytes / 1e9, v->np, nk[0], nk[1], nk[2], v->file_bytes / 1e9);
     if (!load) return 0;
     meminfo("vision 前");
-    qw_gpu *g = qw_gpu_open();
-    if (!g) { fprintf(stderr, "GPU：%s\n", qw_gpu_error()); return 1; }
-    qw_dbuf d;
+    sm_gpu *g = sm_gpu_open();
+    if (!g) { fprintf(stderr, "GPU：%s\n", sm_gpu_error()); return 1; }
+    sm_dbuf d;
     qv_load_stat st;
     char err[1024];
-    if (!qw_vis_load(g, v, &d, &st, err, sizeof err)) { fprintf(stderr, "%s\n", err); qw_gpu_close(g); return 1; }
+    if (!sm_vis_load(g, v, &d, &st, err, sizeof err)) { fprintf(stderr, "%s\n", err); sm_gpu_close(g); return 1; }
     printf("  載入 %.3f GB：%.3f 秒（cudaMalloc %.3f 秒）；從磁碟 %.3f GB（%s，%d 執行緒，%d 段）；各執行緒合計：讀檔 %.3f 秒、檢查 + 轉換 + H2D %.3f 秒\n", v->bytes / 1e9,
            st.secs, st.alloc_secs, st.disk_bytes / 1e9, st.direct ? "O_DIRECT" : "buffered", st.threads, st.nspans, st.read_secs, st.conv_secs);
     meminfo("vision 後");
     int rc = 0;
-    void *hd = qw_host_alloc(g, v->bytes), *hc = malloc(v->bytes);
-    qw_stream *s = qw_stream_new(g);
-    const double t0 = qw_now();
-    if (!hd || !hc || !s || !qw_memcpy_d2h(s, hd, d.dev, v->bytes) || !qw_stream_sync(s)) { fprintf(stderr, "vision：D2H 失敗：%s\n", qw_gpu_error()); rc = 1; }
-    else if (!qw_vis_build_host(v, hc, err, sizeof err)) { fprintf(stderr, "%s\n", err); rc = 1; }
+    void *hd = sm_host_alloc(g, v->bytes), *hc = malloc(v->bytes);
+    sm_stream *s = sm_stream_new(g);
+    const double t0 = sm_now();
+    if (!hd || !hc || !s || !sm_memcpy_d2h(s, hd, d.dev, v->bytes) || !sm_stream_sync(s)) { fprintf(stderr, "vision：D2H 失敗：%s\n", sm_gpu_error()); rc = 1; }
+    else if (!sm_vis_build_host(v, hc, err, sizeof err)) { fprintf(stderr, "%s\n", err); rc = 1; }
     else {
         const bool same = !memcmp(hd, hc, v->bytes);
-        printf("  全量比對：裝置映像 vs CPU 照計畫組出的映像（涵蓋每個值、不重疊）：%s（%.2f 秒）\n", same ? "逐位元相同" : "不同", qw_now() - t0);
+        printf("  全量比對：裝置映像 vs CPU 照計畫組出的映像（涵蓋每個值、不重疊）：%s（%.2f 秒）\n", same ? "逐位元相同" : "不同", sm_now() - t0);
         if (!same) rc = 1;
         if (dump) {
             FILE *f = fopen(dump, "wb");
@@ -565,28 +565,28 @@ static int vis_section(const qw_model *m, bool load, const char *dump) {
         }
     }
     free(hc);
-    qw_host_free(g, hd);
-    qw_stream_free(s);
-    qw_dbuf_free(g, &d);
-    qw_gpu_close(g);
+    sm_host_free(g, hd);
+    sm_stream_free(s);
+    sm_dbuf_free(g, &d);
+    sm_gpu_close(g);
     return rc;
 }
 
-static int gguf_main(qw_model *m, double topen, bool list, bool check, bool load, int verify, double keep, const char *dv, const char *dp, const char *dmem,
+static int gguf_main(sm_model *m, double topen, bool list, bool check, bool load, int verify, double keep, const char *dv, const char *dp, const char *dmem,
                      bool vload, const char *vdump) {
     gsl_file(m->gg);
     if (m->gg_mtp) gsl_file(m->gg_mtp);
     if (list)
         for (int k = 0; k < 2; k++) {
-            const qw_gguf *g = k ? m->gg_mtp : m->gg;
+            const sm_gguf *g = k ? m->gg_mtp : m->gg;
             for (int i = 0; g && i < g->nt; i++) {
-                const qw_gtensor *t = &g->t[i];
-                printf("  T %-48s %-5s [", t->name, qw_ggml_name((int)t->type));
+                const sm_gtensor *t = &g->t[i];
+                printf("  T %-48s %-5s [", t->name, sm_ggml_name((int)t->type));
                 for (uint32_t d = 0; d < t->nd; d++) printf("%s%llu", d ? ", " : "", (unsigned long long)t->ne[d]);
                 printf("] %llu B @%llu\n", (unsigned long long)t->bytes, (unsigned long long)t->off);
             }
         }
-    const qw_gplan *pl = m->plan;
+    const sm_gplan *pl = m->plan;
     int nk[3] = {0};
     for (int i = 0; i < pl->np; i++) nk[pl->p[i].kind]++;
     printf("\n## 模型對應（GGUF，%.2f 秒）\n%d 個 tensor 用到（白名單：主檔 %d、MTP %d 全部對上）、%.3f GB；MTP %s；eos %d、bos %d\n", topen, m->ntensors_used, m->gg->nt,
@@ -595,9 +595,9 @@ static int gguf_main(qw_model *m, double topen, bool list, bool check, bool load
            pl->region->size / 1e9, pl->region->ntensors, m->mem->size / 1e6, m->mem->ntensors);
     printf("  擺放計畫：%d 段（COPY %d、C2D %d、CMP %d）；讀 %.3f GB、只比對 %.3f GB（MTP 與主檔重複的 token_embd / output）\n", pl->np, nk[0], nk[1], nk[2],
            pl->read_bytes / 1e9, pl->cmp_bytes / 1e9);
-    const qw_ple_tab *P = &m->ple_tab;
+    const sm_ple_tab *P = &m->ple_tab;
     printf("\n## PLE 表（主檔內）\n  %s\n  %s × dim %d、%llu 列（雜湊用到 %llu、補齊 %d）× %zu B；資料 off %llu（%s 4096 對齊，%% 4096 = %llu）、len %llu（%.2f GB）\n", P->path,
-           qw_ggml_name(P->type), P->dim, (unsigned long long)P->rows, (unsigned long long)(P->rows - (uint64_t)m->ple_pad_rows), m->ple_pad_rows, P->row_bytes,
+           sm_ggml_name(P->type), P->dim, (unsigned long long)P->rows, (unsigned long long)(P->rows - (uint64_t)m->ple_pad_rows), m->ple_pad_rows, P->row_bytes,
            (unsigned long long)P->off, P->off % 4096 ? "不是" : "是", (unsigned long long)(P->off % 4096), (unsigned long long)P->len, P->len / 1e9);
     printf("  layer_multipliers：%lld %lld %lld\n  head_vocab_sizes：", (long long)P->mult[0], (long long)P->mult[1], (long long)P->mult[2]);
     for (int h = 0; h < 16; h++) printf(" %lld", (long long)P->head_vocab[h]);
@@ -614,7 +614,7 @@ static int gguf_main(qw_model *m, double topen, bool list, bool check, bool load
     int fds[2] = {open(pl->path[0], O_RDONLY | O_CLOEXEC), pl->path[1] ? open(pl->path[1], O_RDONLY | O_CLOEXEC) : -1};
     if (check) {
         printf("\n## 抽查（前 4 個值；照擺放計畫從檔案讀回；norm 是檔案裡的 1 + w）\n");
-        const qw_layer *L0 = &m->layers[0], *L3 = &m->layers[3];
+        const sm_layer *L0 = &m->layers[0], *L3 = &m->layers[3];
         gsl_vec(m, fds, "L0 attn_hc.norm（1+w）", L0->attn_hc.norm, 4);
         gsl_vec(m, fds, "mixer.norm（1+w）", m->mixer.norm, 4);
         gsl_vec(m, fds, "L0 linear_attn.norm（原值）", L0->lin.norm, 4);
@@ -645,48 +645,48 @@ static int gguf_main(qw_model *m, double topen, bool list, bool check, bool load
     if (!load) {
         for (int f = 0; f < 2; f++) if (fds[f] >= 0) close(fds[f]);
         rc |= vis_section(m, vload, vdump);
-        qw_model_close(m);
+        sm_model_close(m);
         return rc;
     }
     printf("\n## 載入 GPU（GGUF 擺放計畫）\n");
     meminfo("載入前");
-    qw_gpu *g = qw_gpu_open();
-    if (!g) { fprintf(stderr, "GPU：%s\n", qw_gpu_error()); return 1; }
-    printf("GPU %s，%d SM；預算 %.0f GB\n", qw_gpu_name(g), qw_gpu_sm_count(g), qw_gpu_budget(g) / 1e9);
-    qw_wload w;
+    sm_gpu *g = sm_gpu_open();
+    if (!g) { fprintf(stderr, "GPU：%s\n", sm_gpu_error()); return 1; }
+    printf("GPU %s，%d SM；預算 %.0f GB\n", sm_gpu_name(g), sm_gpu_sm_count(g), sm_gpu_budget(g) / 1e9);
+    sm_wload w;
     char err[1024];
-    if (!qw_wload_open(g, m, &w, err, sizeof err)) { fprintf(stderr, "%s\n", err); return 1; }
+    if (!sm_wload_open(g, m, &w, err, sizeof err)) { fprintf(stderr, "%s\n", err); return 1; }
     printf("載入 %.2f GB 進 GPU：%.2f 秒（%.2f GB/s）；從磁碟 %.2f GB（%s，%d 執行緒 × %d MiB，%d 個讀取段；計畫 %.2f GB + 比對 %.2f GB），從記憶體 %.3f GB\n"
            "  其中 cudaMalloc %.2f 秒、讀檔 + 複製 %.2f 秒、比對 %.2f 秒；各執行緒合計：讀檔 %.2f 秒、等複製 %.2f 秒、有限值檢查 %.2f 秒、發出 H2D %.2f 秒\n",
            w.dev_bytes / 1e9, w.secs, w.dev_bytes / w.secs / 1e9, w.disk_bytes / 1e9, w.direct ? "O_DIRECT" : "buffered", w.threads, w.chunk_mb, w.nspans, w.plan_bytes / 1e9,
            w.cmp_bytes / 1e9, w.mem_bytes / 1e9, w.alloc_secs, w.secs - w.alloc_secs - w.cmp_secs, w.cmp_secs, w.read_secs, w.wait_secs, w.fin_secs, w.copy_secs);
-    printf("GPU 配置（這個程序）%.2f GB\n", qw_gpu_allocated(g) / 1e9);
+    printf("GPU 配置（這個程序）%.2f GB\n", sm_gpu_allocated(g) / 1e9);
     meminfo("載入後");
     if (verify > 0) {
-        double t0 = qw_now();
+        double t0 = sm_now();
         long nck = 0;
-        const int bad = qw_wload_plan_verify(&w, m, 1 << 16, 12345, &nck);
+        const int bad = sm_wload_plan_verify(&w, m, 1 << 16, 12345, &nck);
         printf("抽查：計畫的每一段（%ld 段，各取頭 / 尾 / 隨機 64 KiB 或 3 列）+ 記憶體區域全量：%s（%.1f 秒）\n", nck, bad < 0 ? "讀取失敗" : bad ? "有不符" : "全部相同",
-               qw_now() - t0);
-        t0 = qw_now();
-        gsl_ck k = {m, &w, {fds[0], fds[1]}, qw_stream_new(g), NULL, NULL, 32 << 20, 0, 0};
-        k.hd = qw_host_alloc(g, k.cap);
+               sm_now() - t0);
+        t0 = sm_now();
+        gsl_ck k = {m, &w, {fds[0], fds[1]}, sm_stream_new(g), NULL, NULL, 32 << 20, 0, 0};
+        k.hd = sm_host_alloc(g, k.cap);
         k.hf = malloc(k.cap);
         gsl_verify_perm(&k, verify);
-        printf("排列類 CPU 重算 + router 窄化 + 每層 %d 個 expert slab 全量：%d 項，%s（%.1f 秒）\n", verify, k.n, k.bad ? "有不符" : "全部相同", qw_now() - t0);
-        qw_host_free(g, k.hd);
+        printf("排列類 CPU 重算 + router 窄化 + 每層 %d 個 expert slab 全量：%d 項，%s（%.1f 秒）\n", verify, k.n, k.bad ? "有不符" : "全部相同", sm_now() - t0);
+        sm_host_free(g, k.hd);
         free(k.hf);
-        qw_stream_free(k.s);
+        sm_stream_free(k.s);
         if (bad || k.bad) rc = 1;
     }
     if (keep > 0) { printf("保留 %.0f 秒（看 nvidia-smi / free）\n", keep); fflush(stdout); sleep((unsigned)keep); }
-    qw_wload_free(&w);
-    qw_gpu_close(g);
+    sm_wload_free(&w);
+    sm_gpu_close(g);
     meminfo("釋放後");
     for (int f = 0; f < 2; f++) // 抽查 / 傾印用一般 pread 讀過的頁從 page cache 丟掉
         if (fds[f] >= 0) { posix_fadvise(fds[f], 0, 0, POSIX_FADV_DONTNEED); close(fds[f]); }
     rc |= vis_section(m, vload, vdump);
-    qw_model_close(m);
+    sm_model_close(m);
     return rc;
 }
 
@@ -717,11 +717,11 @@ int main(int argc, char **argv) {
         return 2;
     }
     char err[1024];
-    double t0 = qw_now();
-    qw_model *m = qw_model_open(dir, err, sizeof err);
+    double t0 = sm_now();
+    sm_model *m = sm_model_open(dir, err, sizeof err);
     if (!m) { fprintf(stderr, "模型對應失敗：%s\n", err); return 1; }
-    const double topen = qw_now() - t0;
-    if (m->src == QW_SRC_GGUF) return gguf_main(m, topen, list, check, load, verify, keep, dump_views, dump_plan, dump_mem, vis_load, vis_dump);
+    const double topen = sm_now() - t0;
+    if (m->src == SM_SRC_GGUF) return gguf_main(m, topen, list, check, load, verify, keep, dump_views, dump_plan, dump_mem, vis_load, vis_dump);
     summary(m->ultra, list);
     if (m->mtp_file) summary(m->mtp_file, list);
     printf("\n## 模型對應（%.2f 秒）\n%d 個 trunk tensor 用到、%.3f GB；MTP %s；eos %d、bos %d\n", topen, m->ntensors_used, m->total_bytes / 1e9,
@@ -731,10 +731,10 @@ int main(int argc, char **argv) {
     for (int i = 0; i < m->st->nfiles; i++) reg += m->st->files[i]->size;
     printf("  區域合計 %.2f GB（會放進 GPU）；沒對應的 trunk tensor（不算 sq.*）%d 個\n", reg / 1e9, unused);
     printf("\n## expert 目錄\n");
-    experts_info("Ultra", m, m->layers, QW_LAYERS, m->ultra->sec[4].len);
+    experts_info("Ultra", m, m->layers, SM_LAYERS, m->ultra->sec[4].len);
     if (m->has_mtp) experts_info("MTP", m, &m->mtp, 1, m->mtp_file->sec[4].len);
-    const qw_ple_tab *P = &m->ple_tab;
-    printf("\n## PLE 表\n  %s\n  %s × dim %d、%llu 列 × %zu B；資料 off %llu（%s 4096 對齊）、len %llu（%.2f GB）\n", P->path, qw_ggml_name(P->type), P->dim,
+    const sm_ple_tab *P = &m->ple_tab;
+    printf("\n## PLE 表\n  %s\n  %s × dim %d、%llu 列 × %zu B；資料 off %llu（%s 4096 對齊）、len %llu（%.2f GB）\n", P->path, sm_ggml_name(P->type), P->dim,
            (unsigned long long)P->rows, P->row_bytes, (unsigned long long)P->off, P->off % 4096 ? "不是" : "是", (unsigned long long)P->len, P->len / 1e9);
     printf("  layer_multipliers：%lld %lld %lld\n  head_vocab_sizes：", (long long)P->mult[0], (long long)P->mult[1], (long long)P->mult[2]);
     for (int h = 0; h < 16; h++) printf(" %lld", (long long)P->head_vocab[h]);
@@ -744,35 +744,35 @@ int main(int argc, char **argv) {
     if (check) spot(m);
     if (!load) {
         const int vrc = vis_section(m, vis_load, vis_dump); // qwenark
-        qw_model_close(m);
+        sm_model_close(m);
         return unused || vrc ? 1 : 0;
     }
 
     printf("\n## 載入 GPU\n");
     meminfo("載入前");
-    qw_gpu *g = qw_gpu_open();
-    if (!g) { fprintf(stderr, "GPU：%s\n", qw_gpu_error()); return 1; }
-    printf("GPU %s，%d SM；預算 %.0f GB\n", qw_gpu_name(g), qw_gpu_sm_count(g), qw_gpu_budget(g) / 1e9);
-    qw_wload w;
-    if (!qw_wload_model(g, m, &w, err, sizeof err)) { fprintf(stderr, "%s\n", err); return 1; }
+    sm_gpu *g = sm_gpu_open();
+    if (!g) { fprintf(stderr, "GPU：%s\n", sm_gpu_error()); return 1; }
+    printf("GPU %s，%d SM；預算 %.0f GB\n", sm_gpu_name(g), sm_gpu_sm_count(g), sm_gpu_budget(g) / 1e9);
+    sm_wload w;
+    if (!sm_wload_model(g, m, &w, err, sizeof err)) { fprintf(stderr, "%s\n", err); return 1; }
     printf("載入 %.2f GB 進 GPU：%.2f 秒（%.2f GB/s）；從磁碟 %.2f GB（%s，%d 執行緒 × %d MiB），從記憶體 %.3f GB\n"
            "  其中 cudaMalloc %.2f 秒、讀檔 + 複製 %.2f 秒（%.2f GB/s）；各執行緒合計：讀檔 %.2f 秒、等複製 %.2f 秒\n",
            w.dev_bytes / 1e9, w.secs, w.dev_bytes / w.secs / 1e9, w.disk_bytes / 1e9, w.direct ? "O_DIRECT" : "buffered", w.threads, w.chunk_mb,
            w.mem_bytes / 1e9, w.alloc_secs, w.secs - w.alloc_secs, w.dev_bytes / (w.secs - w.alloc_secs) / 1e9, w.read_secs, w.wait_secs);
-    printf("GPU 配置（這個程序）%.2f GB\n", qw_gpu_allocated(g) / 1e9);
+    printf("GPU 配置（這個程序）%.2f GB\n", sm_gpu_allocated(g) / 1e9);
     meminfo("載入後");
     if (verify > 0) {
-        t0 = qw_now();
-        const int bad = qw_wload_verify(&w, verify, 1 << 20, 12345);
-        printf("抽查：每個區域 %d + 2 段 × 1 MiB，%s（%.1f 秒）\n", verify, bad < 0 ? "讀取失敗" : bad ? "有不符" : "全部相同", qw_now() - t0);
+        t0 = sm_now();
+        const int bad = sm_wload_verify(&w, verify, 1 << 20, 12345);
+        printf("抽查：每個區域 %d + 2 段 × 1 MiB，%s（%.1f 秒）\n", verify, bad < 0 ? "讀取失敗" : bad ? "有不符" : "全部相同", sm_now() - t0);
         if (bad) return 1;
-        printf("embed_tokens 的裝置位址：%p\n", qw_wload_dev(&w, m->embed.t));
+        printf("embed_tokens 的裝置位址：%p\n", sm_wload_dev(&w, m->embed.t));
     }
     if (keep > 0) { printf("保留 %.0f 秒（看 nvidia-smi / free）\n", keep); fflush(stdout); sleep((unsigned)keep); }
-    qw_wload_free(&w);
-    qw_gpu_close(g);
+    sm_wload_free(&w);
+    sm_gpu_close(g);
     meminfo("釋放後");
     const int vrc = vis_section(m, vis_load, vis_dump); // qwenark
-    qw_model_close(m);
+    sm_model_close(m);
     return vrc;
 }

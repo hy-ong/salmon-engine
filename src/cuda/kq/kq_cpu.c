@@ -172,10 +172,10 @@ bool kq_cpu_dq_row_own(int type, const void *src, float *dst, int K) {
 }
 
 bool kq_cpu_dq_row(int type, const void *src, float *dst, int K) {
-    if (qw_ggml_dq_ok(type)) {
+    if (sm_ggml_dq_ok(type)) {
         int qb = (type == 0 || type == 1 || type == 30) ? 1 : (type == 8 || type == 20) ? 32 : 256;
         if (K % qb) return false;
-        return qw_ggml_dq_row(type, src, dst, K);
+        return sm_ggml_dq_row(type, src, dst, K);
     }
     return kq_cpu_dq_row_own(type, src, dst, K);
 }

@@ -3,7 +3,7 @@
 # qwenark: 策略的 C 實作在 src/core/spec_policy.c（sw_pick 等）與 src/core/spec_suffix.c（後綴、照抄、skip）；COST 預設仍是 qwental 的
 #   SC117（Metal）實測，GB10 請用 COST=… OVH=… 給實測值。下面的 build/run 指令、QW_SPEC_DUMP / QW_TAPS / QW_DF_TEST 是 qwental 的。
 # Offline trajectory simulator for the DFlash2 verify-width policy (src/engine.c sw_pick, QW_SPEC_POLICY).
-# Replays qw_engine_generate_ex's round loop (suffix lookup, copy / drafter skip, DFlash2 window) over a greedy
+# Replays sm_engine_generate_ex's round loop (suffix lookup, copy / drafter skip, DFlash2 window) over a greedy
 # sequence, taking the drafter's path / confidence at every anchor from an offline QW_DF_TEST dump, and reports
 # tokens per ms for conf vs cost. Rounds are not independent (a shorter window moves every later anchor), so
 # per-round "E[tokens] / cost" simulations over a recorded trajectory are biased; this one follows the trajectory.

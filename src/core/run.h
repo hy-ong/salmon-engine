@@ -7,4 +7,4 @@ static inline uint64_t par_hash(const float *l) { uint64_t h = 14695981039346656
 
 // QW_VIS 模式：vision（圖片輸入）的引擎測試。直接用後端的裝置記憶體與 kernel，所以由後端實作（CUDA：src/cuda/run_vis.c）；
 // 只連進 build/run。N = 每個案例生成幾個 token；回傳程式的結束碼
-int run_vis_main(qw_engine *e, int N);
+int run_vis_main(sm_engine *e, int N);

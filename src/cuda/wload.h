@@ -12,12 +12,12 @@
 
 typedef struct {
     const st_file *f;
-    qw_dbuf d; // f->map[0 .. f->size) 的裝置複本
-} qw_wregion;
+    sm_dbuf d; // f->map[0 .. f->size) 的裝置複本
+} sm_wregion;
 
 typedef struct {
-    qw_gpu *g;
-    qw_wregion *r;
+    sm_gpu *g;
+    sm_wregion *r;
     int n;
     size_t dev_bytes;       // GPU 上的權重合計
     size_t disk_bytes;      // 從磁碟讀的位元組（O_DIRECT，含對齊多讀的部分）
@@ -28,30 +28,30 @@ typedef struct {
     double wait_secs;       // 等 buffer 的上一次複製做完的時間合計（各執行緒加總）
     int threads, chunk_mb;
     bool direct;            // 真的用了 O_DIRECT（檔案系統不支援時退回一般 pread）
-    // qwenark: GGUF（qw_wload_plan）才有的
+    // qwenark: GGUF（sm_wload_plan）才有的
     size_t plan_bytes;      // 計畫要讀的位元組（COPY + C2D，不含對齊與空隙）
     size_t cmp_bytes;       // 只比對不載入的位元組（MTP 與主檔重複的 tensor）
     int nspans;             // 讀檔的段數
     double fin_secs;        // 有限值檢查的 CPU 時間（各執行緒合計）
     double copy_secs;       // 發出 H2D 複製的時間（各執行緒合計；C2D 的 cudaMemcpy2DAsync 在這裡）
     double cmp_secs;        // 比對 CMP 段的牆鐘時間
-} qw_wload;
+} sm_wload;
 
 // 把 m->st 的所有檔案載進 GPU。QW_LOAD_THREADS（預設 4）、QW_LOAD_CHUNK_MB（預設 8）、QW_LOAD_NO_DIRECT=1（不用 O_DIRECT）。
 // 先檢查合計會不會超過 GPU 預算與 MemAvailable（gpu.h），不夠就不配置、直接失敗
-bool qw_wload_model(qw_gpu *g, const qw_model *m, qw_wload *out, char *err, size_t errlen);
-void qw_wload_free(qw_wload *w);
+bool sm_wload_model(sm_gpu *g, const sm_model *m, sm_wload *out, char *err, size_t errlen);
+void sm_wload_free(sm_wload *w);
 // tensor 的裝置位址（不在任何區域裡回傳 NULL）
-void *qw_wload_dev(const qw_wload *w, const st_tensor *t);
+void *sm_wload_dev(const sm_wload *w, const st_tensor *t);
 // 抽查：每個區域隨機取 nsample 段（各 len 位元組），比對裝置上的內容與檔案（一般 pread）/ 記憶體。回傳不符的段數（< 0 = 讀取失敗）
-int qw_wload_verify(const qw_wload *w, int nsample, size_t len, unsigned seed);
+int sm_wload_verify(const sm_wload *w, int nsample, size_t len, unsigned seed);
 
 // qwenark: GGUF 模式（m->plan）：照擺放計畫載入。裝置映像一塊 cudaMalloc；計畫的段依檔案位置排序、合併成至多 QW_LOAD_CHUNK_MB 的讀取段，
 // O_DIRECT 讀（開頭不對齊時讀對齊的超集）進 pinned buffer，再依各段的目的位置 H2D（C2D 段用 cudaMemcpy2DAsync）；同時檢查 Q8_0 的 d、
 // BF16、F32 都是有限值。CMP 段在全部載入之後比對（讀 MTP 檔、裝置上主檔的那段拷回來 memcmp），不同就失敗。記憶體區域直接複製。
-// 官方 Ultra 用 qw_wload_model（這個函式不碰）；qw_wload_open 依 m->src 選一個
-bool qw_wload_plan(qw_gpu *g, const qw_model *m, qw_wload *out, char *err, size_t errlen);
-bool qw_wload_open(qw_gpu *g, const qw_model *m, qw_wload *out, char *err, size_t errlen);
+// 官方 Ultra 用 sm_wload_model（這個函式不碰）；sm_wload_open 依 m->src 選一個
+bool sm_wload_plan(sm_gpu *g, const sm_model *m, sm_wload *out, char *err, size_t errlen);
+bool sm_wload_open(sm_gpu *g, const sm_model *m, sm_wload *out, char *err, size_t errlen);
 // qwenark: GGUF 的抽查：計畫的每一段取開頭、結尾、一個隨機位置（各至多 len 位元組；C2D 取第一、最後、一個隨機列），裝置內容 == 計畫在檔案的
 // 對應位置；記憶體區域全量比對。回傳不符的段數（< 0 = 讀取失敗）；*checked 寫入比對過的段數
-int qw_wload_plan_verify(const qw_wload *w, const qw_model *m, size_t len, unsigned seed, long *checked);
+int sm_wload_plan_verify(const sm_wload *w, const sm_model *m, size_t len, unsigned seed, long *checked);

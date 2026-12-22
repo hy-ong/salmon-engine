@@ -3,7 +3,7 @@
 //   - 前綴共用（eng_kv_share）：別的 slot 的頁直接掛進來（refcount + 1），不複製
 //   - 要寫之前（eng_kv_own / eng_kv_reserve）：沒有頁就配一頁；頁是共用的就先複製一份（copy-on-write）再寫
 // 頁表的容量固定（kv_cap_max），頁表位址在 slot 的一生中不變：KV 長大不必重新 capture graph。
-// 頁池以 chunk（E_KV_CHUNK 頁）為單位向 qw_dbuf 配置，整個 chunk 都空了才放回（eng_kv_gc）。每個 slot 從自己的 chunk 配頁
+// 頁池以 chunk（E_KV_CHUNK 頁）為單位向 sm_dbuf 配置，整個 chunk 都空了才放回（eng_kv_gc）。每個 slot 從自己的 chunk 配頁
 // （用完再拿一個全空的）：各 slot 的頁不會交錯在同一個 chunk，slot 放掉時它的 chunk 就能放回（共用出去的頁除外）；
 // 全域的空頁堆疊會讓並發 decode 的頁交錯，放掉 slot 之後 chunk 還被別的 slot 佔著，頁池只增不減、佔用比算出來的多。
 #include "eng_core.h"
@@ -22,7 +22,7 @@ struct eng_kvpool {
     int npg;            // 頁數（配置著的 chunk 合計）
     uint64_t *addr;     // [ncap·E_KV_CHUNK] 裝置位址（第 c 個 chunk = 頁 c·E_KV_CHUNK …）
     int32_t *ref;       // [ncap·E_KV_CHUNK] refcount（0 = 空）
-    qw_dbuf *ch;        // [ncap] chunk（dev = NULL：放回了）
+    sm_dbuf *ch;        // [ncap] chunk（dev = NULL：放回了）
     uint32_t *chfree;   // [ncap] 空頁（位元 k = 第 k 頁）
     int *chown;         // [ncap] 正在從這個 chunk 配頁的 slot（−1 = 沒有）
     int nch, ncap;
@@ -40,7 +40,7 @@ bool eng_kv_open(eng *E) {
 void eng_kv_close(eng *E) {
     eng_kvpool *P = E->kvp;
     if (!P) return;
-    for (int c = 0; c < P->nch; c++) qw_dbuf_free(E->g, &P->ch[c]);
+    for (int c = 0; c < P->nch; c++) sm_dbuf_free(E->g, &P->ch[c]);
     free(P->addr); free(P->ref); free(P->ch); free(P->chfree); free(P->chown);
     free(P);
     E->kvp = NULL;
@@ -54,7 +54,7 @@ static int grow(eng *E) {
     while (c < P->nch && P->ch[c].dev) c++;
     if (c == P->ncap) {
         const int n = P->ncap ? 2 * P->ncap : 64;
-        qw_dbuf *ch = realloc(P->ch, sizeof *ch * (size_t)n);
+        sm_dbuf *ch = realloc(P->ch, sizeof *ch * (size_t)n);
         if (ch) P->ch = ch;
         uint32_t *cf = realloc(P->chfree, sizeof *cf * (size_t)n);
         if (cf) P->chfree = cf;
@@ -68,7 +68,7 @@ static int grow(eng *E) {
         P->ncap = n;
     }
     if (c == P->nch) { memset(&P->ch[c], 0, sizeof P->ch[c]); P->nch++; }
-    if (!qw_dbuf_new(E->g, P->pb * E_KV_CHUNK, &P->ch[c])) { fail("KV 頁池 +%.0f MB：%s", P->pb * E_KV_CHUNK / 1e6, qw_gpu_error()); return -1; }
+    if (!sm_dbuf_new(E->g, P->pb * E_KV_CHUNK, &P->ch[c])) { fail("KV 頁池 +%.0f MB：%s", P->pb * E_KV_CHUNK / 1e6, sm_gpu_error()); return -1; }
     for (int k = 0; k < E_KV_CHUNK; k++) {
         P->addr[c * E_KV_CHUNK + k] = (uint64_t)(uintptr_t)((char *)P->ch[c].dev + (size_t)k * P->pb);
         P->ref[c * E_KV_CHUNK + k] = 0;
@@ -107,7 +107,7 @@ void eng_kv_gc(eng *E) {
     if (!P) return;
     for (int c = 0; c < P->nch; c++) {
         if (!P->ch[c].dev || P->chown[c] >= 0 || P->chfree[c] != CH_ALL) continue;
-        qw_dbuf_free(E->g, &P->ch[c]);
+        sm_dbuf_free(E->g, &P->ch[c]);
         P->npg -= E_KV_CHUNK;
     }
 }
@@ -121,7 +121,7 @@ bool eng_kv_slot_new(eng *E, eng_slot *s) {
     for (int i = 0; i < npt; i++) s->pg[i] = -1;
     CU(cudaMallocHost((void **)&s->pt_h, sizeof(uint64_t) * (size_t)npt));
     memset(s->pt_h, 0, sizeof(uint64_t) * (size_t)npt);
-    if (!qw_dbuf_new(E->g, sizeof(uint64_t) * (size_t)npt, &s->ptb)) return fail("slot %d 頁表：%s", s->id, qw_gpu_error());
+    if (!sm_dbuf_new(E->g, sizeof(uint64_t) * (size_t)npt, &s->ptb)) return fail("slot %d 頁表：%s", s->id, sm_gpu_error());
     s->pt_d = s->ptb.dev;
     CU(cudaMemsetAsync(s->pt_d, 0, sizeof(uint64_t) * (size_t)npt, E->s)); // E->s 是 non-blocking：放在 legacy stream 的話與之後的 pt_up 沒有先後
     s->npg = 0;
@@ -141,7 +141,7 @@ void eng_kv_slot_del(eng *E, eng_slot *s) {
     s->pg = NULL;
     if (s->pt_h) cudaFreeHost(s->pt_h);
     s->pt_h = NULL;
-    qw_dbuf_free(E->g, &s->ptb);
+    sm_dbuf_free(E->g, &s->ptb);
     s->pt_d = NULL;
     s->npg = s->kvcap = 0;
     memset(s->kvl, 0, sizeof s->kvl);

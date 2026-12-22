@@ -9,7 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-bool qw_ggml_block(int type, int *qb, int *bb) {
+bool sm_ggml_block(int type, int *qb, int *bb) {
     static const struct { int t, qb, bb; } tab[] = {
         {0, 1, 4},     {1, 1, 2},     {30, 1, 2},    {2, 32, 18},   {3, 32, 20},   {6, 32, 22},   {7, 32, 24},
         {8, 32, 34},   {10, 256, 84}, {11, 256, 110}, {12, 256, 144}, {13, 256, 176}, {14, 256, 210}, {16, 256, 66},
@@ -21,7 +21,7 @@ bool qw_ggml_block(int type, int *qb, int *bb) {
     return false;
 }
 
-const char *qw_ggml_name(int type) {
+const char *sm_ggml_name(int type) {
     switch (type) {
     case 0: return "F32"; case 1: return "F16"; case 30: return "BF16"; case 2: return "Q4_0"; case 3: return "Q4_1";
     case 6: return "Q5_0"; case 7: return "Q5_1"; case 8: return "Q8_0"; case 10: return "Q2_K"; case 11: return "Q3_K";
@@ -155,14 +155,14 @@ static bool gparse(const char *path, gfile *g, char *err, size_t errlen) {
 
 static uint64_t tbytes(const gtensor *t) {
     int qb, bb;
-    if (!qw_ggml_block((int)t->type, &qb, &bb)) return 0;
+    if (!sm_ggml_block((int)t->type, &qb, &bb)) return 0;
     uint64_t rows = 1;
     for (uint32_t d = 1; d < t->nd; d++) rows *= t->dims[d];
     return rows * (t->dims[0] / (uint64_t)qb) * (uint64_t)bb;
 }
 
 // ---- qwenark: Strata 的 PLE n-gram 表（獨立 GGUF，arch strata-ple）
-bool qw_gguf_ple_open(const char *path, qw_ple_tab *o, char *err, size_t errlen) {
+bool sm_gguf_ple_open(const char *path, sm_ple_tab *o, char *err, size_t errlen) {
     memset(o, 0, sizeof *o);
     gfile g;
     if (!gparse(path, &g, err, errlen)) return false;
@@ -172,8 +172,8 @@ bool qw_gguf_ple_open(const char *path, qw_ple_tab *o, char *err, size_t errlen)
         if (!strcmp(g.t[k].name, "per_layer_token_embd.weight")) t = &g.t[k];
     int qb = 0, bb = 0;
     if (!t) { snprintf(err, errlen, "PLE：%s 裡沒有 per_layer_token_embd.weight", path); goto out; }
-    if (t->nd != 2 || !qw_ggml_block((int)t->type, &qb, &bb) || t->dims[0] % (uint64_t)qb) {
-        snprintf(err, errlen, "PLE：per_layer_token_embd.weight 的形狀或格式不支援（%s）", qw_ggml_name((int)t->type));
+    if (t->nd != 2 || !sm_ggml_block((int)t->type, &qb, &bb) || t->dims[0] % (uint64_t)qb) {
+        snprintf(err, errlen, "PLE：per_layer_token_embd.weight 的形狀或格式不支援（%s）", sm_ggml_name((int)t->type));
         goto out;
     }
     if (g.ple_meta_n[0] != 3 || g.ple_meta_n[1] != 16 || g.ple_meta_n[2] != 16) {
@@ -214,7 +214,7 @@ out:
     return ok;
 }
 
-void qw_gguf_ple_close(qw_ple_tab *o) {
+void sm_gguf_ple_close(sm_ple_tab *o) {
     if (o->map_base) munmap(o->map_base, o->map_len);
     free(o->path);
     memset(o, 0, sizeof *o);
@@ -259,7 +259,7 @@ static void print_str(const char *s, FILE *out, size_t maxn) {
     if (s[i]) fprintf(out, "…（共 %zu bytes）", strlen(s));
 }
 
-bool qw_gguf_dump(const char *path, FILE *out, bool tensors, char *err, size_t errlen) {
+bool sm_gguf_dump(const char *path, FILE *out, bool tensors, char *err, size_t errlen) {
     FILE *f = fopen(path, "rb");
     if (!f) { snprintf(err, errlen, "GGUF：開不了 %s", path); return false; }
     char magic[4];
@@ -324,7 +324,7 @@ bool qw_gguf_dump(const char *path, FILE *out, bool tensors, char *err, size_t e
         total += b;
         if (t.type < 64) { by_type[t.type] += b; cnt[t.type]++; }
         if (tensors) {
-            fprintf(out, "  T %-56s %-8s [", t.name, qw_ggml_name((int)t.type));
+            fprintf(out, "  T %-56s %-8s [", t.name, sm_ggml_name((int)t.type));
             for (uint32_t d = 0; d < t.nd; d++) fprintf(out, "%s%llu", d ? ", " : "", (unsigned long long)t.dims[d]);
             fprintf(out, "] %.2f MB @%llu\n", b / 1e6, (unsigned long long)t.off);
         }
@@ -334,7 +334,7 @@ bool qw_gguf_dump(const char *path, FILE *out, bool tensors, char *err, size_t e
     if (!ok) { snprintf(err, errlen, "GGUF：%s 的 tensor 表壞掉", path); return false; }
     fprintf(out, "tensor 依格式：");
     for (int t = 0; t < 64; t++)
-        if (cnt[t]) fprintf(out, " %s×%llu（%.2f GB）", qw_ggml_name(t), (unsigned long long)cnt[t], by_type[t] / 1e9);
+        if (cnt[t]) fprintf(out, " %s×%llu（%.2f GB）", sm_ggml_name(t), (unsigned long long)cnt[t], by_type[t] / 1e9);
     fprintf(out, "；合計 %.2f GB\n", total / 1e9);
     return true;
 }
@@ -342,8 +342,8 @@ bool qw_gguf_dump(const char *path, FILE *out, bool tensors, char *err, size_t e
 // ---------------------------------------------------------------- qwenark: 通用 GGUF 讀取（說明見 gguf.h）
 static const int gv_size[13] = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
 
-static void gkv_free(qw_gkv *k) {
-    if (k->type == QW_GV_ARR && k->atype == QW_GV_STR && k->arr)
+static void gkv_free(sm_gkv *k) {
+    if (k->type == SM_GV_ARR && k->atype == SM_GV_STR && k->arr)
         for (uint64_t j = 0; j < k->n; j++) free(((char **)k->arr)[j]);
     free(k->arr);
     free(k->s);
@@ -351,42 +351,42 @@ static void gkv_free(qw_gkv *k) {
 }
 
 // 讀一個純量（type 不是字串 / 陣列）進 k
-static bool rd_scalar(FILE *f, uint32_t t, qw_gkv *k) {
+static bool rd_scalar(FILE *f, uint32_t t, sm_gkv *k) {
     unsigned char b[8] = {0};
-    if (t > QW_GV_F64 || !gv_size[t] || !rdn(f, b, (size_t)gv_size[t])) return false;
+    if (t > SM_GV_F64 || !gv_size[t] || !rdn(f, b, (size_t)gv_size[t])) return false;
     switch (t) {
-    case QW_GV_U8: k->u = b[0]; k->i = b[0]; break;
-    case QW_GV_I8: k->i = (int8_t)b[0]; k->u = (uint64_t)k->i; break;
-    case QW_GV_BOOL: if (b[0] > 1) return false; k->u = b[0]; k->i = b[0]; break;
-    case QW_GV_U16: { uint16_t v; memcpy(&v, b, 2); k->u = v; k->i = v; break; }
-    case QW_GV_I16: { int16_t v; memcpy(&v, b, 2); k->i = v; k->u = (uint64_t)v; break; }
-    case QW_GV_U32: { uint32_t v; memcpy(&v, b, 4); k->u = v; k->i = v; break; }
-    case QW_GV_I32: { int32_t v; memcpy(&v, b, 4); k->i = v; k->u = (uint64_t)v; break; }
-    case QW_GV_U64: { uint64_t v; memcpy(&v, b, 8); k->u = v; k->i = (int64_t)v; break; }
-    case QW_GV_I64: { int64_t v; memcpy(&v, b, 8); k->i = v; k->u = (uint64_t)v; break; }
-    case QW_GV_F32: { float v; memcpy(&v, b, 4); k->f = v; break; }
-    case QW_GV_F64: { double v; memcpy(&v, b, 8); k->f = v; break; }
+    case SM_GV_U8: k->u = b[0]; k->i = b[0]; break;
+    case SM_GV_I8: k->i = (int8_t)b[0]; k->u = (uint64_t)k->i; break;
+    case SM_GV_BOOL: if (b[0] > 1) return false; k->u = b[0]; k->i = b[0]; break;
+    case SM_GV_U16: { uint16_t v; memcpy(&v, b, 2); k->u = v; k->i = v; break; }
+    case SM_GV_I16: { int16_t v; memcpy(&v, b, 2); k->i = v; k->u = (uint64_t)v; break; }
+    case SM_GV_U32: { uint32_t v; memcpy(&v, b, 4); k->u = v; k->i = v; break; }
+    case SM_GV_I32: { int32_t v; memcpy(&v, b, 4); k->i = v; k->u = (uint64_t)v; break; }
+    case SM_GV_U64: { uint64_t v; memcpy(&v, b, 8); k->u = v; k->i = (int64_t)v; break; }
+    case SM_GV_I64: { int64_t v; memcpy(&v, b, 8); k->i = v; k->u = (uint64_t)v; break; }
+    case SM_GV_F32: { float v; memcpy(&v, b, 4); k->f = v; break; }
+    case SM_GV_F64: { double v; memcpy(&v, b, 8); k->f = v; break; }
     }
     return true;
 }
 
 static int cmp_goff(const void *a, const void *b) {
-    const qw_gtensor *x = *(const qw_gtensor *const *)a, *y = *(const qw_gtensor *const *)b;
+    const sm_gtensor *x = *(const sm_gtensor *const *)a, *y = *(const sm_gtensor *const *)b;
     return x->off < y->off ? -1 : x->off > y->off;
 }
 static int cmp_str(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 
-qw_gguf *qw_gguf_open(const char *path, char *err, size_t errlen) {
+sm_gguf *sm_gguf_open(const char *path, char *err, size_t errlen) {
     FILE *f = fopen(path, "rb");
     if (!f) { snprintf(err, errlen, "GGUF：開不了 %s", path); return NULL; }
-    qw_gguf *g = calloc(1, sizeof *g);
+    sm_gguf *g = calloc(1, sizeof *g);
     g->path = strdup(path);
     g->align = 32;
     char magic[4];
     uint64_t nt = 0, nkv = 0;
     const char *why = NULL;
     char **names = NULL;
-    const qw_gtensor **byoff = NULL;
+    const sm_gtensor **byoff = NULL;
     struct stat sb;
     if (fstat(fileno(f), &sb)) { why = "fstat 失敗"; goto bad; }
     g->fsize = (uint64_t)sb.st_size;
@@ -395,16 +395,16 @@ qw_gguf *qw_gguf_open(const char *path, char *err, size_t errlen) {
     if (!rdn(f, &nt, 8) || !rdn(f, &nkv, 8) || nt > (1u << 20) || nkv > (1u << 20)) { why = "tensor / metadata 數量不合理"; goto bad; }
     g->kv = calloc(nkv ? nkv : 1, sizeof *g->kv);
     for (uint64_t i = 0; i < nkv; i++) {
-        qw_gkv *k = &g->kv[g->nkv++];
+        sm_gkv *k = &g->kv[g->nkv++];
         if (!(k->key = rstr(f)) || !rdn(f, &k->type, 4)) { why = "metadata 壞掉"; goto bad; }
-        if (k->type == QW_GV_STR) {
+        if (k->type == SM_GV_STR) {
             if (!(k->s = rstr(f))) { why = "metadata 字串壞掉"; goto bad; }
-        } else if (k->type == QW_GV_ARR) {
-            if (!rdn(f, &k->atype, 4) || !rdn(f, &k->n, 8) || k->atype == QW_GV_ARR || k->atype > QW_GV_F64 || k->n > (1u << 26)) {
+        } else if (k->type == SM_GV_ARR) {
+            if (!rdn(f, &k->atype, 4) || !rdn(f, &k->n, 8) || k->atype == SM_GV_ARR || k->atype > SM_GV_F64 || k->n > (1u << 26)) {
                 why = "metadata 陣列壞掉";
                 goto bad;
             }
-            if (k->atype == QW_GV_STR) {
+            if (k->atype == SM_GV_STR) {
                 char **a = calloc(k->n ? k->n : 1, sizeof *a);
                 k->arr = a;
                 for (uint64_t j = 0; j < k->n; j++)
@@ -413,13 +413,13 @@ qw_gguf *qw_gguf_open(const char *path, char *err, size_t errlen) {
                 const size_t nb = (size_t)k->n * (size_t)gv_size[k->atype];
                 k->arr = malloc(nb ? nb : 1);
                 if (!rdn(f, k->arr, nb)) { why = "metadata 陣列壞掉"; goto bad; }
-                if (k->atype == QW_GV_BOOL)
+                if (k->atype == SM_GV_BOOL)
                     for (uint64_t j = 0; j < k->n; j++)
                         if (((uint8_t *)k->arr)[j] > 1) { why = "metadata bool 陣列的值不是 0 / 1"; goto bad; }
             }
         } else if (!rd_scalar(f, k->type, k)) { why = "metadata 純量壞掉"; goto bad; }
         if (!strcmp(k->key, "general.alignment")) {
-            if (k->type != QW_GV_U32 || !k->u || (k->u & (k->u - 1))) { why = "general.alignment 不是 2 的冪（u32）"; goto bad; }
+            if (k->type != SM_GV_U32 || !k->u || (k->u & (k->u - 1))) { why = "general.alignment 不是 2 的冪（u32）"; goto bad; }
             g->align = (uint32_t)k->u;
         }
     }
@@ -430,7 +430,7 @@ qw_gguf *qw_gguf_open(const char *path, char *err, size_t errlen) {
         if (!strcmp(names[i - 1], names[i])) { snprintf(err, errlen, "GGUF：%s 的 metadata key %s 重複", path, names[i]); goto bad2; }
     g->t = calloc(nt ? nt : 1, sizeof *g->t);
     for (uint64_t i = 0; i < nt; i++) {
-        qw_gtensor *t = &g->t[g->nt++];
+        sm_gtensor *t = &g->t[g->nt++];
         if (!(t->name = rstr(f)) || !rdn(f, &t->nd, 4) || t->nd < 1 || t->nd > 4) { why = "tensor 表壞掉（名稱 / 維度數）"; goto bad; }
         for (uint32_t d = 0; d < 4; d++) t->ne[d] = 1;
         for (uint32_t d = 0; d < t->nd; d++)
@@ -439,9 +439,9 @@ qw_gguf *qw_gguf_open(const char *path, char *err, size_t errlen) {
     }
     g->data0 = ((uint64_t)ftello(f) + g->align - 1) / g->align * g->align;
     for (int i = 0; i < g->nt; i++) {
-        qw_gtensor *t = &g->t[i];
+        sm_gtensor *t = &g->t[i];
         int qb, bb;
-        if (!qw_ggml_block((int)t->type, &qb, &bb)) { snprintf(err, errlen, "GGUF：%s 的 tensor %s 的 ggml type %u 不認得", path, t->name, t->type); goto bad2; }
+        if (!sm_ggml_block((int)t->type, &qb, &bb)) { snprintf(err, errlen, "GGUF：%s 的 tensor %s 的 ggml type %u 不認得", path, t->name, t->type); goto bad2; }
         if (t->ne[0] % (uint64_t)qb) { snprintf(err, errlen, "GGUF：%s 的 tensor %s 的 ne[0] 不是 %d 的倍數", path, t->name, qb); goto bad2; }
         if (t->off % g->align) { snprintf(err, errlen, "GGUF：%s 的 tensor %s 的 offset 沒有對齊 %u", path, t->name, g->align); goto bad2; }
         uint64_t rows = 1;
@@ -472,11 +472,11 @@ bad2:
     free(byoff);
     free(names);
     fclose(f);
-    qw_gguf_close(g);
+    sm_gguf_close(g);
     return NULL;
 }
 
-void qw_gguf_close(qw_gguf *g) {
+void sm_gguf_close(sm_gguf *g) {
     if (!g) return;
     for (int i = 0; i < g->nkv; i++) gkv_free(&g->kv[i]);
     for (int i = 0; i < g->nt; i++) free(g->t[i].name);
@@ -486,55 +486,55 @@ void qw_gguf_close(qw_gguf *g) {
     free(g);
 }
 
-const qw_gkv *qw_gguf_get(const qw_gguf *g, const char *key) {
+const sm_gkv *sm_gguf_get(const sm_gguf *g, const char *key) {
     for (int i = 0; i < g->nkv; i++)
         if (!strcmp(g->kv[i].key, key)) return &g->kv[i];
     return NULL;
 }
 
-const qw_gtensor *qw_gguf_find(const qw_gguf *g, const char *name) {
+const sm_gtensor *sm_gguf_find(const sm_gguf *g, const char *name) {
     for (int i = 0; i < g->nt; i++)
         if (!strcmp(g->t[i].name, name)) return &g->t[i];
     return NULL;
 }
 
-static bool gv_is_int(uint32_t t) { return t <= QW_GV_I32 ? t != QW_GV_F32 : (t == QW_GV_BOOL || t == QW_GV_U64 || t == QW_GV_I64); }
+static bool gv_is_int(uint32_t t) { return t <= SM_GV_I32 ? t != SM_GV_F32 : (t == SM_GV_BOOL || t == SM_GV_U64 || t == SM_GV_I64); }
 
-bool qw_gguf_int(const qw_gguf *g, const char *key, int64_t *v) {
-    const qw_gkv *k = qw_gguf_get(g, key);
-    if (!k || !gv_is_int(k->type) || (k->type == QW_GV_U64 && k->u > (uint64_t)INT64_MAX)) return false;
+bool sm_gguf_int(const sm_gguf *g, const char *key, int64_t *v) {
+    const sm_gkv *k = sm_gguf_get(g, key);
+    if (!k || !gv_is_int(k->type) || (k->type == SM_GV_U64 && k->u > (uint64_t)INT64_MAX)) return false;
     *v = k->i;
     return true;
 }
 
-bool qw_gguf_flt(const qw_gguf *g, const char *key, double *v) {
-    const qw_gkv *k = qw_gguf_get(g, key);
-    if (!k || (k->type != QW_GV_F32 && k->type != QW_GV_F64)) return false;
+bool sm_gguf_flt(const sm_gguf *g, const char *key, double *v) {
+    const sm_gkv *k = sm_gguf_get(g, key);
+    if (!k || (k->type != SM_GV_F32 && k->type != SM_GV_F64)) return false;
     *v = k->f;
     return true;
 }
 
-const char *qw_gguf_str(const qw_gguf *g, const char *key) {
-    const qw_gkv *k = qw_gguf_get(g, key);
-    return k && k->type == QW_GV_STR ? k->s : NULL;
+const char *sm_gguf_str(const sm_gguf *g, const char *key) {
+    const sm_gkv *k = sm_gguf_get(g, key);
+    return k && k->type == SM_GV_STR ? k->s : NULL;
 }
 
-int qw_gguf_ints(const qw_gguf *g, const char *key, int64_t *dst, int cap) {
-    const qw_gkv *k = qw_gguf_get(g, key);
-    if (!k || k->type != QW_GV_ARR || !gv_is_int(k->atype)) return -1;
+int sm_gguf_ints(const sm_gguf *g, const char *key, int64_t *dst, int cap) {
+    const sm_gkv *k = sm_gguf_get(g, key);
+    if (!k || k->type != SM_GV_ARR || !gv_is_int(k->atype)) return -1;
     if (k->n > (uint64_t)cap) return -2;
     for (uint64_t j = 0; j < k->n; j++) {
         const uint8_t *p = (const uint8_t *)k->arr + j * (uint64_t)gv_size[k->atype];
-        qw_gkv tmp = {0};
+        sm_gkv tmp = {0};
         switch (k->atype) { // 與 rd_scalar 相同的轉換
-        case QW_GV_U8: case QW_GV_BOOL: tmp.i = p[0]; break;
-        case QW_GV_I8: tmp.i = (int8_t)p[0]; break;
-        case QW_GV_U16: { uint16_t v; memcpy(&v, p, 2); tmp.i = v; break; }
-        case QW_GV_I16: { int16_t v; memcpy(&v, p, 2); tmp.i = v; break; }
-        case QW_GV_U32: { uint32_t v; memcpy(&v, p, 4); tmp.i = v; break; }
-        case QW_GV_I32: { int32_t v; memcpy(&v, p, 4); tmp.i = v; break; }
-        case QW_GV_U64: { uint64_t v; memcpy(&v, p, 8); if (v > (uint64_t)INT64_MAX) return -1; tmp.i = (int64_t)v; break; }
-        case QW_GV_I64: memcpy(&tmp.i, p, 8); break;
+        case SM_GV_U8: case SM_GV_BOOL: tmp.i = p[0]; break;
+        case SM_GV_I8: tmp.i = (int8_t)p[0]; break;
+        case SM_GV_U16: { uint16_t v; memcpy(&v, p, 2); tmp.i = v; break; }
+        case SM_GV_I16: { int16_t v; memcpy(&v, p, 2); tmp.i = v; break; }
+        case SM_GV_U32: { uint32_t v; memcpy(&v, p, 4); tmp.i = v; break; }
+        case SM_GV_I32: { int32_t v; memcpy(&v, p, 4); tmp.i = v; break; }
+        case SM_GV_U64: { uint64_t v; memcpy(&v, p, 8); if (v > (uint64_t)INT64_MAX) return -1; tmp.i = (int64_t)v; break; }
+        case SM_GV_I64: memcpy(&tmp.i, p, 8); break;
         }
         dst[j] = tmp.i;
     }

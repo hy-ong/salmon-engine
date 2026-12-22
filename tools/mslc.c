@@ -14,9 +14,9 @@ int main(int argc, char **argv) {
     char *src = malloc(n);
     if (fread(src, 1, n, f) != (size_t)n) { perror("read"); return 2; }
     fclose(f);
-    qw_gpu *g = qw_gpu_open();
+    sm_gpu *g = sm_gpu_open();
     static char err[1 << 20];
-    bool ok = qw_gpu_compile(g, src, n, err, sizeof err);
+    bool ok = sm_gpu_compile(g, src, n, err, sizeof err);
     printf("%s\n%s\n", ok ? "編譯成功" : "編譯失敗", err);
     return ok ? 0 : 1;
 }

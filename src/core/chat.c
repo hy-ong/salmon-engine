@@ -87,7 +87,7 @@ static const char *DOC_NOTE = "[document omitted: this model cannot read attache
 
 // qwenark: 同一個訊息的多個內容區塊：區塊之間插 segment 邊界（encoding_qwen4.py 的 list content 每個 part 各自 tokenize）
 static void part_sep(sbuf *out, bool *first) {
-    if (!*first) sb_puts(out, QW_TOK_SEG);
+    if (!*first) sb_puts(out, SM_TOK_SEG);
     *first = false;
 }
 
@@ -103,7 +103,7 @@ static void img_fail(chat_req *r, const char *msg) {
 static void img_add(chat_req *r, const char *b64, size_t n, const char *mime, size_t mn, sbuf *out) {
     r->img = realloc(r->img, sizeof(chat_img) * (size_t)(r->nimg + 1));
     r->img[r->nimg] = (chat_img){.b64 = b64, .n = n, .mime = mime, .mn = mn};
-    sb_printf(out, QW_TOK_IMG "%d;", r->nimg++);
+    sb_printf(out, SM_TOK_IMG "%d;", r->nimg++);
 }
 
 // data URL（data:[類型][;參數]*;base64,本文）→ 圖片；其他 URL 不收
@@ -187,12 +187,12 @@ static void trim(const char *s, size_t n, const char **o, size_t *on) {
 static void trim_seg(const char *s, size_t n, const char **o, size_t *on) {
     for (;;) {
         if (n && strchr(" \t\n\r\v\f", s[0])) { s++; n--; }
-        else if (n >= 4 && !memcmp(s, QW_TOK_SEG, 4)) { s += 4; n -= 4; }
+        else if (n >= 4 && !memcmp(s, SM_TOK_SEG, 4)) { s += 4; n -= 4; }
         else break;
     }
     for (;;) {
         if (n && strchr(" \t\n\r\v\f", s[n - 1])) n--;
-        else if (n >= 4 && !memcmp(s + n - 4, QW_TOK_SEG, 4)) n -= 4;
+        else if (n >= 4 && !memcmp(s + n - 4, SM_TOK_SEG, 4)) n -= 4;
         else break;
     }
     *o = s;
@@ -517,7 +517,7 @@ bool chat_from_openai(const js *body, chat_req *r, char *err, size_t errlen) {
 
 // ---------------------------------------------------------------- 特殊 token 字面
 // 訊息內容（資料 segment）裡的 "<|...|>"、<think>、</think>、<tts_…>、<tool_call>、</tool_call>、<tool_response>、</tool_response>
-// 前面插 QW_TOK_PLAIN。qwenark: Qwen4 的資料一律 allow_special=False（encoding_qwen4.py），assistant 自己的內容、tool call 也一樣。
+// 前面插 SM_TOK_PLAIN。qwenark: Qwen4 的資料一律 allow_special=False（encoding_qwen4.py），assistant 自己的內容、tool call 也一樣。
 static bool lit_at(const char *s, size_t n, const char *lit) {
     const size_t l = strlen(lit);
     return n >= l && !memcmp(s, lit, l);
@@ -538,18 +538,18 @@ static void put_esc(sbuf *o, const char *s, size_t n) {
     for (size_t i = 0; i < n; i++)
         if (s[i] == '<' && needs_mark(s + i, n - i)) {
             sb_put(o, s + st, i - st);
-            sb_puts(o, QW_TOK_PLAIN);
+            sb_puts(o, SM_TOK_PLAIN);
             st = i;
         }
     sb_put(o, s + st, n - st);
 }
 
 void chat_unmark(sbuf *s) {
-    if (s->n >= 4 && memmem(s->p, s->n, QW_TOK_IMG, 4)) { // qwenark: 圖片標記 → render_string 的寫法（變長：另外排一份）
+    if (s->n >= 4 && memmem(s->p, s->n, SM_TOK_IMG, 4)) { // qwenark: 圖片標記 → render_string 的寫法（變長：另外排一份）
         static const char V[] = "<|vision_start|><|image_pad|><|vision_end|>";
         sbuf o = {0};
         for (size_t i = 0; i < s->n;) {
-            const char *m = memmem(s->p + i, s->n - i, QW_TOK_IMG, 4);
+            const char *m = memmem(s->p + i, s->n - i, SM_TOK_IMG, 4);
             const size_t a = m ? (size_t)(m - s->p) : s->n;
             sb_put(&o, s->p + i, a - i);
             if (!m) break;
@@ -563,7 +563,7 @@ void chat_unmark(sbuf *s) {
     }
     size_t o = 0;
     for (size_t i = 0; i < s->n;) {
-        if (i + 4 <= s->n && (!memcmp(s->p + i, QW_TOK_PLAIN, 4) || !memcmp(s->p + i, QW_TOK_SEG, 4))) { i += 4; continue; }
+        if (i + 4 <= s->n && (!memcmp(s->p + i, SM_TOK_PLAIN, 4) || !memcmp(s->p + i, SM_TOK_SEG, 4))) { i += 4; continue; }
         s->p[o++] = s->p[i++];
     }
     s->n = o;
@@ -571,14 +571,14 @@ void chat_unmark(sbuf *s) {
 }
 
 // ---------------------------------------------------------------- 排出 prompt（qwenark: Qwen4 的 encoding_qwen4.py）
-// 每個 segment 前面插 QW_TOK_SEG（qw_tok_encode 在那裡切開 = 逐段 tokenize）。sp：協定標記（特殊 token 照認）；dt：資料（跳脫特殊 token 字面）
+// 每個 segment 前面插 SM_TOK_SEG（sm_tok_encode 在那裡切開 = 逐段 tokenize）。sp：協定標記（特殊 token 照認）；dt：資料（跳脫特殊 token 字面）
 static void sp(sbuf *o, const char *s) {
-    sb_puts(o, QW_TOK_SEG);
+    sb_puts(o, SM_TOK_SEG);
     sb_puts(o, s);
 }
 static void dt(sbuf *o, const char *s, size_t n) {
     if (!n) return;
-    sb_puts(o, QW_TOK_SEG);
+    sb_puts(o, SM_TOK_SEG);
     put_esc(o, s, n);
 }
 

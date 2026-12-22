@@ -1,7 +1,7 @@
 // kdraft 測試：用 qwental 產生的黃金資料（tests/kdraft/gen_golden.sh）
 //   - taps 檔：每個位置 [pos, token, 5 × 2560 float]（qwental 主模型的 tap，prompt + greedy 生成）
 //   - dfdump：qwental（Metal）DFlash2 每塊的 path[7]、prob[7]、前 16 名的值 [7][16] 與 draft vocab index [7][16]
-// 依 qwental qw_engine_df_test 的做法：從 prompt 結尾起每個位置 s 猜一塊（anchor = toks[s]，上下文每次最多 8 列補到 s − 1），
+// 依 qwental sm_engine_df_test 的做法：從 prompt 結尾起每個位置 s 猜一塊（anchor = toks[s]，上下文每次最多 8 列補到 s − 1），
 // 比對 path / 前 16 名、算平均猜中數（path 與實際 greedy 序列從頭連續相同的個數），並計時。
 // 用法：kd_test --pack P --vocab V --gguf DIR --taps F --npr N [--ref DUMP] [--dump DIR --dump-s S] [--bench N]
 #include "kdraft/kdraft.h"

@@ -284,7 +284,7 @@ int kops_argmax(kops_stream s, int nb, const float *logits, int n, int ld, int32
 // 前 k 名（k ≤ 256），依值由大到小（同值取編號小的）：ids / vals [nb][k]；k > n 時第 n 名起是 0x7fffffff / NaN
 int kops_topk(kops_stream s, int nb, const float *logits, int n, int ld, int k, int32_t *ids, float *vals, void *ws);
 
-// ---------------------------------------------------------------- 推測解碼的接受判定（裝置上，同 qwental qw_engine_spec_accept）
+// ---------------------------------------------------------------- 推測解碼的接受判定（裝置上，同 qwental sm_engine_spec_accept）
 // logits [nd + 1][n]（列距 ld；第 t 列 = 餵了第 t 個 token 之後）、draft [nd]（猜測，裝置記憶體），nd + 1 ≤ KOPS_NBMAX。
 // temperature ≤ 0：greedy（argmax 逐一比對）；否則前 top_k（≤ 0 或 > 256 → 256）→ softmax(logit / T) → top-p → 依機率接受、
 // 拒絕時從 (p − one-hot)+ 重抽，rng（splitmix64，裝置上的 uint64）前進。
@@ -301,7 +301,7 @@ int kops_spec_accept(kops_stream s, int nd, const float *logits, int n, int ld, 
 
 // ---------------------------------------------------------------- 取樣（單路 decode 迴圈與並發 decode 共用）
 // out[t] = 第 t 列 logits（n 個、列距 ld）依 sp[t] 抽出的 token：g.temperature ≤ 0 → argmax（同 kops_argmax）；否則前 top_k 個
-// （同 kops_topk）→ softmax(logit / T) → top-p → 抽一個，sp[t].rng 前進（同 kops_spec_accept 的 nd = 0、engine_cpu.c 的 qw_engine_sample；
+// （同 kops_topk）→ softmax(logit / T) → top-p → 抽一個，sp[t].rng 前進（同 kops_spec_accept 的 nd = 0、engine_cpu.c 的 sm_engine_sample；
 // exp 用 CUDA 的 expf，與 glibc 的最後一位可能不同）。bad[t] = 第 t 列有 NaN / inf（讀 logits 時順便檢查，同 eng_nonfinite）。
 // 每列的設定在執行時從 sp 讀（graph 不必重新 capture）；nb 不受 KOPS_NBMAX 限制。n、ld 是 4 的倍數，logits 16 位元組對齊。
 // ws：kops_sample_ws_bytes(最大的 nb)（第一次用之前要歸零，之後每次自己歸零；每列一塊，nb 不同的呼叫可以共用）

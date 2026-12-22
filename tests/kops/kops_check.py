@@ -664,7 +664,7 @@ def t_plespec():
         ok = bitsame(acc, Bh) and bitsame(rd(d, 'A_st.f32'), rd(d, 'B_st.f32'))
         check('ple_spec', 'verify %d→accept %d, %d→%d, decode' % (n1, k1, n2, k2), ok,
               '接受的 h、conv 狀態與逐 token 逐位元相同' if ok else 'h 差 %.3g' % np.abs(acc - Bh).max())
-# 接受判定：CPU 的演算法（qwental qw_engine_spec_accept）照抄成 python
+# 接受判定：CPU 的演算法（qwental sm_engine_spec_accept）照抄成 python
 def rng_next(x):
     M = (1 << 64) - 1
     x = (x + 0x9e3779b97f4a7c15) & M

@@ -1,16 +1,16 @@
-// qwenark engine：DFlash2 推測解碼（用法見 eng_spec.h）。對照 qwental 1.8.0 src/engine.c 的 qw_engine_generate_ex（DFlash2、gacc 路徑）、
-// df_init、df_tap_after、qw_engine_df_test。
+// qwenark engine：DFlash2 推測解碼（用法見 eng_spec.h）。對照 qwental 1.8.0 src/engine.c 的 sm_engine_generate_ex（DFlash2、gacc 路徑）、
+// df_init、df_tap_after、sm_engine_df_test。
 //
 // 一輪（同一個 stream 送完，CPU 只等一次；同 qwental 的 gacc：接受判定在 GPU 上、猜下一塊接在驗證後面）：
 //   eng_fwd_async（驗證 [last, dr…]，開頭重放上一輪，tap 寫 tap 列 0 … nd）→ kdraft_ctx（位置 = state.s = p0）→
-//   kops_spec_accept（greedy = argmax；取樣 = 依機率接受，同 qwental qw_engine_spec_accept）→ kdraft_commit →
+//   kops_spec_accept（greedy = argmax；取樣 = 依機率接受，同 qwental sm_engine_spec_accept）→ kdraft_commit →
 //   kdraft_draft（照抄中省掉，下一輪需要時補猜）→ 讀回 [j, 下一個 token] 與 drafter 狀態
 // qwenark: 取樣時接受判定也在 GPU 上（qwental 是 CPU、上下文只寫接受的 j + 1 個）；驗證過沒接受的位置照 kdraft.h 的約定寫進環狀 KV，
 //   之後走到時會重寫。驗證與逐 token decode 逐位元相同（eng_core.h 的 eng_verify），greedy 的輸出與不推測時相同。
 // qwenark: 送出途中停下（停止 token、cb 回傳 false、到 max_tokens）時，待重放的步數改成剛好到那個 token（kops_spec.J），
 //   狀態與逐 token decode 停在同一個 token 相同（qwental 是整輪接受的都留著）。
 // qwenark（Qwen4 第 1 階段）：DFlash2（只適用 Qwen3.8）與 MTP（照 GGUF nextn 版面寫的）都還沒改成 Strata 的 Qwen4，
-// 這段不建置（QW_SPEC_QWEN38 沒定義）；Qwen4 的 MTP 推測解碼在檔尾的 #else。
+// 這段不建置（SM_SPEC_QWEN38 沒定義）；Qwen4 的 MTP 推測解碼在檔尾的 #else。
 //
 // Qwen4 的 MTP 推測解碼改寫自 Strata q4-lite 的 SpecDecoder::decode 與 Q4Mtp::spec_enqueue_wait（https://github.com/Niko1221/Strata），依 MIT License：
 //   MIT License — Copyright (c) 2026 Niko1221 and the Strata contributors
@@ -24,7 +24,7 @@
 //   LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 //   IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 //
-#ifdef QW_SPEC_QWEN38
+#ifdef SM_SPEC_QWEN38
 #include "eng_spec.h"
 #include "eng_mtp.h"
 #include "kdraft/kdraft.h"
@@ -41,7 +41,7 @@ struct eng_df {
     kdraft *kd;
     kdraft_state *dst; // 裝置
     kdraft_state *hst; // pinned 的複本（每輪讀回）
-    qw_dbuf tapb;      // kpf prefill 的 tap 暫存（E->tap_h）
+    sm_dbuf tapb;      // kpf prefill 的 tap 暫存（E->tap_h）
     cudaEvent_t ev[2];
     int slot, done;    // 環狀 KV 是哪個 slot 的、寫到哪個位置之前（同 qwental df_slot / df_done）
     int lo, from;      // 這次生成：環狀 KV 有效的最小位置、prompt 從哪個位置起要上下文
@@ -74,15 +74,15 @@ eng_df *eng_df_open(eng *E, char *err, size_t errlen) {
     }
     snprintf(vp, sizeof vp, "%s/../dflash2/draft_vocab.bin", gd);
     if (access(dp, R_OK)) return NULL;
-    const qw_qlin *lm = &E->m->lm_head;
+    const sm_qlin *lm = &E->m->lm_head;
     if (!lm->w || !lm->gq) { snprintf(err, errlen, "DFlash2：需要 GGUF 的 lm_head"); return NULL; }
     eng_df *D = calloc(1, sizeof *D);
-    const double t0 = qw_now();
+    const double t0 = sm_now();
     const kdraft_cfg cfg = {dp, vp, lm->w->data, lm->gq - 1, lm->out, E->embed, E->embed_fmt, KDRAFT_WIN, 0};
     D->kd = kdraft_new(&cfg, err, errlen);
     if (!D->kd) { free(D); return NULL; }
     D->dst = kdraft_dstate(D->kd);
-    if (!qw_dbuf_new(E->g, (size_t)KDRAFT_WIN * E_HCD * 4, &D->tapb) || cudaMallocHost((void **)&D->hst, sizeof(kdraft_state)) != cudaSuccess ||
+    if (!sm_dbuf_new(E->g, (size_t)KDRAFT_WIN * E_HCD * 4, &D->tapb) || cudaMallocHost((void **)&D->hst, sizeof(kdraft_state)) != cudaSuccess ||
         cudaEventCreate(&D->ev[0]) != cudaSuccess || cudaEventCreate(&D->ev[1]) != cudaSuccess) {
         snprintf(err, errlen, "DFlash2：配置記憶體失敗");
         eng_df_close(D);
@@ -90,7 +90,7 @@ eng_df *eng_df_open(eng *E, char *err, size_t errlen) {
     }
     D->slot = -1;
     const size_t b = eng_df_bytes(D);
-    fprintf(stderr, "[engine] DFlash2：%s，%.2f GB，%.1f 秒\n", dp, b / 1e9, qw_now() - t0);
+    fprintf(stderr, "[engine] DFlash2：%s，%.2f GB，%.1f 秒\n", dp, b / 1e9, sm_now() - t0);
     return D;
 }
 
@@ -153,7 +153,7 @@ void eng_df_end(eng_df *D, eng *E) {
     E->tap_hrows = 0;
 }
 
-static bool is_stop(const qw_gen *g, int32_t t) {
+static bool is_stop(const sm_gen *g, int32_t t) {
     for (int i = 0; i < g->nstop; i++) if (g->stop[i] == t) return true;
     return false;
 }
@@ -205,21 +205,21 @@ static bool trim(eng *E, eng_slot *S, int p0, int keep) {
     return true;
 }
 
-int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, int32_t first, const qw_gen *g, qw_tok_cb cb, void *ctx,
-                 qw_gen_stats *st, int *got, unsigned long long *rng) {
+int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, int32_t first, const sm_gen *g, sm_tok_cb cb, void *ctx,
+                 sm_gen_stats *st, int *got, unsigned long long *rng) {
     if (D->mtp) return eng_mtp_gen(D->mtp, E, S, np, prompt, first, g, cb, ctx, st, got, rng);
-    enum { VB = QW_SPEC_VBMAX, ND = KDRAFT_ND };
+    enum { VB = SM_SPEC_VBMAX, ND = KDRAFT_ND };
     const bool greedy = g->temperature <= 0;
     const kops_gen kg = {g->temperature, g->top_p, g->top_k};
-    qw_spec_cfg cfg;
-    qw_spec_cfg_env(&cfg);
-    qw_suf_cfg sc;
-    qw_suf_cfg_env(&sc);
+    sm_spec_cfg cfg;
+    sm_spec_cfg_env(&cfg);
+    sm_suf_cfg sc;
+    sm_suf_cfg_env(&sc);
     // greedy 時視窗只影響捨入（不用亂數），同 qwental GGUF 預設照 cost
-    const bool swc = qw_sw_cost_on(&cfg, greedy, true);
-    qw_sw_state sws;
+    const bool swc = sm_sw_cost_on(&cfg, greedy, true);
+    sm_sw_state sws;
     // 成本表：GB10 實測（spec_policy.c）
-    qw_sw_init(&sws, &qw_sw_cost_gb10, cfg.lmax);
+    sm_sw_init(&sws, &sm_sw_cost_gb10, cfg.lmax);
     // QW_SPEC_STATS：接受統計（依猜測來源：0 = DFlash2、1 = 後綴）與各 NB 的每輪 GPU 時間（含下一塊的猜測）
     const bool sstat = getenv("QW_SPEC_STATS") != NULL;
     int ss_j[2][VB] = {{0}}, ss_n[2] = {0}, ss_acc[2] = {0}, ss_nd[2] = {0}, ss_skip = 0, ss_lazy = 0, sp_nb[VB + 1] = {0};
@@ -235,19 +235,19 @@ int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, 
     bool df_have = true; // hst 的 path / prob 是這一輪的猜測（上一輪照抄省掉猜測時沒有）
     // 第一塊：anchor = 第一個生成的 token（位置 np）；亂數狀態交給裝置上的接受判定
     int e = kdraft_set(D->kd, E->s, np, first, D->lo);
-    if (e) { eng_fail("kdraft_set：%s", kdraft_err_str(e)); fin = QW_FIN_ERROR; goto done; }
-    if (cudaMemcpyAsync(S->rng_d, rng, 8, cudaMemcpyHostToDevice, E->s) != cudaSuccess || !draft_now(D, E)) { fin = QW_FIN_ERROR; goto done; }
+    if (e) { eng_fail("kdraft_set：%s", kdraft_err_str(e)); fin = SM_FIN_ERROR; goto done; }
+    if (cudaMemcpyAsync(S->rng_d, rng, 8, cudaMemcpyHostToDevice, E->s) != cudaSuccess || !draft_now(D, E)) { fin = SM_FIN_ERROR; goto done; }
     while (fin < 0) {
         const int p0 = S->pos;
-        if (p0 + VB + 2 >= E->max_ctx) { fin = QW_FIN_CTX; break; }
-        qw_suf sf;
-        qw_suf_find(&sc, seq, ns, &sf);
+        if (p0 + VB + 2 >= E->max_ctx) { fin = SM_FIN_CTX; break; }
+        sm_suf sf;
+        sm_suf_find(&sc, seq, ns, &sf);
         bool lazy = false;
         if (!df_have && !sf.copy) { // 上一輪省掉了猜測，但這輪不是照抄：補猜（anchor / 位置是接受判定寫好的）
-            const double tl0 = qw_now();
-            if (!draft_now(D, E)) { fin = QW_FIN_ERROR; break; }
+            const double tl0 = sm_now();
+            if (!draft_now(D, E)) { fin = SM_FIN_ERROR; break; }
             ss_lazy++;
-            ss_lazy_ms += (qw_now() - tl0) * 1e3;
+            ss_lazy_ms += (sm_now() - tl0) * 1e3;
             lazy = df_have = true;
         }
         int32_t dr[VB], dpath[ND];
@@ -257,21 +257,21 @@ int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, 
         int nd = 0;
         bool dfr = false;
         if (df_have) { // DFlash2 的路徑：信心低於 QW_DF_CONF 截斷，成本策略再重選
-            nd = qw_spec_conf_nd(&cfg, dprob, KDRAFT_BLOCK);
-            if (swc) { nd = qw_sw_pick(&sws, dprob, qw_spec_df_max(&cfg, KDRAFT_BLOCK), nd); dfr = true; }
+            nd = sm_spec_conf_nd(&cfg, dprob, KDRAFT_BLOCK);
+            if (swc) { nd = sm_sw_pick(&sws, dprob, sm_spec_df_max(&cfg, KDRAFT_BLOCK), nd); dfr = true; }
             for (int i = 0; i < nd; i++) dr[i] = dpath[i];
         }
-        const int src = qw_suf_use(&sc, &sf, dr, &nd) ? 1 : 0;
+        const int src = sm_suf_use(&sc, &sf, dr, &nd) ? 1 : 0;
         if (src) st->ngram_rounds++;
-        const bool skip = qw_suf_df_skip(&sc, &sf, src == 1, true); // 照抄中：這輪不猜下一塊
+        const bool skip = sm_suf_df_skip(&sc, &sf, src == 1, true); // 照抄中：這輪不猜下一塊
         const bool df_have_r = df_have;
         E->in_tok[0] = last;
         memcpy(E->in_tok + 1, dr, sizeof(int32_t) * (size_t)nd);
-        const double tr0 = qw_now();
-        if (!round_run(D, E, S, nd, kg, skip)) { fin = QW_FIN_ERROR; break; }
+        const double tr0 = sm_now();
+        if (!round_run(D, E, S, nd, kg, skip)) { fin = SM_FIN_ERROR; break; }
         bool bad = false;
         for (int t = 0; t <= nd; t++) bad |= E->bad_h[t] != 0;
-        if (bad) { S->bad = true; fin = QW_FIN_ERROR; break; }
+        if (bad) { S->bad = true; fin = SM_FIN_ERROR; break; }
         const int j = E->jn_h[0];
         const int32_t nx = E->jn_h[1];
         for (int t = 0; t <= j; t++) S->hist[p0 + 2 + t] = E->in_tok[t];
@@ -283,14 +283,14 @@ int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, 
         st->rounds++;
         st->accepted += j;
         if (swc) {
-            if (dfr && src == 0) qw_sw_note_df(&sws, dprob, nd, j);
-            qw_sw_note_round(&sws, nd, j, skip, lazy);
+            if (dfr && src == 0) sm_sw_note_df(&sws, dprob, nd, j);
+            sm_sw_note_round(&sws, nd, j, skip, lazy);
         }
         if (spdump) { // QW_SPEC_DUMP：每輪「R ns src nd j df_have path×7 prob×7 gpu_ms skip wall_ms」，結束時「S np 生成的 token」（同 qwental）
             fprintf(spdump, "R %d %d %d %d %d", ns, src, nd, j, (int)df_have_r);
             for (int i = 0; i < ND; i++) fprintf(spdump, " %d", df_have_r ? dpath[i] : 0);
             for (int i = 0; i < ND; i++) fprintf(spdump, " %.4f", df_have_r ? dprob[i] : 0.0f);
-            fprintf(spdump, " %.3f %d %.3f\n", E->last_ms, (int)skip, (qw_now() - tr0) * 1e3);
+            fprintf(spdump, " %.3f %d %.3f\n", E->last_ms, (int)skip, (sm_now() - tr0) * 1e3);
         }
         if (sstat) { ss_j[src][j]++; ss_n[src]++; ss_acc[src] += j; ss_nd[src] += nd; ss_gnb[nd + 1] += E->last_ms; ss_skip += skip; }
         sp_nb[nd + 1]++;
@@ -302,20 +302,20 @@ int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, 
         // 送出 dr[0 … j − 1]、nx。在第 i 個停下：模型只該處理 last 與前 i 個（停止 token 不餵、送出的最後一個不餵）
         for (int i = 0; i <= j && fin < 0; i++) {
             const int32_t t = i < j ? dr[i] : nx;
-            if (is_stop(g, t)) fin = QW_FIN_STOP;
+            if (is_stop(g, t)) fin = SM_FIN_STOP;
             else {
                 seq[ns++] = t;
                 ++*got;
-                if (cb && !cb(ctx, t)) fin = QW_FIN_CALLBACK;
-                else if (*got >= n) fin = QW_FIN_LENGTH;
+                if (cb && !cb(ctx, t)) fin = SM_FIN_CALLBACK;
+                else if (*got >= n) fin = SM_FIN_LENGTH;
             }
-            if (fin >= 0 && !trim(E, S, p0, i + 1)) fin = QW_FIN_ERROR;
+            if (fin >= 0 && !trim(E, S, p0, i + 1)) fin = SM_FIN_ERROR;
         }
         last = nx;
-        if (fin < 0 && g->yield && *g->yield) fin = QW_FIN_YIELD; // 這一輪的 token 都送出了：模型處理到 nx 之前
+        if (fin < 0 && g->yield && *g->yield) fin = SM_FIN_YIELD; // 這一輪的 token 都送出了：模型處理到 nx 之前
     }
 done:
-    if (!eng_spec_commit(E, S) && fin != QW_FIN_ERROR) fin = QW_FIN_ERROR;
+    if (!eng_spec_commit(E, S) && fin != SM_FIN_ERROR) fin = SM_FIN_ERROR;
     if (spdump) {
         fprintf(spdump, "S %d", np);
         for (int i = np; i < ns; i++) fprintf(spdump, " %d", seq[i]);
@@ -341,7 +341,7 @@ done:
     return fin;
 }
 
-// ---------------------------------------------------------------- 離線測試（同 qwental qw_engine_df_test）
+// ---------------------------------------------------------------- 離線測試（同 qwental sm_engine_df_test）
 static uint16_t f2h(float f) { // FP32 → FP16（就近捨入）
     _Float16 h = (_Float16)f;
     uint16_t u;
@@ -394,7 +394,7 @@ int eng_df_test(eng_df *D, eng *E, const float *feats, const int32_t *toks, int 
     return 0;
 }
 
-#else // !QW_SPEC_QWEN38：Qwen4 的 MTP 推測解碼（drafter 是 Strata 官方 MTP.strata，eng_mtp4.c）
+#else // !SM_SPEC_QWEN38：Qwen4 的 MTP 推測解碼（drafter 是 Strata 官方 MTP.strata，eng_mtp4.c）
 // 一輪（同一個 stream，CPU 只等一次；同 Strata q4-lite 的 SpecDecoder::decode + Q4Mtp::spec_enqueue_wait）：
 //   eng_fwd_async（驗證 [last, d1 … dn]：遞迴狀態不寫回，開頭重放上一輪接受的步數；之後的 hook 把這幾列寫進 MTP 的 KV）
 //   → kops_spec_accept（greedy = 逐一比 argmax）→ eng_mtp4_round（取驗證的第 j 列猜下一輪的 d1，再連續猜到 dK；一個 graph）
@@ -515,7 +515,7 @@ eng_df *eng_df_open(eng *E, char *err, size_t errlen) {
     if (errlen) err[0] = 0;
     if (getenv("QW_NO_MTP")) return NULL;
     const int K = getenv("QW_MTP_K") ? atoi(getenv("QW_MTP_K")) : 3;
-    const double t0 = qw_now();
+    const double t0 = sm_now();
     eng_mtp4 *M = eng_mtp4_open(E, K, err, errlen);
     if (!M) return NULL;
     eng_df *D = calloc(1, sizeof *D);
@@ -532,7 +532,7 @@ eng_df *eng_df_open(eng *E, char *err, size_t errlen) {
     E->mtp = eng_mtp4_feed; // 主模型每次 forward 之後寫 MTP 的 KV
     E->mtp_ctx = M;
     fprintf(stderr, "[engine] MTP drafter：每輪猜 %d 個%s，KV + 工作區 %.2f GB，%.2f 秒\n", eng_mtp4_k(M), D->conf > 0 ? "（依機率截短）" : "", b / 1e9,
-            qw_now() - t0);
+            sm_now() - t0);
     return D;
 }
 void eng_df_close(eng_df *D) {
@@ -570,7 +570,7 @@ void eng_df_end(eng_df *D, eng *E) {
     D->np = 0;
 }
 
-static bool is_stop(const qw_gen *g, int32_t t) {
+static bool is_stop(const sm_gen *g, int32_t t) {
     for (int i = 0; i < g->nstop; i++) if (g->stop[i] == t) return true;
     return false;
 }
@@ -588,8 +588,8 @@ static bool trim(eng *E, eng_slot *S, int p0, int keep) {
     return true;
 }
 
-int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, int32_t first, const qw_gen *g, qw_tok_cb cb, void *ctx,
-                 qw_gen_stats *st, int *got, unsigned long long *rng) {
+int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, int32_t first, const sm_gen *g, sm_tok_cb cb, void *ctx,
+                 sm_gen_stats *st, int *got, unsigned long long *rng) {
     (void)prompt;
     eng_mtp4 *M = D->m;
     const int K = eng_mtp4_k(M);
@@ -609,17 +609,17 @@ int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, 
     adapt A;
     adapt_init(&A, D->cov0);
     adapt_tok(&A, first, V);
-    if (cudaMemcpyAsync(S->rng_d, rng, 8, cudaMemcpyHostToDevice, E->s) != cudaSuccess) { eng_fail("rng"); fin = QW_FIN_ERROR; goto done; }
-    if (!eng_pf_mtp_flush(E)) { fin = QW_FIN_ERROR; goto done; } // prompt 最後一段延後的 MTP KV（第一輪的猜測要讀）
+    if (cudaMemcpyAsync(S->rng_d, rng, 8, cudaMemcpyHostToDevice, E->s) != cudaSuccess) { eng_fail("rng"); fin = SM_FIN_ERROR; goto done; }
+    if (!eng_pf_mtp_flush(E)) { fin = SM_FIN_ERROR; goto done; } // prompt 最後一段延後的 MTP KV（第一輪的猜測要讀）
     if (A.on && eng_mtp4_start(M, E, S, first, np, &ok)) { // 第一輪的猜測：位置 np − 1 的列（token = first）
-        if (!eng_mtp4_report(M, E, 1) || !eng_sync(E)) { fin = QW_FIN_ERROR; goto done; }
+        if (!eng_mtp4_report(M, E, 1) || !eng_sync(E)) { fin = SM_FIN_ERROR; goto done; }
         memcpy(dr, R->dr, sizeof dr);
         memcpy(pr, R->pr, sizeof pr);
         have = 1;
-    } else if (A.on && !ok) { fin = QW_FIN_ERROR; goto done; }
+    } else if (A.on && !ok) { fin = SM_FIN_ERROR; goto done; }
     while (fin < 0) {
         const int p0 = S->pos;
-        if (p0 + MTP4_KMAX + 3 >= E->max_ctx) { fin = QW_FIN_CTX; break; }
+        if (p0 + MTP4_KMAX + 3 >= E->max_ctx) { fin = SM_FIN_CTX; break; }
         int nd = have && A.on ? K : 0;
         if (nd && D->conf > 0) { // 依 top-1 機率累乘截短（至少 1 個）
             float cum = 1;
@@ -632,16 +632,16 @@ int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, 
         eng_seq q = {S, nd + 1, 0};
         if (sstat) cudaEventRecord(ev[0], E->s);
         const bool mtp = A.on; // 這輪跑 MTP（暫停時只驗證 last，j 一定是 0）
-        if (!eng_fwd_async(E, &q, 1, EF_VERIFY | (mtp ? 0 : EF_NOMTP))) { fin = QW_FIN_ERROR; break; }
+        if (!eng_fwd_async(E, &q, 1, EF_VERIFY | (mtp ? 0 : EF_NOMTP))) { fin = SM_FIN_ERROR; break; }
         const int e = kops_spec_accept(E->s, nd, E->logits, E_V, E_V, E->tok_d + 1, kg, S->rng_d, S->sp, mtp ? eng_mtp4_jn(M) : E->jn_d, S->pos_d,
                                        S->hist_d, E->spws);
-        if (e) { eng_fail("kops_spec_accept：%s", kops_err_str(e)); fin = QW_FIN_ERROR; break; }
+        if (e) { eng_fail("kops_spec_accept：%s", kops_err_str(e)); fin = SM_FIN_ERROR; break; }
         if (sstat) cudaEventRecord(ev[1], E->s);
         const mtp4_row row = {0, nd + 1};
         if (mtp ? !eng_mtp4_round(M, E, 1, &S, &row) || !eng_mtp4_report(M, E, 1)
-                : cudaMemcpyAsync(E->jn_h, E->jn_d, 8, cudaMemcpyDeviceToHost, E->s) != cudaSuccess) { fin = QW_FIN_ERROR; break; }
+                : cudaMemcpyAsync(E->jn_h, E->jn_d, 8, cudaMemcpyDeviceToHost, E->s) != cudaSuccess) { fin = SM_FIN_ERROR; break; }
         if (sstat) cudaEventRecord(ev[2], E->s);
-        if (!eng_sync(E)) { fin = QW_FIN_ERROR; break; }
+        if (!eng_sync(E)) { fin = SM_FIN_ERROR; break; }
         if (sstat) {
             float a = 0, b = 0;
             cudaEventElapsedTime(&a, ev[0], ev[1]);
@@ -652,7 +652,7 @@ int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, 
         S->spJ = 0; // 驗證的開頭重放過了
         bool bad = false;
         for (int t = 0; t <= nd; t++) bad |= E->bad_h[t] != 0;
-        if (bad) { S->bad = true; fin = QW_FIN_ERROR; break; }
+        if (bad) { S->bad = true; fin = SM_FIN_ERROR; break; }
         const int j = mtp ? R->j : E->jn_h[0];
         const int32_t nx = mtp ? R->next : E->jn_h[1];
         int32_t win[MTP4_KMAX];
@@ -677,19 +677,19 @@ int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, 
         // 送出 win[0 … j − 1]、nx。在第 i 個停下：模型只該處理 last 與前 i 個（停止 token 不餵、送出的最後一個不餵）
         for (int i = 0; i <= j && fin < 0; i++) {
             const int32_t t = i < j ? win[i] : nx;
-            if (is_stop(g, t)) fin = QW_FIN_STOP;
+            if (is_stop(g, t)) fin = SM_FIN_STOP;
             else {
                 ++*got;
-                if (cb && !cb(ctx, t)) fin = QW_FIN_CALLBACK;
-                else if (*got >= g->max_tokens) fin = QW_FIN_LENGTH;
+                if (cb && !cb(ctx, t)) fin = SM_FIN_CALLBACK;
+                else if (*got >= g->max_tokens) fin = SM_FIN_LENGTH;
             }
-            if (fin >= 0 && !trim(E, S, p0, i + 1)) fin = QW_FIN_ERROR;
+            if (fin >= 0 && !trim(E, S, p0, i + 1)) fin = SM_FIN_ERROR;
         }
         last = nx;
-        if (fin < 0 && g->yield && *g->yield) fin = QW_FIN_YIELD;
+        if (fin < 0 && g->yield && *g->yield) fin = SM_FIN_YIELD;
     }
 done:
-    if (!eng_spec_commit(E, S) && fin != QW_FIN_ERROR) fin = QW_FIN_ERROR;
+    if (!eng_spec_commit(E, S) && fin != SM_FIN_ERROR) fin = SM_FIN_ERROR;
     if (sstat && st->rounds) {
         const int mr = st->rounds - A.pr, mt = *got - A.pr;
         int ndr = 0;
@@ -723,7 +723,7 @@ static float par_cost(int B, int R) {
     return 16.1f + 1.043f * B + 0.1937f * (float)E_E * (1.f - powf(1.f - 16.f / E_E, rx)) + 0.905f * R;
 }
 
-// 不推測的一輪：一起 decode 一步（qw_engine_par_decode：多序列的 kernel、graph；hook 照寫 MTP 的 KV）的 GPU 時間（ms，GB10 實測擬合：dcec8b9 的
+// 不推測的一輪：一起 decode 一步（sm_engine_par_decode：多序列的 kernel、graph；hook 照寫 MTP 的 KV）的 GPU 時間（ms，GB10 實測擬合：dcec8b9 的
 // QW_PAR，tests/par_prompts.sh 的前 B 個 prompt 各 128 個 token，B = 1 … 64 共 11 點，誤差 max 1.6%；形狀同 par_cost）。
 // 並發 MTP 深度 0 的一輪（par_cost(B, B)）比它多：draft head（B = 8 … 64：6.1 … 10.8 ms）與驗證的 forward 本身（驗證走多序列的 kernel
 // 之後剩 hook、待重放緩衝區、沒有 graph：1.0 … 2.1 ms；之前每個 slot 各自 launch 時 3.6 … 23.2 ms）
@@ -833,7 +833,7 @@ int eng_spec_par(eng_df *D, eng *E, eng_slot *const *sv, const int32_t *last, in
         D->pr0[i] = rows[i].r0;
         D->pn[i] = 0;
         S->spJ = 0; // 驗證的開頭重放過了
-        S->last = qw_now();
+        S->last = sm_now();
         bool bad = false;
         for (int t = 0; t < rows[i].n; t++) bad |= E->bad_h[rows[i].r0 + t] != 0;
         if (bad) { S->bad = true; nout[i] = 0; P->nd = 0; continue; }

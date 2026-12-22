@@ -28,7 +28,7 @@ static const char SRC[] = {
 typedef unsigned u32;
 typedef struct { u32 N, K, ldx, ldy, flags; } mv_args;
 typedef struct { u32 T, N, K, ldy, flags, pad; uint64_t stride; } mm_args;
-static qw_gpu *G;
+static sm_gpu *G;
 static int fails;
 
 static uint64_t rs = 88172645463325252ull;
@@ -38,24 +38,24 @@ static float gau(double s) { return (float)(s * sqrt(-2 * log(1 - uni())) * cos(
 static double sig(double x) { return 1 / (1 + exp(-x)); }
 static double silu(double x) { return x * sig(x); }
 
-static qw_buf mk(size_t n) {
-    qw_buf b;
-    if (!qw_buf_new(G, n, &b)) { fprintf(stderr, "配置 %zu 位元組失敗\n", n); exit(1); }
+static sm_buf mk(size_t n) {
+    sm_buf b;
+    if (!sm_buf_new(G, n, &b)) { fprintf(stderr, "配置 %zu 位元組失敗\n", n); exit(1); }
     memset(b.ptr, 0, n);
     return b;
 }
-static qw_buf mkf(size_t n, double s) {
-    qw_buf b = mk(n * 4);
+static sm_buf mkf(size_t n, double s) {
+    sm_buf b = mk(n * 4);
     for (size_t i = 0; i < n; i++) ((float *)b.ptr)[i] = gau(s);
     return b;
 }
-static qw_buf mknorm(size_t n) { // norm 權重：1 附近
-    qw_buf b = mk(n * 4);
+static sm_buf mknorm(size_t n) { // norm 權重：1 附近
+    sm_buf b = mk(n * 4);
     for (size_t i = 0; i < n; i++) ((float *)b.ptr)[i] = 1 + gau(0.2);
     return b;
 }
-static qw_buf mkq8(size_t rows, u32 K, double s) {
-    qw_buf b = mk(rows * (K / 32) * 34);
+static sm_buf mkq8(size_t rows, u32 K, double s) {
+    sm_buf b = mk(rows * (K / 32) * 34);
     uint8_t *p = b.ptr;
     for (size_t i = 0; i < rows * (K / 32); i++, p += 34) {
         const _Float16 d = (_Float16)(s / 60 * (0.5 + uni()));
@@ -75,8 +75,8 @@ static double bf(const void *p, size_t i) {
     memcpy(&f, &u, 4);
     return f;
 }
-static qw_buf mkbf(size_t n, double s) {
-    qw_buf b = mk(n * 2);
+static sm_buf mkbf(size_t n, double s) {
+    sm_buf b = mk(n * 2);
     for (size_t i = 0; i < n; i++) ((uint16_t *)b.ptr)[i] = f2bf(gau(s));
     return b;
 }
@@ -89,25 +89,25 @@ static double q8(const void *w, u32 K, size_t row, u32 k) {
 #define FP(b) ((float *)(b).ptr)
 #define HP(b) ((_Float16 *)(b).ptr)
 
-static qw_batch *B;
+static sm_batch *B;
 static void K_(const char *name) {
-    qw_kernel *k = qw_kernel_get(G, name);
+    sm_kernel *k = sm_kernel_get(G, name);
     if (!k) { fprintf(stderr, "沒有 kernel %s\n", name); exit(1); }
-    qw_batch_kernel(B, k);
+    sm_batch_kernel(B, k);
 }
 // 依序綁 buffer 0 … n−1（NULL：跳過）
 #define RUN(name, gx, gy, gz, tx, setb, ...)                                                    \
     do {                                                                                        \
-        const qw_buf *bs[] = {__VA_ARGS__};                                                     \
-        B = qw_batch_begin(G, false);                                                           \
+        const sm_buf *bs[] = {__VA_ARGS__};                                                     \
+        B = sm_batch_begin(G, false);                                                           \
         K_(name);                                                                               \
         for (unsigned i = 0; i < sizeof bs / sizeof *bs; i++)                                   \
-            if (bs[i]) qw_batch_buf(B, i, bs[i], 0);                                            \
+            if (bs[i]) sm_batch_buf(B, i, bs[i], 0);                                            \
         setb;                                                                                   \
-        qw_batch_dispatch(B, gx, gy, gz, tx, 1, 1);                                             \
-        if (qw_batch_end(B) < 0) { printf("%-16s GPU 執行失敗\n", name); fails++; exit(1); }     \
+        sm_batch_dispatch(B, gx, gy, gz, tx, 1, 1);                                             \
+        if (sm_batch_end(B) < 0) { printf("%-16s GPU 執行失敗\n", name); fails++; exit(1); }     \
     } while (0)
-#define BY(i, v) qw_batch_bytes(B, i, &(v), sizeof(v))
+#define BY(i, v) sm_batch_bytes(B, i, &(v), sizeof(v))
 
 static void cmp(const char *name, const float *y, const double *r, size_t n, double tol) {
     double mx = 0, ss = 0;
@@ -132,7 +132,7 @@ static double *D_(size_t n) { return calloc(n, sizeof(double)); }
 // ---------------------------------------------------------------- dense
 static void one_mv(const char *label, const char *kn, u32 N, u32 K, u32 flags, int isbf) {
     const u32 T = 3, per = K == 512 ? 64 : 32;
-    qw_buf W = isbf ? mkbf((size_t)N * K, 0.02) : mkq8(N, K, 0.02), x = mkf(T * K, 1), y = mkf(T * N, 0.5), y1 = mk(T * N * 4), sc = mkf(T, 1);
+    sm_buf W = isbf ? mkbf((size_t)N * K, 0.02) : mkq8(N, K, 0.02), x = mkf(T * K, 1), y = mkf(T * N, 0.5), y1 = mk(T * N * 4), sc = mkf(T, 1);
     double *r = D_(T * N);
     for (u32 t = 0; t < T; t++)
         for (u32 n = 0; n < N; n++) {
@@ -145,11 +145,11 @@ static void one_mv(const char *label, const char *kn, u32 N, u32 K, u32 flags, i
     mv_args a = {N, K, K, N, flags};
     RUN(kn, (N + per - 1) / per, T, 1, 256, BY(3, a), &W, &x, &y, NULL, &sc);
     cmp(label, FP(y), r, T * N, 2e-5);
-    B = qw_batch_begin(G, false); // 只算第 2 個 token
+    B = sm_batch_begin(G, false); // 只算第 2 個 token
     K_(kn);
-    qw_batch_buf(B, 0, &W, 0); qw_batch_buf(B, 1, &x, 2 * K * 4); qw_batch_buf(B, 2, &y1, 2 * N * 4); BY(3, a); qw_batch_buf(B, 4, &sc, 8);
-    qw_batch_dispatch(B, (N + per - 1) / per, 1, 1, 256, 1, 1);
-    qw_batch_end(B);
+    sm_batch_buf(B, 0, &W, 0); sm_batch_buf(B, 1, &x, 2 * K * 4); sm_batch_buf(B, 2, &y1, 2 * N * 4); BY(3, a); sm_batch_buf(B, 4, &sc, 8);
+    sm_batch_dispatch(B, (N + per - 1) / per, 1, 1, 256, 1, 1);
+    sm_batch_end(B);
     same("  逐位元（單獨一個 token）", !memcmp(FP(y) + 2 * N, FP(y1) + 2 * N, N * 4));
     free(r);
 }
@@ -160,22 +160,22 @@ static void t_dense(void) {
     one_mv("q4_q8_mv512 2048x512 scale", "q4_q8_mv512", 2048, 512, 2, 0);
     one_mv("q4_bf_mv 257x2048", "q4_bf_mv", 257, 2048, 0, 1);
     const u32 T = 3;
-    qw_buf g = mkf(T * 512, 2), u = mkf(T * 512, 1), y = mk(T * 2048);
+    sm_buf g = mkf(T * 512, 2), u = mkf(T * 512, 1), y = mk(T * 2048);
     double *r = D_(T * 8192);
     for (u32 i = 0; i < T * 512; i++) r[i] = silu(FP(g)[i]) * FP(u)[i];
     RUN("q4_silu_mul", T * 4, 1, 1, 32, , &g, &u, &y);
     cmp("q4_silu_mul", FP(y), r, T * 512, 2e-6);
-    qw_buf W = mkq8(100, 2048, 1), tok = mk(16), h = mk(T * 32768);
+    sm_buf W = mkq8(100, 2048, 1), tok = mk(16), h = mk(T * 32768);
     const int tk[3] = {99, 0, 37};
     memcpy(tok.ptr, tk, 12);
     for (u32 i = 0; i < T * 8192; i++) r[i] = q8(W.ptr, 2048, (size_t)tk[i / 8192], i % 2048);
     RUN("q4_embed", 1, T, 1, 64, , &W, &tok, &h);
     cmp("q4_embed", FP(h), r, T * 8192, 1e-6);
-    qw_buf out = mkf(T * 2048, 1), raw = mkf(T * 4, 4);
+    sm_buf out = mkf(T * 2048, 1), raw = mkf(T * 4, 4);
     for (u32 i = 0; i < T * 8192; i++) r[i] = FP(h)[i] + (double)FP(out)[i / 8192 * 2048 + i % 2048] * 2 * sig(FP(raw)[i / 2048] / 4);
     RUN("q4_resid", 4, 4, T, 128, , &h, &out, &raw);
     cmp("q4_resid", FP(h), r, T * 8192, 2e-6);
-    qw_buf bad = mk(16);
+    sm_buf bad = mk(16);
     const u32 ld4 = 512;
     FP(out)[2048 + 77] = NAN;
     FP(out)[4096 + 2047] = -INFINITY;
@@ -184,10 +184,10 @@ static void t_dense(void) {
 }
 
 // ---------------------------------------------------------------- hyper-connection
-static qw_buf mm_pad(u32 rows, u32 K) { return mk((size_t)((rows + 63) / 64 * 64 + 64) * K * 2); }
+static sm_buf mm_pad(u32 rows, u32 K) { return mk((size_t)((rows + 63) / 64 * 64 + 64) * K * 2); }
 static void t_hc(void) {
     const u32 T = 3;
-    qw_buf h = mkf(T * 8192, 3), h2 = mk(T * 32768), out = mkf(T * 2048, 1), raw = mkf(T * 4, 4), nm = mknorm(8192), Wdi = mkbf(260 * 8192, 0.02),
+    sm_buf h = mkf(T * 8192, 3), h2 = mk(T * 32768), out = mkf(T * 2048, 1), raw = mkf(T * 4, 4), nm = mknorm(8192), Wdi = mkbf(260 * 8192, 0.02),
            Wu = mkbf(8192 * 256, 0.1), part = mk(T * 1040 * 4), rstd = mk(T * 16), ro = mk(T * 16), x = mk(T * 8192);
     memcpy(h2.ptr, h.ptr, T * 32768);
     double *hr = D_(T * 8192), *hn = D_(T * 8192), *tr = D_(T * 260), *rr = D_(T * 4), *xr = D_(T * 2048);
@@ -217,7 +217,7 @@ static void t_hc(void) {
     cmp("q4_hc_down+up：inject", FP(ro), rr, T * 4, 2e-5);
     cmp("q4_hc_down+up：x", FP(x), xr, T * 2048, 2e-5);
     // prefill 版：同一組輸入
-    qw_buf hnb = mm_pad(T, 8192), d = mm_pad(T, 256), trb = mk(T * 260 * 4), ub = mk(T * 32768), ro2 = mk(T * 16), x2 = mk(T * 8192);
+    sm_buf hnb = mm_pad(T, 8192), d = mm_pad(T, 256), trb = mk(T * 260 * 4), ub = mk(T * 32768), ro2 = mk(T * 16), x2 = mk(T * 8192);
     RUN("q4_hc_pre", 4, T, 1, 256, BY(5, a), &h2, &out, &raw, &nm, &hnb);
     mm_args m1 = {T, 260, 8192, 260, 0, 0, 0}, m2 = {T, 8192, 256, 8192, 0, 0, 0};
     const u32 ldt = 260;
@@ -233,7 +233,7 @@ static void t_hc(void) {
 // ---------------------------------------------------------------- DeltaNet
 static void t_gdn(void) {
     const u32 T = 3, one = 1;
-    qw_buf qkv = mkf(T * 8192, 1), cw = mkf(8192 * 4, 0.5), st = mkf(3 * 8192, 1), st1 = mk(3 * 32768), cv = mk(T * 32768), cv1 = mk(T * 32768);
+    sm_buf qkv = mkf(T * 8192, 1), cw = mkf(8192 * 4, 0.5), st = mkf(3 * 8192, 1), st1 = mk(3 * 32768), cv = mk(T * 32768), cv1 = mk(T * 32768);
     memcpy(st1.ptr, st.ptr, 3 * 32768);
     double *r = D_(T * 8192);
     for (u32 g = 0; g < 8192; g++)
@@ -244,7 +244,7 @@ static void t_gdn(void) {
         }
     RUN("q4_gdn_conv", 64, 1, 1, 128, BY(4, T), &qkv, &cw, &st, &cv);
     cmp("q4_gdn_conv", FP(cv), r, T * 8192, 2e-6);
-    qw_buf ab = mkf(T * 64, 5), an = mk(128), dt = mkf(32, 2), gab = mk(T * 256);
+    sm_buf ab = mkf(T * 64, 5), an = mk(128), dt = mkf(32, 2), gab = mk(T * 256);
     for (u32 j = 0; j < 32; j++) FP(an)[j] = -(float)exp(gau(1) - 2);
     FP(ab)[0] = 30; FP(ab)[1] = -25; FP(ab)[2] = -FP(dt)[2]; // softplus 的三段
     double *gr = D_(T * 64);
@@ -260,7 +260,7 @@ static void t_gdn(void) {
     for (u32 i = 0; i < T * 64; i++) relmax = fmax(relmax, fabs(FP(gab)[i] / gr[i] - 1));
     printf("  逐元素相對誤差最大 %.2e\n", relmax);
     same("q4_gdn_gate 逐元素相對誤差 < 1e-5", relmax < 1e-5);
-    qw_buf S = mkf(32 * 16384, 0.1), S1 = mk(32 * 65536), o = mk(T * 16384), o1 = mk(T * 16384), z = mkf(T * 4096, 1), nw = mknorm(128), gy = mk(T * 16384);
+    sm_buf S = mkf(32 * 16384, 0.1), S1 = mk(32 * 65536), o = mk(T * 16384), o1 = mk(T * 16384), z = mkf(T * 4096, 1), nw = mknorm(128), gy = mk(T * 16384);
     memcpy(S1.ptr, S.ptr, 32 * 65536);
     double *Sr = D_(32 * 16384), *or = D_(T * 4096), *yr = D_(T * 4096);
     for (u32 i = 0; i < 32 * 16384; i++) Sr[i] = FP(S)[i];
@@ -286,14 +286,14 @@ static void t_gdn(void) {
     RUN("q4_gdn_out", 4, T, 1, 256, , &o, &z, &nw, &gy);
     cmp("q4_gdn_out", FP(gy), yr, T * 4096, 2e-5);
     for (u32 t = 0; t < T; t++) { // 一次一個 token
-        B = qw_batch_begin(G, false);
+        B = sm_batch_begin(G, false);
         K_("q4_gdn_conv");
-        qw_batch_buf(B, 0, &qkv, t * 32768); qw_batch_buf(B, 1, &cw, 0); qw_batch_buf(B, 2, &st1, 0); qw_batch_buf(B, 3, &cv1, t * 32768); BY(4, one);
-        qw_batch_dispatch(B, 64, 1, 1, 128, 1, 1);
+        sm_batch_buf(B, 0, &qkv, t * 32768); sm_batch_buf(B, 1, &cw, 0); sm_batch_buf(B, 2, &st1, 0); sm_batch_buf(B, 3, &cv1, t * 32768); BY(4, one);
+        sm_batch_dispatch(B, 64, 1, 1, 128, 1, 1);
         K_("q4_gdn_step");
-        qw_batch_buf(B, 0, &cv1, t * 32768); qw_batch_buf(B, 1, &gab, t * 256); qw_batch_buf(B, 2, &S1, 0); qw_batch_buf(B, 3, &o1, t * 16384); BY(4, one);
-        qw_batch_dispatch(B, 32, 4, 1, 256, 1, 1);
-        qw_batch_end(B);
+        sm_batch_buf(B, 0, &cv1, t * 32768); sm_batch_buf(B, 1, &gab, t * 256); sm_batch_buf(B, 2, &S1, 0); sm_batch_buf(B, 3, &o1, t * 16384); BY(4, one);
+        sm_batch_dispatch(B, 32, 4, 1, 256, 1, 1);
+        sm_batch_end(B);
     }
     same("  逐位元（3 個一次 = 一次 1 個）", !memcmp(cv.ptr, cv1.ptr, T * 32768) && !memcmp(st.ptr, st1.ptr, 3 * 32768) &&
                                                    !memcmp(S.ptr, S1.ptr, 32 * 65536) && !memcmp(o.ptr, o1.ptr, T * 16384));
@@ -306,7 +306,7 @@ static void t_ple(void) {
     uint64_t n = 0;
     for (u32 h = 0; h < 16; h++) { a.size[h] = 101 + 2 * h; a.off[h] = n; n += a.size[h]; }
     a.nrows = n;
-    qw_buf tab = mkq8(n, 128, 1), hist = mk(64), e = mk(T * 8192);
+    sm_buf tab = mkq8(n, 128, 1), hist = mk(64), e = mk(T * 8192);
     const int hv[8] = {7, 7, 248000, 12345, 7, 99, 100, 101}; // 兩個 EOS、位置 0…5（位置 2 是 EOS：之後的 n-gram 要切斷）
     memcpy(hist.ptr, hv, 32);
     double *r = D_(T * 2048);
@@ -320,7 +320,7 @@ static void t_ple(void) {
         }
     RUN("q4_ple_gather", 1, T, 1, 64, BY(3, a), &tab, &hist, &e);
     cmp("q4_ple_gather", FP(e), r, T * 2048, 1e-6);
-    qw_buf h = mkf(T * 8192, 2), key = mkf(T * 8192, 1), val = mkf(T * 2048, 1), nk = mknorm(8192), nq = mknorm(8192), nc = mknorm(8192), cn = mk(T * 32768),
+    sm_buf h = mkf(T * 8192, 2), key = mkf(T * 8192, 1), val = mkf(T * 2048, 1), nk = mknorm(8192), nq = mknorm(8192), nc = mknorm(8192), cn = mk(T * 32768),
            cw = mkf(8192 * 4, 0.5), st = mkf(9 * 8192, 1);
     double *hr = D_(T * 8192), *cr = D_(T * 8192);
     for (u32 t = 0; t < T; t++)
@@ -360,7 +360,7 @@ static void t_ple(void) {
 }
 
 // ---------------------------------------------------------------- MoE（12 個 expert 的合成權重；qwenark 的 slab 佈局）
-static void moe_ref(const qw_buf *W, uint64_t slab, const float *x, u32 e, double *A, double *P) {
+static void moe_ref(const sm_buf *W, uint64_t slab, const float *x, u32 e, double *A, double *P) {
     const uint8_t *w = (const uint8_t *)W->ptr + e * slab;
     for (u32 j = 0; j < 512; j++) {
         double g = 0, u = 0;
@@ -375,14 +375,14 @@ static void moe_ref(const qw_buf *W, uint64_t slab, const float *x, u32 e, doubl
 static void t_moe(void) {
     const u32 T = 100, NE = 12, P = T * 8; // T > 64：一個 expert 會超過 64 列，要切成兩塊
     const uint64_t slab = 1024 * 2176 + 2048 * 544;
-    qw_buf W = mk(NE * slab), lg = mkf(T * 257, 1), ids = mk(P * 4), w8 = mk(P * 4), sg = mk(T * 4), x = mkf(T * 2048, 1), A = mk(P * 2048), Pb = mk(P * 8192),
+    sm_buf W = mk(NE * slab), lg = mkf(T * 257, 1), ids = mk(P * 4), w8 = mk(P * 4), sg = mk(T * 4), x = mkf(T * 2048, 1), A = mk(P * 2048), Pb = mk(P * 8192),
            out = mkf(T * 2048, 0.1), out2 = mk(T * 8192);
     memcpy(out2.ptr, out.ptr, T * 8192);
     for (u32 e = 0; e < NE; e++) {
-        qw_buf a = mkq8(1024, 2048, 0.02), b = mkq8(2048, 512, 0.05);
+        sm_buf a = mkq8(1024, 2048, 0.02), b = mkq8(2048, 512, 0.05);
         memcpy((char *)W.ptr + e * slab, a.ptr, 1024 * 2176);
         memcpy((char *)W.ptr + e * slab + 1024 * 2176, b.ptr, 2048 * 544);
-        qw_buf_free(&a); qw_buf_free(&b);
+        sm_buf_free(&a); sm_buf_free(&b);
     }
     for (u32 t = 2; t < T; t++) for (u32 e = 0; e < NE; e++) FP(lg)[t * 257 + e] += 20; // 第 0、1 列測全部 256 個，其餘落在有權重的 12 個
     FP(lg)[257 + 200] = FP(lg)[257 + 31] = FP(lg)[257 + 32] = FP(lg)[257 + 3] = 9; // 同值：編號小的先
@@ -415,23 +415,23 @@ static void t_moe(void) {
             for (u32 k = 0; k < 8; k++) orf[t * 2048 + i] += FP(w8)[t * 8 + k] * Pr[(t * 8 + k) * 2048 + i];
         }
     // decode 路徑，2 個 token
-    B = qw_batch_begin(G, false);
+    B = sm_batch_begin(G, false);
     K_("q4_moe_gu");
-    qw_batch_buf(B, 0, &W, 0); qw_batch_buf(B, 1, &W, 512 * 2176); qw_batch_buf(B, 2, &x, 0); qw_batch_buf(B, 3, &ids, 0); qw_batch_buf(B, 4, &A, 0); BY(5, slab);
-    qw_batch_dispatch(B, 32, 16, 1, 256, 1, 1);
+    sm_batch_buf(B, 0, &W, 0); sm_batch_buf(B, 1, &W, 512 * 2176); sm_batch_buf(B, 2, &x, 0); sm_batch_buf(B, 3, &ids, 0); sm_batch_buf(B, 4, &A, 0); BY(5, slab);
+    sm_batch_dispatch(B, 32, 16, 1, 256, 1, 1);
     K_("q4_moe_dn");
-    qw_batch_buf(B, 0, &W, 1024 * 2176); qw_batch_buf(B, 1, &A, 0); qw_batch_buf(B, 2, &ids, 0); qw_batch_buf(B, 3, &Pb, 0); BY(4, slab);
-    qw_batch_dispatch(B, 32, 16, 1, 256, 1, 1);
+    sm_batch_buf(B, 0, &W, 1024 * 2176); sm_batch_buf(B, 1, &A, 0); sm_batch_buf(B, 2, &ids, 0); sm_batch_buf(B, 3, &Pb, 0); BY(4, slab);
+    sm_batch_dispatch(B, 32, 16, 1, 256, 1, 1);
     K_("q4_moe_cmb");
-    qw_batch_buf(B, 0, &Pb, 0); qw_batch_buf(B, 1, &w8, 0); qw_batch_buf(B, 2, &out, 0);
-    qw_batch_dispatch(B, 16, 2, 1, 32, 1, 1);
-    qw_batch_end(B);
+    sm_batch_buf(B, 0, &Pb, 0); sm_batch_buf(B, 1, &w8, 0); sm_batch_buf(B, 2, &out, 0);
+    sm_batch_dispatch(B, 16, 2, 1, 32, 1, 1);
+    sm_batch_end(B);
     cmp("q4_moe_gu", FP(A), Ar, 16 * 512, 2e-5);
     cmp("q4_moe_dn", FP(Pb), Pr, 16 * 2048, 2e-5);
     cmp("q4_moe_cmb", FP(out), orf, 2 * 2048, 2e-5);
     // prefill 路徑：分組 → 每個 expert 一次 GEMM
     const u32 nt = P / 64 + 256, K1 = 2048, K2 = 512;
-    qw_buf ord = mk(P * 4), rank = mk(P * 4), tl = mk(nt * 16), X = mm_pad(T, 2048), sx = mk(T * 4), Xg = mm_pad(P, 2048), sxg = mk(P * 4), Ag = mk(P * 2048),
+    sm_buf ord = mk(P * 4), rank = mk(P * 4), tl = mk(nt * 16), X = mm_pad(T, 2048), sx = mk(T * 4), Xg = mm_pad(P, 2048), sxg = mk(P * 4), Ag = mk(P * 2048),
            Ah = mm_pad(P, 512), sa = mk(P * 4), Pg = mk(P * 8192);
     RUN("q4_moe_sort", 1, 1, 1, 256, BY(4, P), &ids, &ord, &rank, &tl);
     const u32 *od = ord.ptr, *rk = rank.ptr, (*tt)[4] = tl.ptr;
@@ -447,17 +447,17 @@ static void t_moe(void) {
     RUN("q4_mm_in", T, 1, 1, 256, BY(4, K1), &x, &x, &X, &sx);
     RUN("q4_moe_gather", 16, P, 1, 32, , &X, &sx, &ord, &Xg, &sxg);
     mm_args m1 = {P, 512, 2048, 512, 0, 0, slab}, m2 = {P, 2048, 512, 2048, 0, 0, slab};
-    B = qw_batch_begin(G, false);
+    B = sm_batch_begin(G, false);
     K_("q4_moe_mm_gu");
-    qw_batch_buf(B, 0, &Xg, 0); qw_batch_buf(B, 1, &W, 0); qw_batch_buf(B, 2, &W, 512 * 2176); qw_batch_buf(B, 3, &Ag, 0); BY(4, m1); qw_batch_buf(B, 5, &sxg, 0); qw_batch_buf(B, 6, &tl, 0);
-    qw_batch_dispatch(B, 8, nt, 1, 128, 1, 1);
-    qw_batch_end(B);
+    sm_batch_buf(B, 0, &Xg, 0); sm_batch_buf(B, 1, &W, 0); sm_batch_buf(B, 2, &W, 512 * 2176); sm_batch_buf(B, 3, &Ag, 0); BY(4, m1); sm_batch_buf(B, 5, &sxg, 0); sm_batch_buf(B, 6, &tl, 0);
+    sm_batch_dispatch(B, 8, nt, 1, 128, 1, 1);
+    sm_batch_end(B);
     RUN("q4_mm_in", P, 1, 1, 256, BY(4, K2), &Ag, &Ag, &Ah, &sa);
-    B = qw_batch_begin(G, false);
+    B = sm_batch_begin(G, false);
     K_("q4_moe_mm_dn");
-    qw_batch_buf(B, 0, &Ah, 0); qw_batch_buf(B, 1, &W, 1024 * 2176); qw_batch_buf(B, 3, &Pg, 0); BY(4, m2); qw_batch_buf(B, 5, &sa, 0); qw_batch_buf(B, 6, &tl, 0);
-    qw_batch_dispatch(B, 32, nt, 1, 128, 1, 1);
-    qw_batch_end(B);
+    sm_batch_buf(B, 0, &Ah, 0); sm_batch_buf(B, 1, &W, 1024 * 2176); sm_batch_buf(B, 3, &Pg, 0); BY(4, m2); sm_batch_buf(B, 5, &sa, 0); sm_batch_buf(B, 6, &tl, 0);
+    sm_batch_dispatch(B, 32, nt, 1, 128, 1, 1);
+    sm_batch_end(B);
     RUN("q4_moe_scatter", 16, T, 1, 32, , &Pg, &w8, &out2, &rank);
     double *Agr = D_(P * 512);
     for (u32 p = 0; p < P; p++) memcpy(Agr + p * 512, Ar + od[p] * 512, 512 * 8);
@@ -482,20 +482,20 @@ static void nrope(const double *x, u32 n, const float *w, u32 pos, double *o) {
 static void attn_at(u32 pos, u32 T, int dup) {
     printf("-- 位置 %u 起 %u 個 token\n", pos, T);
     const u32 cap = (pos + T + 63) / 64 * 64;
-    qw_buf qg = mkf(T * 8192, 1), kin = mkf(T * 512, 1), vin = mkf(T * 512, 1), iqk = mkf(T * 640, 1), qn = mknorm(256), kn = mknorm(256), iqn = mknorm(128),
+    sm_buf qg = mkf(T * 8192, 1), kin = mkf(T * 512, 1), vin = mkf(T * 512, 1), iqk = mkf(T * 640, 1), qn = mknorm(256), kn = mknorm(256), iqn = mknorm(128),
            ikn = mknorm(128), K = mk(cap * 1024), V = mk(cap * 1024), rk = mk(cap * 256), kb = mk(cap / 4 * 256), q = mk(T * 16384), iq = mk(T * 2048);
     for (u32 i = 0; i < pos * 512; i++) { HP(K)[i] = (_Float16)gau(1); HP(V)[i] = (_Float16)gau(1); }
     for (u32 i = 0; i < pos * 128; i++) ((uint16_t *)rk.ptr)[i] = f2bf(gau(1));
     for (u32 n = 0; n < pos / 4; n++)
         for (u32 i = 0; i < 128; i++) HP(kb)[n * 128 + i] = dup && n >= 100 ? HP(kb)[(n - 100) * 128 + i] : (_Float16)gau(1); // 週期 100：第 512 名附近一堆同分
     const u32 a[2] = {pos, cap / 4};
-    B = qw_batch_begin(G, false);
+    B = sm_batch_begin(G, false);
     K_("q4_attn_prep");
-    const qw_buf *bs[] = {&qg, &kin, &vin, &iqk, &qn, &kn, &iqn, &ikn, &K, &V, &rk, &kb, &q, &iq};
-    for (u32 i = 0; i < 14; i++) qw_batch_buf(B, i, bs[i], 0);
+    const sm_buf *bs[] = {&qg, &kin, &vin, &iqk, &qn, &kn, &iqn, &ikn, &K, &V, &rk, &kb, &q, &iq};
+    for (u32 i = 0; i < 14; i++) sm_batch_buf(B, i, bs[i], 0);
     BY(14, a);
-    qw_batch_dispatch(B, 23, T, 1, 256, 1, 1);
-    qw_batch_end(B);
+    sm_batch_dispatch(B, 23, T, 1, 256, 1, 1);
+    sm_batch_end(B);
     double *qr = D_(T * 4096), *kr = D_(T * 512), *ir = D_(T * 512), tmp[256];
     float *kg = malloc(T * 2048), kbg[128 * 8];
     double kbr[128 * 8];
@@ -524,7 +524,7 @@ static void attn_at(u32 pos, u32 T, int dup) {
     cmp("q4_attn_prep：indexer q", FP(iq), ir, T * 512, 1e-5);
     same("q4_attn_prep：V、raw k 逐位元", okv);
     if (nkb) cmp("q4_attn_prep：區塊 key（FP16）", kbg, kbr, nkb * 128, 5e-3);
-    qw_buf sc = mk(T * a[1] * 4), sel = mk(T * 2048), part = mk((size_t)T * 256 * 260 * 4), y = mk(T * 16384);
+    sm_buf sc = mk(T * a[1] * 4), sel = mk(T * 2048), part = mk((size_t)T * 256 * 260 * 4), y = mk(T * 16384);
     const u32 last = pos + T;
     if (last > 2048) {
         RUN("q4_qsa_score", (last / 4 + 7) / 8, T, 1, 256, BY(3, a), &iq, &kb, &sc);
@@ -591,7 +591,7 @@ static void t_attn(void) {
 
 // ---------------------------------------------------------------- GEMM
 static void one_mm(const char *label, const char *kn, u32 T, u32 N, u32 K, u32 flags, int isbf) {
-    qw_buf W = isbf ? mkbf((size_t)N * K, 0.02) : mkq8(N, K, 0.02), x = mkf(T * K, 5), X = mm_pad(T, K), sx = mk(T * 4), y = mkf(T * N, 0.5), sc = mkf(T, 1);
+    sm_buf W = isbf ? mkbf((size_t)N * K, 0.02) : mkq8(N, K, 0.02), x = mkf(T * K, 5), X = mm_pad(T, K), sx = mk(T * 4), y = mkf(T * N, 0.5), sc = mkf(T, 1);
     double *r = D_(T * N);
     for (u32 t = 0; t < T; t++)
         for (u32 n = 0; n < N; n++) {
@@ -614,13 +614,13 @@ static void t_mm(void) {
 
 int main(int argc, char **argv) {
     static const struct { const char *n; void (*f)(void); } T[] = {{"dense", t_dense}, {"hc", t_hc}, {"gdn", t_gdn}, {"ple", t_ple}, {"moe", t_moe}, {"attn", t_attn}, {"mm", t_mm}};
-    G = qw_gpu_open();
+    G = sm_gpu_open();
     if (!G) return 1;
     static char err[16384];
-    if (!qw_gpu_compile(G, SRC, sizeof SRC, err, sizeof err)) { fprintf(stderr, "編譯失敗：%s\n", err); return 1; }
+    if (!sm_gpu_compile(G, SRC, sizeof SRC, err, sizeof err)) { fprintf(stderr, "編譯失敗：%s\n", err); return 1; }
     for (unsigned i = 0; i < sizeof T / sizeof *T; i++)
         if (argc == 2 && !strcmp(argv[1], T[i].n)) {
-            printf("== %s（%s）\n", T[i].n, qw_gpu_name(G));
+            printf("== %s（%s）\n", T[i].n, sm_gpu_name(G));
             T[i].f();
             printf("%s：%d 項失敗\n", T[i].n, fails);
             return fails != 0;

@@ -22,7 +22,7 @@ typedef struct {
     int32_t id;
 } special;
 
-struct qw_tok {
+struct sm_tok {
     int nvocab;
     char **str;    // id → byte-level 字串（UTF-8）
     int *slen;
@@ -45,7 +45,7 @@ static uint64_t fnv(const char *s, int n) {
     return h;
 }
 
-static int32_t str_find(const qw_tok *t, const char *s, int n) {
+static int32_t str_find(const sm_tok *t, const char *s, int n) {
     size_t i = fnv(s, n) & (t->shcap - 1);
     for (;; i = (i + 1) & (t->shcap - 1)) {
         const int32_t id = t->sh[i];
@@ -54,7 +54,7 @@ static int32_t str_find(const qw_tok *t, const char *s, int n) {
     }
 }
 
-static void str_put(qw_tok *t, int32_t id) {
+static void str_put(sm_tok *t, int32_t id) {
     size_t i = fnv(t->str[id], t->slen[id]) & (t->shcap - 1);
     while (t->sh[i] >= 0) i = (i + 1) & (t->shcap - 1);
     t->sh[i] = id;
@@ -67,7 +67,7 @@ static uint64_t mix64(uint64_t x) {
     return x;
 }
 
-static const merge_ent *merge_find(const qw_tok *t, int32_t a, int32_t b) {
+static const merge_ent *merge_find(const sm_tok *t, int32_t a, int32_t b) {
     const uint64_t key = ((uint64_t)(uint32_t)a << 32 | (uint32_t)b) + 1;
     size_t i = mix64(key) & (t->mhcap - 1);
     for (;; i = (i + 1) & (t->mhcap - 1)) {
@@ -149,7 +149,7 @@ static void byte_map(uint32_t *b2c) {
 }
 
 // 一條 merge「a b」（第 rank 條）加進表
-static void merge_add(qw_tok *t, const char *p, int len, int rank) {
+static void merge_add(sm_tok *t, const char *p, int len, int rank) {
     const char *sp = memchr(p, ' ', (size_t)len);
     if (!sp) return;
     const int la = (int)(sp - p), lb = len - la - 1;
@@ -169,7 +169,7 @@ static void merge_add(qw_tok *t, const char *p, int len, int rank) {
 }
 
 // vocab 與特殊 token 都放好之後：字串 → id 的表、byte 對應
-static bool tok_index(qw_tok *t, char *err, size_t errlen) {
+static bool tok_index(sm_tok *t, char *err, size_t errlen) {
     t->shcap = 1;
     while (t->shcap < (size_t)t->nvocab * 2) t->shcap <<= 1;
     t->sh = malloc(t->shcap * sizeof(int32_t));
@@ -188,7 +188,7 @@ static bool tok_index(qw_tok *t, char *err, size_t errlen) {
     return true;
 }
 
-static void sp_add(qw_tok *t, const char *s, int n, int32_t id) {
+static void sp_add(sm_tok *t, const char *s, int n, int32_t id) {
     special *x = &t->sp[t->nsp++];
     x->s = malloc((size_t)n + 1);
     memcpy(x->s, s, (size_t)n);
@@ -197,9 +197,9 @@ static void sp_add(qw_tok *t, const char *s, int n, int32_t id) {
     x->id = id;
 }
 
-qw_tok *qw_tok_open(const char *dir, char *err, size_t errlen) {
+sm_tok *sm_tok_open(const char *dir, char *err, size_t errlen) {
     char path[1024];
-    qw_tok *t = calloc(1, sizeof *t);
+    sm_tok *t = calloc(1, sizeof *t);
     // vocab.json
     snprintf(path, sizeof path, "%s/vocab.json", dir);
     size_t vlen;
@@ -227,7 +227,7 @@ qw_tok *qw_tok_open(const char *dir, char *err, size_t errlen) {
     // 特殊 token（tokenizer.json 的 added_tokens）
     snprintf(path, sizeof path, "%s/tokenizer.json", dir);
     char *tj = slurp(path, NULL);
-    if (!tj) { snprintf(err, errlen, "讀不到 %s", path); qw_tok_close(t); return NULL; }
+    if (!tj) { snprintf(err, errlen, "讀不到 %s", path); sm_tok_close(t); return NULL; }
     { // qwenark: normalizer 是 NFC 才做 NFC（null = 不做）
         const char *nz = strstr(tj, "\"normalizer\"");
         if (nz) {
@@ -261,12 +261,12 @@ qw_tok *qw_tok_open(const char *dir, char *err, size_t errlen) {
     }
     free(tj);
     // 字串 → id、byte 對應
-    if (!tok_index(t, err, errlen)) { qw_tok_close(t); return NULL; }
+    if (!tok_index(t, err, errlen)) { sm_tok_close(t); return NULL; }
     // merges.txt：第 r 行「a b」→ rank r
     snprintf(path, sizeof path, "%s/merges.txt", dir);
     size_t mlen;
     char *mt = slurp(path, &mlen);
-    if (!mt) { snprintf(err, errlen, "讀不到 %s", path); qw_tok_close(t); return NULL; }
+    if (!mt) { snprintf(err, errlen, "讀不到 %s", path); sm_tok_close(t); return NULL; }
     size_t nlines = 0;
     for (size_t i = 0; i < mlen; i++) nlines += mt[i] == '\n';
     t->mhcap = 1;
@@ -285,7 +285,7 @@ qw_tok *qw_tok_open(const char *dir, char *err, size_t errlen) {
 }
 
 // qwenark: ---------------------------------------------------------------- tokenizer.json 單檔（Strata 附的 HF tokenizer）
-// model.vocab（字串 → id）、model.merges（"a b" 或 ["a", "b"]，依 rank 排）、added_tokens（全部當特殊 token，同 qw_tok_open；
+// model.vocab（字串 → id）、model.merges（"a b" 或 ["a", "b"]，依 rank 排）、added_tokens（全部當特殊 token，同 sm_tok_open；
 // 對應 GGUF 的 token_type 3 與 4）。normalizer 是 NFC（或 Sequence 裡有 NFC）才做 NFC，null 不做。
 static bool hf_nfc(const js *nz) {
     if (!nz || nz->t != JS_OBJ) return false;
@@ -297,7 +297,7 @@ static bool hf_nfc(const js *nz) {
     return false;
 }
 
-static qw_tok *tok_open_hf(const char *path, char *err, size_t errlen) {
+static sm_tok *tok_open_hf(const char *path, char *err, size_t errlen) {
     size_t len;
     char *text = slurp(path, &len);
     if (!text) { snprintf(err, errlen, "讀不到 %s", path); return NULL; }
@@ -319,7 +319,7 @@ static qw_tok *tok_open_hf(const char *path, char *err, size_t errlen) {
     for (const js *k = added && added->t == JS_ARR ? added->kid : NULL; k; k = k->next)
         if (js_num(k, "id", -1) > maxid) maxid = (long)js_num(k, "id", -1);
     if (maxid < 0 || maxid >= (1 << 22)) { snprintf(err, errlen, "%s：vocab id 不合理", path); js_free(root); return NULL; }
-    qw_tok *t = calloc(1, sizeof *t);
+    sm_tok *t = calloc(1, sizeof *t);
     t->nfc = hf_nfc(js_get(root, "normalizer"));
     t->str = calloc((size_t)maxid + 1, sizeof(char *));
     t->slen = calloc((size_t)maxid + 1, sizeof(int));
@@ -336,7 +336,7 @@ static qw_tok *tok_open_hf(const char *path, char *err, size_t errlen) {
         const js *c = js_get(k, "content");
         const long id = (long)js_num(k, "id", -1);
         if (!c || c->t != JS_STR || id < 0) continue;
-        if (t->nsp == 64) { snprintf(err, errlen, "%s：特殊 token 超過 64 個", path); qw_tok_close(t); js_free(root); return NULL; }
+        if (t->nsp == 64) { snprintf(err, errlen, "%s：特殊 token 超過 64 個", path); sm_tok_close(t); js_free(root); return NULL; }
         sp_add(t, c->s, (int)c->len, (int32_t)id);
         if (!t->str[id]) {
             t->str[id] = strdup(t->sp[t->nsp - 1].s);
@@ -344,7 +344,7 @@ static qw_tok *tok_open_hf(const char *path, char *err, size_t errlen) {
         }
         if (id + 1 > t->nvocab) t->nvocab = (int)id + 1;
     }
-    if (!tok_index(t, err, errlen)) { qw_tok_close(t); js_free(root); return NULL; }
+    if (!tok_index(t, err, errlen)) { sm_tok_close(t); js_free(root); return NULL; }
     t->mhcap = 1;
     while (t->mhcap < ((size_t)merges->n + 1) * 2) t->mhcap <<= 1;
     t->mh = calloc(t->mhcap, sizeof(merge_ent));
@@ -400,7 +400,7 @@ static bool g_skip(FILE *f, uint32_t t) {
 static int cmpstr_p(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 // 一個 GGUF 檔：有 tokenizer 就回傳 t；沒有（例如第二個分片）回傳 NULL 且 err 為空字串
-static qw_tok *tok_gguf_file(const char *path, char *err, size_t errlen) {
+static sm_tok *tok_gguf_file(const char *path, char *err, size_t errlen) {
     err[0] = 0;
     FILE *f = fopen(path, "rb");
     if (!f) { snprintf(err, errlen, "讀不到 %s", path); return NULL; }
@@ -448,7 +448,7 @@ static qw_tok *tok_gguf_file(const char *path, char *err, size_t errlen) {
         free(k);
     }
     fclose(f);
-    qw_tok *t = NULL;
+    sm_tok *t = NULL;
     if (bad) snprintf(err, errlen, "%s 的 metadata 壞掉", path);
     else if (!tok) ; // 沒有 tokenizer（不是錯誤）
     else if (strcmp(model, "gpt2") || !mer || !ttype || ntype != ntok)
@@ -470,7 +470,7 @@ static qw_tok *tok_gguf_file(const char *path, char *err, size_t errlen) {
             tok[i] = NULL;
             t->nvocab = (int)i + 1;
         }
-        if (err[0] || !tok_index(t, err, errlen)) { qw_tok_close(t); t = NULL; }
+        if (err[0] || !tok_index(t, err, errlen)) { sm_tok_close(t); t = NULL; }
         else {
             t->mhcap = 1;
             while (t->mhcap < (nmer + 1) * 2) t->mhcap <<= 1;
@@ -484,7 +484,7 @@ static qw_tok *tok_gguf_file(const char *path, char *err, size_t errlen) {
     return t;
 }
 
-qw_tok *qw_tok_open_gguf(const char *path, char *err, size_t errlen) {
+sm_tok *sm_tok_open_gguf(const char *path, char *err, size_t errlen) {
     DIR *d = opendir(path);
     if (!d) return tok_gguf_file(path, err, errlen); // 單一檔案
     char *names[64];
@@ -499,7 +499,7 @@ qw_tok *qw_tok_open_gguf(const char *path, char *err, size_t errlen) {
     }
     closedir(d);
     qsort(names, (size_t)nn, sizeof *names, cmpstr_p);
-    qw_tok *t = NULL;
+    sm_tok *t = NULL;
     err[0] = 0;
     for (int i = 0; i < nn && !t && !err[0]; i++) t = tok_gguf_file(names[i], err, errlen); // 依檔名找第一個有 tokenizer 的分片
     for (int i = 0; i < nn; i++) free(names[i]);
@@ -507,19 +507,19 @@ qw_tok *qw_tok_open_gguf(const char *path, char *err, size_t errlen) {
     return t;
 }
 
-qw_tok *qw_tok_open_any(const char *model_dir, const char *gguf, char *err, size_t errlen) {
+sm_tok *sm_tok_open_any(const char *model_dir, const char *gguf, char *err, size_t errlen) {
     char p[1100];
     snprintf(p, sizeof p, "%s/vocab.json", model_dir);
-    if (access(p, R_OK) == 0) return qw_tok_open(model_dir, err, errlen);
+    if (access(p, R_OK) == 0) return sm_tok_open(model_dir, err, errlen);
     // qwenark: Strata 模型目錄的 tokenizer/tokenizer.json，或 model_dir 本身的 tokenizer.json（只有這一個檔）
     snprintf(p, sizeof p, "%s/tokenizer/tokenizer.json", model_dir);
     if (access(p, R_OK) == 0) return tok_open_hf(p, err, errlen);
     snprintf(p, sizeof p, "%s/tokenizer.json", model_dir);
     if (access(p, R_OK) == 0) return tok_open_hf(p, err, errlen);
-    return qw_tok_open_gguf(gguf ? gguf : model_dir, err, errlen); // qwenark: 沒給 gguf 時 model_dir 本身當 GGUF 目錄（models/qwen4-iq3s）
+    return sm_tok_open_gguf(gguf ? gguf : model_dir, err, errlen); // qwenark: 沒給 gguf 時 model_dir 本身當 GGUF 目錄（models/qwen4-iq3s）
 }
 
-void qw_tok_close(qw_tok *t) {
+void sm_tok_close(sm_tok *t) {
     if (!t) return;
     if (t->str) for (int i = 0; i < t->nvocab; i++) free(t->str[i]);
     free(t->str);
@@ -732,7 +732,7 @@ static char *nfc(const uint8_t *s, size_t n, size_t *olen) {
 }
 
 // 一段 bytes 做 BPE，寫到 out（cap 不夠時只計數）
-static int bpe(const qw_tok *t, const uint8_t *s, size_t n, int32_t *out, int cap, int pos) {
+static int bpe(const sm_tok *t, const uint8_t *s, size_t n, int32_t *out, int cap, int pos) {
     // 整段剛好是一個 token：直接用（常見情況）
     uint32_t b2c[256];
     static uint32_t map_ready = 0;
@@ -771,7 +771,7 @@ static int bpe(const qw_tok *t, const uint8_t *s, size_t n, int32_t *out, int ca
     return (int)m;
 }
 
-int qw_tok_encode(const qw_tok *t, const char *text, size_t len, int32_t *out, int cap) {
+int sm_tok_encode(const sm_tok *t, const char *text, size_t len, int32_t *out, int cap) {
     // 有非 ASCII 字元時先做 NFC（tokenizer 有做 NFC 時）
     char *norm = NULL;
     for (size_t i = 0; t->nfc && i < len; i++)
@@ -780,17 +780,17 @@ int qw_tok_encode(const qw_tok *t, const char *text, size_t len, int32_t *out, i
             text = norm;
             break;
         }
-    // QW_TOK_PLAIN 標記：拿掉標記本身，並記下它後面那個位置不比對特殊 token（訊息內容裡的 "<|im_end|>" 等照一般文字編碼）
-    // qwenark: QW_TOK_SEG 標記：拿掉標記本身，記下這個位置是 segment 邊界（nosp 的 bit 1）：pretoken 不跨過它、特殊 token 也不跨過它
+    // SM_TOK_PLAIN 標記：拿掉標記本身，並記下它後面那個位置不比對特殊 token（訊息內容裡的 "<|im_end|>" 等照一般文字編碼）
+    // qwenark: SM_TOK_SEG 標記：拿掉標記本身，記下這個位置是 segment 邊界（nosp 的 bit 1）：pretoken 不跨過它、特殊 token 也不跨過它
     char *plain = NULL;
     uint8_t *nosp = NULL;
-    if (len >= 4 && (memmem(text, len, QW_TOK_PLAIN, 4) || memmem(text, len, QW_TOK_SEG, 4))) {
+    if (len >= 4 && (memmem(text, len, SM_TOK_PLAIN, 4) || memmem(text, len, SM_TOK_SEG, 4))) {
         plain = malloc(len);
         nosp = calloc(len + 1, 1);
         size_t o = 0;
         for (size_t k = 0; k < len;) {
-            if (k + 4 <= len && !memcmp(text + k, QW_TOK_PLAIN, 4)) { nosp[o] |= 1; k += 4; continue; }
-            if (k + 4 <= len && !memcmp(text + k, QW_TOK_SEG, 4)) { nosp[o] |= 2; k += 4; continue; }
+            if (k + 4 <= len && !memcmp(text + k, SM_TOK_PLAIN, 4)) { nosp[o] |= 1; k += 4; continue; }
+            if (k + 4 <= len && !memcmp(text + k, SM_TOK_SEG, 4)) { nosp[o] |= 2; k += 4; continue; }
             plain[o++] = text[k++];
         }
         len = o;
@@ -836,15 +836,15 @@ int qw_tok_encode(const qw_tok *t, const char *text, size_t len, int32_t *out, i
 }
 
 // qwenark: 帶圖片的 prompt（tok.h）
-int qw_tok_encode_img(const qw_tok *t, const char *text, size_t len, qw_tok_img *im, int nim, int32_t *out, int cap) {
-    const int32_t vs = qw_tok_special(t, "<|vision_start|>"), ve = qw_tok_special(t, "<|vision_end|>");
+int sm_tok_encode_img(const sm_tok *t, const char *text, size_t len, sm_tok_img *im, int nim, int32_t *out, int cap) {
+    const int32_t vs = sm_tok_special(t, "<|vision_start|>"), ve = sm_tok_special(t, "<|vision_end|>");
     if (nim < 0 || (nim > 0 && (vs < 0 || ve < 0))) return -1;
     for (int k = 0; k < nim; k++) im[k].r0 = -1;
     int pos = 0;
     size_t st = 0;
     const char *p = text, *end = text + len;
     while ((size_t)(end - p) >= 4) {
-        const char *m = memmem(p, (size_t)(end - p), QW_TOK_IMG, 4);
+        const char *m = memmem(p, (size_t)(end - p), SM_TOK_IMG, 4);
         if (!m) break;
         const char *d = m + 4;
         long k = 0;
@@ -852,7 +852,7 @@ int qw_tok_encode_img(const qw_tok *t, const char *text, size_t len, qw_tok_img 
         while (d < end && *d >= '0' && *d <= '9' && nd < 9) { k = k * 10 + (*d++ - '0'); nd++; }
         if (!nd || d >= end || *d != ';' || k >= nim || im[k].r0 >= 0 || im[k].n <= 0) return -1;
         const size_t a = (size_t)(m - text);
-        pos += qw_tok_encode(t, text + st, a - st, out && cap > pos ? out + pos : NULL, out && cap > pos ? cap - pos : 0);
+        pos += sm_tok_encode(t, text + st, a - st, out && cap > pos ? out + pos : NULL, out && cap > pos ? cap - pos : 0);
         if (out && pos < cap) out[pos] = vs;
         pos++;
         im[k].r0 = pos;
@@ -863,13 +863,13 @@ int qw_tok_encode_img(const qw_tok *t, const char *text, size_t len, qw_tok_img 
         st = (size_t)(d + 1 - text);
         p = d + 1;
     }
-    pos += qw_tok_encode(t, text + st, len - st, out && cap > pos ? out + pos : NULL, out && cap > pos ? cap - pos : 0);
+    pos += sm_tok_encode(t, text + st, len - st, out && cap > pos ? out + pos : NULL, out && cap > pos ? cap - pos : 0);
     for (int k = 0; k < nim; k++)
         if (im[k].r0 < 0) return -1;
     return pos;
 }
 
-int qw_tok_decode1(const qw_tok *t, int32_t id, char *buf) {
+int sm_tok_decode1(const sm_tok *t, int32_t id, char *buf) {
     if (id < 0 || id >= t->nvocab || !t->str[id]) return 0;
     for (int k = 0; k < t->nsp; k++)
         if (t->sp[k].id == id) {
@@ -888,10 +888,10 @@ int qw_tok_decode1(const qw_tok *t, int32_t id, char *buf) {
     return o;
 }
 
-int32_t qw_tok_special(const qw_tok *t, const char *content) {
+int32_t sm_tok_special(const sm_tok *t, const char *content) {
     for (int k = 0; k < t->nsp; k++)
         if (!strcmp(t->sp[k].s, content)) return t->sp[k].id;
     return -1;
 }
 
-int qw_tok_vocab(const qw_tok *t) { return t->nvocab; }
+int sm_tok_vocab(const sm_tok *t) { return t->nvocab; }

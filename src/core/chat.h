@@ -34,8 +34,8 @@ typedef struct {
     chat_msg *m;
     int n;
     // qwenark: 圖片（出現在 system / user / tool / assistant 的內容區塊；encoding_qwen4.py 的 _render_content 四種角色都排）。
-    // 內容裡圖片的位置放 QW_TOK_IMG + 十進位編號（img 的索引）+ ";"，前後各是一個 segment；chat_render 照原樣排，
-    // qw_tok_encode_img 展開成 <|vision_start|> + N 個虛擬 id + <|vision_end|>。排出的順序可能與索引不同（tool 結果重排）
+    // 內容裡圖片的位置放 SM_TOK_IMG + 十進位編號（img 的索引）+ ";"，前後各是一個 segment；chat_render 照原樣排，
+    // sm_tok_encode_img 展開成 <|vision_start|> + N 個虛擬 id + <|vision_end|>。排出的順序可能與索引不同（tool 結果重排）
     chat_img *img;
     int nimg;
     char ierr[256]; // qwenark: 解析時遇到不收的圖片 / 影片：第一個錯誤（chat_from_* 回 false 時放進 err）
@@ -53,7 +53,7 @@ typedef struct {
 extern bool chat_think_unasked;
 
 // qwenark: 每個 CHAT_SYSTEM 訊息（開頭或對話中途的 system / developer）各自是一個 system 回合（encoding_qwen4.py）。
-// 同一個訊息的多個內容區塊之間有 QW_TOK_SEG（各自 tokenize）。
+// 同一個訊息的多個內容區塊之間有 SM_TOK_SEG（各自 tokenize）。
 chat_msg *chat_add(chat_req *r, int role);
 void chat_free(chat_req *r);
 
@@ -64,8 +64,8 @@ bool chat_from_anthropic(const js *body, chat_req *r, char *err, size_t errlen);
 bool chat_from_openai(const js *body, chat_req *r, char *err, size_t errlen);
 
 // 依 Qwen4 的協定排出 prompt（含 generation prompt "<|im_start|>assistant\n<think>"，effort off 時再加 "</think>"）。
-// 每個 segment 前面有 QW_TOK_SEG（tok.h，qw_tok_encode 在那裡切開 = 逐段 tokenize）；資料 segment（訊息內容、思考、工具定義、
-// tool call）裡的特殊 token 字面前面會插 QW_TOK_PLAIN，qw_tok_encode 把它們當一般文字編碼；協定本身的標記照常是特殊 token。
+// 每個 segment 前面有 SM_TOK_SEG（tok.h，sm_tok_encode 在那裡切開 = 逐段 tokenize）；資料 segment（訊息內容、思考、工具定義、
+// tool call）裡的特殊 token 字面前面會插 SM_TOK_PLAIN，sm_tok_encode 把它們當一般文字編碼；協定本身的標記照常是特殊 token。
 // 要看「人讀的」prompt（記錄、比對 encoding_qwen4.py 的 render_string）用 chat_unmark 拿掉兩種標記
 // （qwenark: 圖片標記換成 render_string 的 "<|vision_start|><|image_pad|><|vision_end|>"）。
 void chat_render(const chat_req *r, sbuf *out);

@@ -626,7 +626,7 @@ uint16_t vis_norm_bf16(uint8_t v) { return f32_to_bf16(vis_norm_f32(v)); }
 PATCHIFY(vis_pixel_values_f32, float, vis_norm_f32)
 PATCHIFY(vis_pixel_values_bf16, uint16_t, vis_norm_bf16)
 
-// ---------------------------------------------------------------- 圖片雜湊（引擎快取的 key；engine.h 的 qw_img.sha）
+// ---------------------------------------------------------------- 圖片雜湊（引擎快取的 key；engine.h 的 sm_img.sha）
 // SHA-256( "QWVIS1\0\0" ‖ u32le w ‖ u32le h ‖ rgb[h][w][3] )：encoder 的輸入完全相同 ⇔ 雜湊相同（前處理改版時改標籤）
 static const uint32_t sha_k[64] = {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,

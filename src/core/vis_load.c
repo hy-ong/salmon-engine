@@ -49,7 +49,7 @@ static void cadd(centry *e, int *n, qv_t *slot, int nd, const int64_t *sh, const
 static int cmp_centry(const void *a, const void *b) { return strcmp(((const centry *)a)->name, ((const centry *)b)->name); }
 
 // 333 個 tensor 的表：依名稱排序、填好位置與 v 的各欄位。回傳個數
-static int canon(qw_vis *v, centry *e) {
+static int canon(sm_vis *v, centry *e) {
     int n = 0;
     const char *P = "model.visual.";
     for (int b = 0; b < QV_DEPTH; b++) {
@@ -92,8 +92,8 @@ static const centry *cfind(const centry *e, int n, const char *name) {
     return bsearch(&k, e, (size_t)n, sizeof *e, cmp_centry);
 }
 
-bool qw_vis_find(const qw_vis *v, const char *hf_name, qv_t *out) {
-    qw_vis tmp;
+bool sm_vis_find(const sm_vis *v, const char *hf_name, qv_t *out) {
+    sm_vis tmp;
     centry e[QV_NT_ULTRA];
     const int n = canon(&tmp, e);
     const centry *c = cfind(e, n, hf_name);
@@ -103,7 +103,7 @@ bool qw_vis_find(const qw_vis *v, const char *hf_name, qv_t *out) {
     return true;
 }
 
-static void addp(qw_vis *v, int kind, int aux, uint64_t off, uint64_t n, uint64_t dev) {
+static void addp(sm_vis *v, int kind, int aux, uint64_t off, uint64_t n, uint64_t dev) {
     v->p = realloc(v->p, sizeof *v->p * (size_t)(v->np + 1));
     v->p[v->np++] = (qv_piece){(uint8_t)kind, (uint8_t)aux, off, n, dev};
     v->file_bytes += n;
@@ -113,7 +113,7 @@ static int cmp_piece(const void *a, const void *b) {
     return x->off < y->off ? -1 : x->off > y->off;
 }
 // 依檔案位置排序；相鄰（檔案與映像都接續）的 COPY 併成一段
-static void finish_plan(qw_vis *v) {
+static void finish_plan(sm_vis *v) {
     qsort(v->p, (size_t)v->np, sizeof *v->p, cmp_piece);
     int k = 0;
     for (int i = 0; i < v->np; i++) {
@@ -127,7 +127,7 @@ static void finish_plan(qw_vis *v) {
     v->np = k;
 }
 
-void qw_vis_close(qw_vis *v) {
+void sm_vis_close(sm_vis *v) {
     if (!v) return;
     free(v->path);
     free(v->p);
@@ -188,8 +188,8 @@ static bool vcfg_ok(const js *vc, char *err, size_t errlen) {
     return true;
 }
 
-qw_vis *qw_vis_open_strata(const char *path, char *err, size_t errlen) {
-    qw_vis *v = calloc(1, sizeof *v);
+sm_vis *sm_vis_open_strata(const char *path, char *err, size_t errlen) {
+    sm_vis *v = calloc(1, sizeof *v);
     v->src = QV_SRC_STRATA;
     v->path = strdup(path);
     centry e[QV_NT_ULTRA];
@@ -267,19 +267,19 @@ bad:
     free(man);
     js_free(J);
     if (fd >= 0) close(fd);
-    qw_vis_close(v);
+    sm_vis_close(v);
     return NULL;
 }
 
 // ---------------------------------------------------------------- GGUF：mmproj（clip）
-static bool kv_int(const qw_gguf *g, const char *k, int64_t want, char *err, size_t errlen) {
+static bool kv_int(const sm_gguf *g, const char *k, int64_t want, char *err, size_t errlen) {
     int64_t x;
-    if (!qw_gguf_int(g, k, &x) || x != want) { ferr(err, errlen, "vision：%s 的 %s 不是 %lld", g->path, k, (long long)want); return false; }
+    if (!sm_gguf_int(g, k, &x) || x != want) { ferr(err, errlen, "vision：%s 的 %s 不是 %lld", g->path, k, (long long)want); return false; }
     return true;
 }
-static bool kv_f32s(const qw_gguf *g, const char *k, const float *want, int n, char *err, size_t errlen) {
-    const qw_gkv *kv = qw_gguf_get(g, k);
-    if (!kv || kv->type != QW_GV_ARR || kv->atype != QW_GV_F32 || kv->n != (uint64_t)n || memcmp(kv->arr, want, (size_t)n * 4)) {
+static bool kv_f32s(const sm_gguf *g, const char *k, const float *want, int n, char *err, size_t errlen) {
+    const sm_gkv *kv = sm_gguf_get(g, k);
+    if (!kv || kv->type != SM_GV_ARR || kv->atype != SM_GV_F32 || kv->n != (uint64_t)n || memcmp(kv->arr, want, (size_t)n * 4)) {
         ferr(err, errlen, "vision：%s 的 %s 不符", g->path, k);
         return false;
     }
@@ -287,22 +287,22 @@ static bool kv_f32s(const qw_gguf *g, const char *k, const float *want, int n, c
 }
 
 typedef struct {
-    const qw_gguf *g;
+    const sm_gguf *g;
     bool *used;
     char *err;
     size_t errlen;
     bool ok;
 } vg;
 
-static const qw_gtensor *gneed(vg *c, uint32_t type, int nd, const uint64_t *ne, const char *fmt, ...) __attribute__((format(printf, 5, 6)));
-static const qw_gtensor *gneed(vg *c, uint32_t type, int nd, const uint64_t *ne, const char *fmt, ...) {
+static const sm_gtensor *gneed(vg *c, uint32_t type, int nd, const uint64_t *ne, const char *fmt, ...) __attribute__((format(printf, 5, 6)));
+static const sm_gtensor *gneed(vg *c, uint32_t type, int nd, const uint64_t *ne, const char *fmt, ...) {
     if (!c->ok) return NULL;
     char name[128];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(name, sizeof name, fmt, ap);
     va_end(ap);
-    const qw_gtensor *t = qw_gguf_find(c->g, name);
+    const sm_gtensor *t = sm_gguf_find(c->g, name);
     bool ok = t && t->type == type && (int)t->nd == nd;
     for (int d = 0; ok && d < nd; d++) ok = t->ne[d] == ne[d];
     if (!ok) { ferr(c->err, c->errlen, "vision：%s 的 %s %s", c->g->path, name, t ? "型別 / 形狀不符" : "找不到"); c->ok = false; return NULL; }
@@ -314,25 +314,25 @@ static const qw_gtensor *gneed(vg *c, uint32_t type, int nd, const uint64_t *ne,
 #define NE(...) ((const uint64_t[]){__VA_ARGS__})
 
 // BF16 矩陣 [out][in]（ggml ne {in, out}）
-static void gmat(vg *c, qw_vis *v, qv_t dst, int out, int in, const char *name) {
-    const qw_gtensor *t = gneed(c, G_BF16, 2, NE((uint64_t)in, (uint64_t)out), "%s", name);
+static void gmat(vg *c, sm_vis *v, qv_t dst, int out, int in, const char *name) {
+    const sm_gtensor *t = gneed(c, G_BF16, 2, NE((uint64_t)in, (uint64_t)out), "%s", name);
     if (t) addp(v, QV_P_COPY, 0, t->off, t->bytes, dst.off);
 }
 // F32 → BF16（ne：nd 個維度，numel 要等於 dst 的元素數）
-static void gnar(vg *c, qw_vis *v, qv_t dst, int nd, const uint64_t *ne, const char *name) {
-    const qw_gtensor *t = gneed(c, G_F32, nd, ne, "%s", name);
+static void gnar(vg *c, sm_vis *v, qv_t dst, int nd, const uint64_t *ne, const char *name) {
+    const sm_gtensor *t = gneed(c, G_F32, nd, ne, "%s", name);
     if (t && t->bytes != dst.bytes * 2) { ferr(c->err, c->errlen, "vision：%s 的大小不符", name); c->ok = false; return; }
     if (t) addp(v, QV_P_NARROW, 0, t->off, t->bytes, dst.off);
 }
 
-qw_vis *qw_vis_open_gguf(const qw_gguf *g, char *err, size_t errlen) {
-    qw_vis *v = calloc(1, sizeof *v);
+sm_vis *sm_vis_open_gguf(const sm_gguf *g, char *err, size_t errlen) {
+    sm_vis *v = calloc(1, sizeof *v);
     v->src = QV_SRC_GGUF;
     v->path = strdup(g->path);
     centry e[QV_NT_ULTRA];
     canon(v, e);
     vg c = {g, calloc((size_t)g->nt + 1, 1), err, errlen, true};
-    const char *pt = qw_gguf_str(g, "clip.projector_type");
+    const char *pt = sm_gguf_str(g, "clip.projector_type");
     if (!pt || strcmp(pt, "qwen3vl_merger")) { ferr(err, errlen, "vision：%s 的 clip.projector_type 是 %s（要 qwen3vl_merger）", g->path, pt ? pt : "?"); goto bad; }
     if (!kv_int(g, "clip.has_vision_encoder", 1, err, errlen) || !kv_int(g, "clip.vision.projection_dim", QV_OUT, err, errlen) ||
         !kv_int(g, "clip.vision.patch_size", QV_PATCH, err, errlen) || !kv_int(g, "clip.vision.embedding_length", QV_D, err, errlen) ||
@@ -340,13 +340,13 @@ qw_vis *qw_vis_open_gguf(const qw_gguf *g, char *err, size_t errlen) {
         !kv_int(g, "clip.vision.attention.head_count", QV_HEADS, err, errlen) || !kv_int(g, "clip.vision.spatial_merge_size", QV_MERGE, err, errlen))
         goto bad;
     double eps;
-    if (!qw_gguf_flt(g, "clip.vision.attention.layer_norm_epsilon", &eps) || eps != (double)1e-6f) { ferr(err, errlen, "vision：%s 的 layer_norm_epsilon 不是 1e-6", g->path); goto bad; }
+    if (!sm_gguf_flt(g, "clip.vision.attention.layer_norm_epsilon", &eps) || eps != (double)1e-6f) { ferr(err, errlen, "vision：%s 的 layer_norm_epsilon 不是 1e-6", g->path); goto bad; }
     if (!kv_f32s(g, "clip.vision.image_mean", (const float[]){0.5f, 0.5f, 0.5f}, 3, err, errlen) ||
         !kv_f32s(g, "clip.vision.image_std", (const float[]){0.5f, 0.5f, 0.5f}, 3, err, errlen))
         goto bad;
-    const qw_gkv *ds = qw_gguf_get(g, "clip.vision.is_deepstack_layers");
+    const sm_gkv *ds = sm_gguf_get(g, "clip.vision.is_deepstack_layers");
     if (ds) { // 有這個 key 時要 27 個 false
-        bool ok = ds->type == QW_GV_ARR && ds->atype == QW_GV_BOOL && ds->n == QV_DEPTH;
+        bool ok = ds->type == SM_GV_ARR && ds->atype == SM_GV_BOOL && ds->n == QV_DEPTH;
         for (uint64_t i = 0; ok && i < ds->n; i++) ok = !((const uint8_t *)ds->arr)[i];
         if (!ok) { ferr(err, errlen, "vision：%s 有 deepstack 層（qwenark 不支援）", g->path); goto bad; }
     }
@@ -369,7 +369,7 @@ qw_vis *qw_vis_open_gguf(const qw_gguf *g, char *err, size_t errlen) {
 #undef N_
     }
     for (int t = 0; t < QV_TP && c.ok; t++) { // patch embed：幀 t（ggml ne {16, 16, 3, 1152} = [1152][3][16][16]）
-        const qw_gtensor *x = gneed(&c, G_F32, 4, NE(QV_PATCH, QV_PATCH, QV_IN_CH, QV_D), t ? "v.patch_embd.weight.1" : "v.patch_embd.weight");
+        const sm_gtensor *x = gneed(&c, G_F32, 4, NE(QV_PATCH, QV_PATCH, QV_IN_CH, QV_D), t ? "v.patch_embd.weight.1" : "v.patch_embd.weight");
         if (x) addp(v, QV_P_PATCH, t, x->off, x->bytes, v->patch_w.off);
     }
     gnar(&c, v, v->patch_b, 1, NE(QV_D), "v.patch_embd.bias");
@@ -390,7 +390,7 @@ qw_vis *qw_vis_open_gguf(const qw_gguf *g, char *err, size_t errlen) {
     return v;
 bad:
     free(c.used);
-    qw_vis_close(v);
+    sm_vis_close(v);
     return NULL;
 }
 
@@ -413,7 +413,7 @@ static size_t narrow(const uint32_t *s, uint16_t *d, size_t n) {
     return n;
 }
 
-bool qw_vis_conv(const qv_sub *u, const uint8_t *hb, uint8_t *cb, size_t *cpos, uint64_t span_a, char *msg, size_t ml, const char *path) {
+bool sm_vis_conv(const qv_sub *u, const uint8_t *hb, uint8_t *cb, size_t *cpos, uint64_t span_a, char *msg, size_t ml, const char *path) {
     const uint8_t *s = hb + u->src;
     if (u->kind == QV_P_COPY) {
         const size_t at = chk_bf16((const uint16_t *)s, u->n / 2);
@@ -431,7 +431,7 @@ bool qw_vis_conv(const qv_sub *u, const uint8_t *hb, uint8_t *cb, size_t *cpos, 
     return true;
 }
 
-bool qw_vis_build_host(const qw_vis *v, void *dst, char *err, size_t errlen) {
+bool sm_vis_build_host(const sm_vis *v, void *dst, char *err, size_t errlen) {
     const int fd = open(v->path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) { ferr(err, errlen, "vision：開不了 %s", v->path); return false; }
     uint8_t *have = calloc(v->bytes / 2 + 1, 1); // 每個 BF16 值有沒有來源（檢查計畫鋪滿每個 tensor、不重疊、不寫到空隙）
@@ -445,7 +445,7 @@ bool qw_vis_build_host(const qw_vis *v, void *dst, char *err, size_t errlen) {
         uint8_t *cb = malloc(p->n / 2 + 64);
         size_t cpos = 0;
         char msg[384];
-        if (!qw_vis_conv(&u, src, cb, &cpos, p->off, msg, sizeof msg, v->path)) { ok = false; ferr(err, errlen, "%s", msg); }
+        if (!sm_vis_conv(&u, src, cb, &cpos, p->off, msg, sizeof msg, v->path)) { ok = false; ferr(err, errlen, "%s", msg); }
         else if (p->kind == QV_P_COPY) memcpy((uint8_t *)dst + p->dev, src, p->n);
         else if (p->kind == QV_P_NARROW) memcpy((uint8_t *)dst + p->dev, cb, p->n / 2);
         else
@@ -464,7 +464,7 @@ bool qw_vis_build_host(const qw_vis *v, void *dst, char *err, size_t errlen) {
         free(src);
     }
     { // 每個 tensor 的每個值都有來源；空隙沒有被寫
-        qw_vis tmp;
+        sm_vis tmp;
         centry e[QV_NT_ULTRA];
         const int n = canon(&tmp, e);
         uint8_t *in_t = calloc(v->bytes / 2 + 1, 1);

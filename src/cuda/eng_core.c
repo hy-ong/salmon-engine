@@ -49,25 +49,25 @@ bool eng_fail(const char *fmt, ...) {
 // ---------------------------------------------------------------- 權重綁定
 static const void *dev(eng *E, const st_tensor *t) {
     if (!t) return NULL;
-    return qw_wload_dev(&E->w, t);
+    return sm_wload_dev(&E->w, t);
 }
-static const void *mdev(eng *E, const qw_mat *m) {
+static const void *mdev(eng *E, const sm_mat *m) {
     const char *p = m->t ? dev(E, m->t) : NULL;
     return p ? p + m->off : NULL;
 }
-static kops_w kw(eng *E, const st_tensor *t) { return (kops_w){dev(E, t), KOPS_F32}; } // qw_t 一律 F32
-static kops_w kbf(eng *E, const qw_mat *m) { return (kops_w){mdev(E, m), KOPS_BF16}; }
-static bool wq(eng *E, const qw_mat *m, eng_wq *o, const char *what, int l) {
-    if (!m->t || m->fmt < SQ_S1_5 || m->fmt > SQ_S8_K) return fail("第 %d 層 %s 不是 Strata S_K 矩陣（%s）", l, what, qw_sq_name(m->fmt));
+static kops_w kw(eng *E, const st_tensor *t) { return (kops_w){dev(E, t), KOPS_F32}; } // sm_t 一律 F32
+static kops_w kbf(eng *E, const sm_mat *m) { return (kops_w){mdev(E, m), KOPS_BF16}; }
+static bool wq(eng *E, const sm_mat *m, eng_wq *o, const char *what, int l) {
+    if (!m->t || m->fmt < SQ_S1_5 || m->fmt > SQ_S8_K) return fail("第 %d 層 %s 不是 Strata S_K 矩陣（%s）", l, what, sm_sq_name(m->fmt));
     *o = (eng_wq){mdev(E, m), KQ_STRATA + m->fmt, m->out, m->in};
     if (!o->p) return fail("第 %d 層 %s 不在 GPU 上", l, what);
     return true;
 }
-static bool bfw(const qw_mat *m, const char *what, int l) {
-    if (!m->t || m->fmt != SQ_BF16) return fail("第 %d 層 %s 不是 BF16（%s）", l, what, qw_sq_name(m->fmt));
+static bool bfw(const sm_mat *m, const char *what, int l) {
+    if (!m->t || m->fmt != SQ_BF16) return fail("第 %d 層 %s 不是 BF16（%s）", l, what, sm_sq_name(m->fmt));
     return true;
 }
-static bool hcw(eng *E, const qw_hyper *H, eng_hcw *o, int l) {
+static bool hcw(eng *E, const sm_hyper *H, eng_hcw *o, int l) {
     memset(o, 0, sizeof *o);
     o->norm = dev(E, H->norm);
     if (!o->norm || !wq(E, &H->down, &o->down, "HC down", l) || !wq(E, &H->up, &o->up, "HC up", l)) return o->norm ? false : fail("第 %d 層 HC norm 不在 GPU 上", l);
@@ -78,22 +78,22 @@ static bool hcw(eng *E, const qw_hyper *H, eng_hcw *o, int l) {
 }
 
 static bool bind(eng *E) {
-    const qw_model *m = E->m;
-    if (m->embed.fmt != SQ_S8_K) return fail("embed_tokens 不是 S8_K（%s）", qw_sq_name(m->embed.fmt));
+    const sm_model *m = E->m;
+    if (m->embed.fmt != SQ_S8_K) return fail("embed_tokens 不是 S8_K（%s）", sm_sq_name(m->embed.fmt));
     E->embed = mdev(E, &m->embed);
     // routed expert 的目錄：S3 的複本放進裝置（kq_sxmoe.dir 要裝置記憶體），每層 E_E 筆
-    if (!m->ultra->dir || m->ultra->ndir < QW_LAYERS * E_E) return fail("沒有 expert 目錄（S3）");
-    if (cudaMalloc(&E->sxdir, (size_t)QW_LAYERS * E_E * sizeof(kq_sx_ent)) != cudaSuccess ||
-        cudaMemcpyAsync(E->sxdir, m->ultra->dir, (size_t)QW_LAYERS * E_E * sizeof(kq_sx_ent), cudaMemcpyHostToDevice, E->s) != cudaSuccess)
+    if (!m->ultra->dir || m->ultra->ndir < SM_LAYERS * E_E) return fail("沒有 expert 目錄（S3）");
+    if (cudaMalloc(&E->sxdir, (size_t)SM_LAYERS * E_E * sizeof(kq_sx_ent)) != cudaSuccess ||
+        cudaMemcpyAsync(E->sxdir, m->ultra->dir, (size_t)SM_LAYERS * E_E * sizeof(kq_sx_ent), cudaMemcpyHostToDevice, E->s) != cudaSuccess)
         return fail("expert 目錄放進 GPU 失敗");
-    for (int l = 0; l < QW_LAYERS; l++) {
-        const qw_layer *L = &m->layers[l];
+    for (int l = 0; l < SM_LAYERS; l++) {
+        const sm_layer *L = &m->layers[l];
         eng_lw *W = &E->L[l];
         if (!hcw(E, &L->attn_hc, &W->ahc, l) || !hcw(E, &L->mlp_hc, &W->mhc, l)) return false;
         if (!W->ahc.inject.p || !W->mhc.inject.p) return fail("第 %d 層 HC 沒有 inject", l);
         W->att = L->full_attn;
         if (L->full_attn) {
-            const qw_attn *A = &L->att;
+            const sm_attn *A = &L->att;
             if (!wq(E, &A->q, &W->q, "q_proj", l) || !wq(E, &A->k, &W->k, "k_proj", l) || !wq(E, &A->v, &W->v, "v_proj", l) || !wq(E, &A->o, &W->o, "o_proj", l) ||
                 !wq(E, &A->idx_q, &W->idx, "index_qk_proj", l))
                 return false;
@@ -103,7 +103,7 @@ static bool bind(eng *E) {
             W->idx.N = E_IQK;
             W->qn = kw(E, A->q_norm); W->kn = kw(E, A->k_norm); W->iqn = kw(E, A->idx_q_norm); W->ikn = kw(E, A->idx_k_norm);
         } else {
-            const qw_deltanet *N = &L->lin;
+            const sm_deltanet *N = &L->lin;
             if (!wq(E, &N->qkv, &W->qkv, "in_proj_qkv", l) || !wq(E, &N->z, &W->z, "in_proj_z", l) || !wq(E, &N->out, &W->out, "out_proj", l) ||
                 !bfw(&N->a, "in_proj_a", l) || !bfw(&N->b, "in_proj_b", l))
                 return false;
@@ -111,7 +111,7 @@ static bool bind(eng *E) {
             W->conv = kw(E, N->conv1d); W->dtb = kw(E, N->dt_bias); W->nrm = kw(E, N->norm);
             W->aneg = dev(E, N->A_neg);
         }
-        const qw_moe *M = &L->moe;
+        const sm_moe *M = &L->moe;
         if (!bfw(&M->router, "mlp.gate", l) || !bfw(&M->sh_gate_w, "shared_expert_gate", l)) return false;
         W->wr = kbf(E, &M->router);
         W->wsg = kbf(E, &M->sh_gate_w);
@@ -123,7 +123,7 @@ static bool bind(eng *E) {
         for (int e = 0; e < E_E; e++) eb += M->ex[e].bytes;
         W->moe_bytes_per_expert = eb / E_E;
         if (L->has_ple) {
-            const qw_ple *P = &L->ple;
+            const sm_ple *P = &L->ple;
             if (l != 1) return fail("PLE 不在第 1 層");
             if (!wq(E, &P->key, &E->ple_key, "PLE key_proj", l) || !wq(E, &P->value, &E->ple_val, "PLE value_proj", l)) return false;
             E->ple_nk = kw(E, P->norm_key); E->ple_nq = kw(E, P->norm_query); E->ple_nc = kw(E, P->norm_conv); E->ple_cw = kw(E, P->conv1d);
@@ -131,7 +131,7 @@ static bool bind(eng *E) {
     }
     if (!hcw(E, &m->mixer, &E->mixer, -1)) return false;
     if (!wq(E, &m->lm_head, &E->lm, "lm_head", -1)) return false;
-    const qw_ple_tab *pt = &m->ple_tab;
+    const sm_ple_tab *pt = &m->ple_tab;
     for (int i = 0; i < 3; i++) E->ple.mult[i] = pt->mult[i];
     for (int i = 0; i < 16; i++) { E->ple.off[i] = pt->head_off[i]; E->ple.size[i] = pt->head_vocab[i]; }
     E->ple.nrows = pt->rows;
@@ -139,7 +139,7 @@ static bool bind(eng *E) {
     E->ple.fmt = KOPS_Q8_0;
     E->ple.dim = pt->dim;
     if (pt->type != KOPS_Q8_0 || kops_ple_rowb(KOPS_Q8_0, pt->dim) != pt->row_bytes) return fail("PLE 表的格式不是 Q8_0 × %d", pt->dim);
-    for (int l = 0; l < QW_LAYERS; l++) // 全部的指標都要有
+    for (int l = 0; l < SM_LAYERS; l++) // 全部的指標都要有
         if (!E->L[l].ahc.norm || !E->L[l].moe.base || !E->L[l].sd.p || !E->L[l].wr.p) return fail("第 %d 層權重不在 GPU 上", l);
     if (!E->lm.p || !E->embed || !E->ple_key.p) return fail("lm_head / embed / PLE 權重不在 GPU 上");
     // S2_E8P 的 codebook（Ultra 沒有用到，MTP 的 expert 才用；照樣上傳）
@@ -150,21 +150,21 @@ static bool bind(eng *E) {
 // ---------------------------------------------------------------- GGUF 模型的權重綁定（model_gguf.c 的視圖；數值原樣，不旋轉）
 // dense：Q8_0（kq_gemm_qx，吃未旋轉 x 的量化）；HC、indexer：BF16（kops_hcb、kops_bf16_mv）；a / b、router、shared gate：BF16（同 Ultra）；
 // routed expert：Q8 slab（kq_sxmoe_q8_*，目錄由 m->layers[l].moe.ex 合成，sxd = 0）
-static bool gq8(eng *E, const qw_mat *m, eng_wq *o, const char *what, int l) {
+static bool gq8(eng *E, const sm_mat *m, eng_wq *o, const char *what, int l) {
     if (!m->t || m->fmt != SQ_Q8_0) return fail("GGUF 第 %d 層 %s 不是 Q8_0（fmt %d）", l, what, m->fmt);
     *o = (eng_wq){mdev(E, m), KQ_Q8_0, m->out, m->in};
     if (!o->p) return fail("GGUF 第 %d 層 %s 不在 GPU 上", l, what);
     if ((uintptr_t)o->p % 16 || m->in % 256 || m->row_bytes != (size_t)m->in / 32 * 34) return fail("GGUF 第 %d 層 %s 的對齊 / 形狀不合 kq_gemm_qx 的 Q8_0", l, what);
     return true;
 }
-static bool gbf(eng *E, const qw_mat *m, eng_wq *o, const char *what, int l) {
+static bool gbf(eng *E, const sm_mat *m, eng_wq *o, const char *what, int l) {
     if (!m->t || m->fmt != SQ_BF16) return fail("GGUF 第 %d 層 %s 不是 BF16（fmt %d）", l, what, m->fmt);
     *o = (eng_wq){mdev(E, m), KQ_BF16, m->out, m->in};
     if (!o->p) return fail("GGUF 第 %d 層 %s 不在 GPU 上", l, what);
     if ((uintptr_t)o->p % 16) return fail("GGUF 第 %d 層 %s 不是 16 位元組對齊", l, what);
     return true;
 }
-static bool ghcw(eng *E, const qw_hyper *H, eng_hcw *o, int l) {
+static bool ghcw(eng *E, const sm_hyper *H, eng_hcw *o, int l) {
     memset(o, 0, sizeof *o);
     o->norm = dev(E, H->norm);
     if (!o->norm) return fail("GGUF 第 %d 層 HC norm 不在 GPU 上", l);
@@ -176,30 +176,30 @@ static bool ghcw(eng *E, const qw_hyper *H, eng_hcw *o, int l) {
 }
 
 static bool bind_gguf(eng *E) {
-    const qw_model *m = E->m;
+    const sm_model *m = E->m;
     if (m->embed.fmt != SQ_Q8_0 || m->embed.row_bytes != (size_t)E_D / 32 * 34) return fail("GGUF 的 token_embd 不是 Q8_0 × %d", E_D);
     E->embed = mdev(E, &m->embed);
     // routed expert 的目錄：Q8 slab（model_gguf.c 的 expert_slabs），每層 E_E 筆
-    kq_sx_ent *dir = calloc((size_t)QW_LAYERS * E_E, sizeof *dir);
+    kq_sx_ent *dir = calloc((size_t)SM_LAYERS * E_E, sizeof *dir);
     if (!dir) return fail("calloc（expert 目錄）");
-    for (int l = 0; l < QW_LAYERS; l++)
+    for (int l = 0; l < SM_LAYERS; l++)
         for (int e = 0; e < E_E; e++) {
-            const qw_expert *x = &m->layers[l].moe.ex[e];
+            const sm_expert *x = &m->layers[l].moe.ex[e];
             if (x->gu != KQ_SX_Q8_0 || x->dn != KQ_SX_Q8_0 || x->off % 16) { free(dir); return fail("GGUF 第 %d 層 expert %d 不是 Q8 slab", l, e); }
             dir[(size_t)l * E_E + e] = (kq_sx_ent){(uint16_t)e, KQ_SX_Q8_0, KQ_SX_Q8_0, 0, 0, x->off, x->bytes, x->dn_off, {0, 0}};
         }
-    const bool dok = cudaMalloc(&E->sxdir, (size_t)QW_LAYERS * E_E * sizeof(kq_sx_ent)) == cudaSuccess &&
-                     cudaMemcpy(E->sxdir, dir, (size_t)QW_LAYERS * E_E * sizeof(kq_sx_ent), cudaMemcpyHostToDevice) == cudaSuccess;
+    const bool dok = cudaMalloc(&E->sxdir, (size_t)SM_LAYERS * E_E * sizeof(kq_sx_ent)) == cudaSuccess &&
+                     cudaMemcpy(E->sxdir, dir, (size_t)SM_LAYERS * E_E * sizeof(kq_sx_ent), cudaMemcpyHostToDevice) == cudaSuccess;
     free(dir);
     if (!dok) return fail("expert 目錄放進 GPU 失敗");
-    for (int l = 0; l < QW_LAYERS; l++) {
-        const qw_layer *L = &m->layers[l];
+    for (int l = 0; l < SM_LAYERS; l++) {
+        const sm_layer *L = &m->layers[l];
         eng_lw *W = &E->L[l];
         if (!ghcw(E, &L->attn_hc, &W->ahc, l) || !ghcw(E, &L->mlp_hc, &W->mhc, l)) return false;
         if (!W->ahc.inject.p || !W->mhc.inject.p) return fail("GGUF 第 %d 層 HC 沒有 inject", l);
         W->att = L->full_attn;
         if (L->full_attn) {
-            const qw_attn *A = &L->att;
+            const sm_attn *A = &L->att;
             if (!gq8(E, &A->q, &W->q, "attn_q", l) || !gq8(E, &A->k, &W->k, "attn_k", l) || !gq8(E, &A->v, &W->v, "attn_v", l) ||
                 !gq8(E, &A->o, &W->o, "attn_output", l) || !gbf(E, &A->idx_q, &W->idx, "indexer.q_proj", l))
                 return false;
@@ -209,7 +209,7 @@ static bool bind_gguf(eng *E) {
                 return fail("GGUF 第 %d 層 indexer 的 q / k 不相鄰", l);
             W->qn = kw(E, A->q_norm); W->kn = kw(E, A->k_norm); W->iqn = kw(E, A->idx_q_norm); W->ikn = kw(E, A->idx_k_norm);
         } else {
-            const qw_deltanet *N = &L->lin;
+            const sm_deltanet *N = &L->lin;
             if (!gq8(E, &N->qkv, &W->qkv, "attn_qkv_gate（qkv）", l) || !gq8(E, &N->z, &W->z, "attn_qkv_gate（z）", l) || !gq8(E, &N->out, &W->out, "ssm_out", l) ||
                 !bfw(&N->a, "ssm_beta_alpha（alpha）", l) || !bfw(&N->b, "ssm_beta_alpha（beta）", l))
                 return false;
@@ -219,7 +219,7 @@ static bool bind_gguf(eng *E) {
             W->conv = kw(E, N->conv1d); W->dtb = kw(E, N->dt_bias); W->nrm = kw(E, N->norm);
             W->aneg = dev(E, N->A_neg);
         }
-        const qw_moe *M = &L->moe;
+        const sm_moe *M = &L->moe;
         if (!bfw(&M->router, "ffn_gate_inp", l) || !bfw(&M->sh_gate_w, "ffn_gate_inp_shexp", l)) return false;
         W->wr = kbf(E, &M->router);
         W->wsg = kbf(E, &M->sh_gate_w);
@@ -231,7 +231,7 @@ static bool bind_gguf(eng *E) {
         for (int e = 0; e < E_E; e++) eb += M->ex[e].bytes;
         W->moe_bytes_per_expert = eb / E_E;
         if (L->has_ple) {
-            const qw_ple *P = &L->ple;
+            const sm_ple *P = &L->ple;
             if (l != 1) return fail("PLE 不在第 1 層");
             if (!gq8(E, &P->key, &E->ple_key, "ple_key", l) || !gq8(E, &P->value, &E->ple_val, "ple_value", l)) return false;
             E->ple_nk = kw(E, P->norm_key); E->ple_nq = kw(E, P->norm_query); E->ple_nc = kw(E, P->norm_conv); E->ple_cw = kw(E, P->conv1d);
@@ -240,7 +240,7 @@ static bool bind_gguf(eng *E) {
     if (!ghcw(E, &m->mixer, &E->mixer, -1)) return false;
     if (E->mixer.inject.p) return fail("GGUF 的 mixer HC 有 inject");
     if (!gq8(E, &m->lm_head, &E->lm, "output", -1)) return false;
-    const qw_ple_tab *pt = &m->ple_tab;
+    const sm_ple_tab *pt = &m->ple_tab;
     for (int i = 0; i < 3; i++) E->ple.mult[i] = pt->mult[i];
     for (int i = 0; i < 16; i++) { E->ple.off[i] = pt->head_off[i]; E->ple.size[i] = pt->head_vocab[i]; }
     E->ple.nrows = pt->rows;
@@ -248,14 +248,14 @@ static bool bind_gguf(eng *E) {
     E->ple.fmt = KOPS_Q8_0;
     E->ple.dim = pt->dim;
     if (pt->type != KOPS_Q8_0 || kops_ple_rowb(KOPS_Q8_0, pt->dim) != pt->row_bytes) return fail("PLE 表的格式不是 Q8_0 × %d", pt->dim);
-    for (int l = 0; l < QW_LAYERS; l++)
+    for (int l = 0; l < SM_LAYERS; l++)
         if (!E->L[l].ahc.norm || !E->L[l].moe.base || !E->L[l].sd.p || !E->L[l].wr.p || !E->L[l].wsg.p) return fail("GGUF 第 %d 層權重不在 GPU 上", l);
     if (!E->lm.p || !E->embed || !E->ple_key.p || !E->ple_cw.p) return fail("GGUF 的 output / token_embd / PLE 權重不在 GPU 上");
     return true;
 }
 
 // ---------------------------------------------------------------- PLE 表：O_DIRECT 經 pinned 暫存讀進 cudaMalloc
-// 表在獨立的 GGUF（Ultra：qw_ple_tab 的 off 4096 對齊）或 GGUF 主檔裡（off 不對齊），整段放進裝置記憶體，GPU 查表
+// 表在獨立的 GGUF（Ultra：sm_ple_tab 的 off 4096 對齊）或 GGUF 主檔裡（off 不對齊），整段放進裝置記憶體，GPU 查表
 // （kops_ple_gather_gpu / _raw）。以前放 cudaMallocHost：GB10 上 GPU 讀 pinned 記憶體用小頁，表 21.8 GB 的隨機查表幾乎每次 TLB miss
 // （4K prefill 的查表 9 ms）；cudaMalloc 用大頁。cudaMalloc 的記憶體 CPU 讀不到：CPU 端不讀這份表（decode 也在 GPU 查表）。
 // 讀對齊的超集 [off − off % 4096, off + len)（O_DIRECT），每個執行緒一塊 PLE_CHUNK 的 pinned 暫存，讀完一塊同步複製到裝置
@@ -302,14 +302,14 @@ out:
     return NULL;
 }
 static bool ple_load(eng *E) {
-    const qw_ple_tab *pt = &E->m->ple_tab;
+    const sm_ple_tab *pt = &E->m->ple_tab;
     if (!pt->path || !pt->len) return fail("沒有 PLE 表");
     // 讀的範圍 [lo, pt->off + pt->len)，lo 往下對齊到 4096（Ultra 的 off 已對齊：head = 0）。
     // 結尾不是 4096 的倍數時，最後一段由 ple_reader 的 EINVAL 退回一般讀
     const uint64_t head = pt->off % 4096, lo = pt->off - head, rlen = head + pt->len;
-    const double t0 = qw_now();
+    const double t0 = sm_now();
     // 記憶體：eng_open 開頭的檢查已經算進表的大小（pleb）；這裡再看一次，表 + 暫存之後系統可用記憶體至少要留 QW_GPU_HEADROOM_GB
-    // （同 qw_dbuf_new 的規則；表不經 qw_dbuf_new，不算進 QW_GPU_MAX_GB 的計數，與以前 pinned 時相同）
+    // （同 sm_dbuf_new 的規則；表不經 sm_dbuf_new，不算進 QW_GPU_MAX_GB 的計數，與以前 pinned 時相同）
     plat_mem pm = {0};
     plat_meminfo(&pm);
     const double hr = getenv("QW_GPU_HEADROOM_GB") && *getenv("QW_GPU_HEADROOM_GB") ? atof(getenv("QW_GPU_HEADROOM_GB")) * 1e9 : 8e9,
@@ -336,7 +336,7 @@ static bool ple_load(eng *E) {
             return fail("PLE 表比對：cudaMemcpy 失敗");
         if (memcmp(chk[0], pt->tab, 4096) || memcmp(chk[1], pt->tab + pt->len - 4096, 4096)) return fail("PLE 表的內容與 mmap 不符");
     }
-    fprintf(stderr, "[engine] PLE 表 %.2f GB 讀進 GPU（O_DIRECT，cudaMalloc）：%.1f 秒\n", pt->len / 1e9, qw_now() - t0);
+    fprintf(stderr, "[engine] PLE 表 %.2f GB 讀進 GPU（O_DIRECT，cudaMalloc）：%.1f 秒\n", pt->len / 1e9, sm_now() - t0);
     return true;
 }
 
@@ -354,7 +354,7 @@ static size_t gws_max(size_t b, const eng_wq *w, const eng_wq *w2) {
 }
 static size_t gws_bytes(const eng *E) {
     size_t b = 0;
-    for (int l = 0; l < QW_LAYERS; l++) {
+    for (int l = 0; l < SM_LAYERS; l++) {
         const eng_lw *L = &E->L[l];
         const eng_wq *w[] = {&L->ahc.down, &L->ahc.up, &L->ahc.inject, &L->mhc.down, &L->mhc.up, &L->mhc.inject, &L->qkv, &L->z, &L->out,
                              &L->q, &L->k, &L->v, &L->o, &L->idx, &L->sd};
@@ -396,7 +396,7 @@ static bool ws_alloc(eng *E) {
     };
     size_t tot = 0;
     for (size_t i = 0; i < sizeof a / sizeof a[0]; i++) tot += (a[i].n + 255) / 256 * 256;
-    if (!qw_dbuf_new(E->g, tot, &E->wsb)) return fail("工作區：%s", qw_gpu_error());
+    if (!sm_dbuf_new(E->g, tot, &E->wsb)) return fail("工作區：%s", sm_gpu_error());
     CU(cudaMemsetAsync(E->wsb.dev, 0, tot, E->s));
     char *p = E->wsb.dev;
     for (size_t i = 0; i < sizeof a / sizeof a[0]; i++) { *a[i].p = p; p += (a[i].n + 255) / 256 * 256; }
@@ -419,13 +419,13 @@ size_t eng_slot_bytes(const eng_slot *s) {
     return b;
 }
 
-// small 的排列：[0, 256) 位置 / kops_spec / rng、hist_d [max_ctx + 2 + E_TMAX + 64]、vision 的位置表 vt_d [1 + QW_IMG_MAX]（16 位元組對齊）
+// small 的排列：[0, 256) 位置 / kops_spec / rng、hist_d [max_ctx + 2 + E_TMAX + 64]、vision 的位置表 vt_d [1 + SM_IMG_MAX]（16 位元組對齊）
 static size_t vt_off(const eng *E) { return (256 + (size_t)(E->max_ctx + 2 + E_TMAX + 64) * 4 + 15) / 16 * 16; }
 bool eng_slot_alloc(eng *E, eng_slot *s) {
     if (s->live) return true;
-    if (!qw_dbuf_new(E->g, E_STATE_BYTES, &s->st)) return fail("slot %d 狀態：%s", s->id, qw_gpu_error());
-    const size_t sm = vt_off(E) + (size_t)(1 + QW_IMG_MAX) * sizeof(kops_vimg);
-    if (!qw_dbuf_new(E->g, sm, &s->small)) { qw_dbuf_free(E->g, &s->st); return fail("slot %d：%s", s->id, qw_gpu_error()); }
+    if (!sm_dbuf_new(E->g, E_STATE_BYTES, &s->st)) return fail("slot %d 狀態：%s", s->id, sm_gpu_error());
+    const size_t sm = vt_off(E) + (size_t)(1 + SM_IMG_MAX) * sizeof(kops_vimg);
+    if (!sm_dbuf_new(E->g, sm, &s->small)) { sm_dbuf_free(E->g, &s->st); return fail("slot %d：%s", s->id, sm_gpu_error()); }
     s->S = s->st.dev;
     s->conv = (float *)(s->S + E_S_ELEMS);
     s->plest = s->conv + E_CONV_FLOATS;
@@ -445,9 +445,9 @@ void eng_slot_free(eng *E, eng_slot *s) {
     s->nsnap = 0;
     eng_snap_spare_free(E, s);
     eng_kv_slot_del(E, s);
-    qw_dbuf_free(E->g, &s->st);
-    qw_dbuf_free(E->g, &s->small);
-    qw_dbuf_free(E->g, &s->spb);
+    sm_dbuf_free(E->g, &s->st);
+    sm_dbuf_free(E->g, &s->small);
+    sm_dbuf_free(E->g, &s->spb);
     s->gdn_pend = s->conv_pend = s->ple_pend = NULL;
     s->spJ = 0;
     s->live = false;
@@ -478,12 +478,12 @@ bool eng_snap_save(eng *E, eng_slot *s, const void *src, int pos) {
     if (!src && !eng_spec_commit(E, s)) return false; // 並發 MTP：上一輪接受的步數還沒寫回
     eng_snap *n = &s->snaps[s->nsnap];
     if (!n->d.dev) {
-        if (!qw_dbuf_new(E->g, E_STATE_BYTES, &n->d)) return fail("快照：%s", qw_gpu_error());
+        if (!sm_dbuf_new(E->g, E_STATE_BYTES, &n->d)) return fail("快照：%s", sm_gpu_error());
         E->snap_bytes += n->d.size;
     }
     CU(cudaMemcpyAsync(n->d.dev, src ? src : s->st.dev, E_STATE_BYTES, cudaMemcpyDeviceToDevice, E->s));
     n->pos = pos;
-    n->t = qw_now();
+    n->t = sm_now();
     s->nsnap++;
     return true;
 }
@@ -492,7 +492,7 @@ bool eng_snap_store(eng *E, eng_slot *s, int i, const void *src, int pos) {
     if (!src && !eng_spec_commit(E, s)) return false;
     CU(cudaMemcpyAsync(s->snaps[i].d.dev, src ? src : s->st.dev, E_STATE_BYTES, cudaMemcpyDeviceToDevice, E->s));
     s->snaps[i].pos = pos;
-    s->snaps[i].t = qw_now();
+    s->snaps[i].t = sm_now();
     return true;
 }
 bool eng_snap_restore(eng *E, eng_slot *s, int i) {
@@ -503,13 +503,13 @@ bool eng_snap_restore(eng *E, eng_slot *s, int i) {
     s->exact = n->exact ? n->pos : -1;
     CU(cudaMemcpyAsync(s->pos_d, &s->pos, 4, cudaMemcpyHostToDevice, E->s));
     if (!eng_hist_upload(E, s, s->pos)) return false;
-    n->t = qw_now();
+    n->t = sm_now();
     return true;
 }
 // 丟掉第 i 份：buffer 移到第 nsnap 格當備用（之後的 eng_snap_save 直接用；第 nsnap 格以後只有 d 有意義）
 void eng_snap_drop(eng *E, eng_slot *s, int i) {
     (void)E;
-    const qw_dbuf d = s->snaps[i].d;
+    const sm_dbuf d = s->snaps[i].d;
     memmove(&s->snaps[i], &s->snaps[i + 1], sizeof(eng_snap) * (size_t)(s->nsnap - i - 1));
     s->nsnap--;
     memset(&s->snaps[s->nsnap], 0, sizeof(eng_snap));
@@ -519,7 +519,7 @@ void eng_snap_drop(eng *E, eng_slot *s, int i) {
 void eng_snap_spare_free(eng *E, eng_slot *s) {
     for (int i = s->nsnap; i < E_SNAP_MAX; i++) {
         E->snap_bytes -= s->snaps[i].d.size;
-        qw_dbuf_free(E->g, &s->snaps[i].d);
+        sm_dbuf_free(E->g, &s->snaps[i].d);
     }
 }
 bool eng_state_copy(eng *E, eng_slot *d, const eng_slot *src, const void *state, int upto) {
@@ -537,28 +537,28 @@ bool eng_state_copy(eng *E, eng_slot *d, const eng_slot *src, const void *state,
 int eng_vsegs(const eng_slot *S, int p0, int n, eng_vseg *seg, int cap) {
     int k = 0;
     for (int i = 0; i < S->nimg && k < cap; i++) {
-        const qw_img *g = &S->img[i];
+        const sm_img *g = &S->img[i];
         const int N = g->gh * g->gw, a = g->r0 > p0 ? g->r0 : p0, b = g->r0 + N < p0 + n ? g->r0 + N : p0 + n;
         if (a >= b) continue;
-        seg[k++] = (eng_vseg){a - p0, b - a, g->emb ? g->emb + (size_t)(a - g->r0) * E_D : NULL, g->ple ? g->ple : QW_IMG_TOKEN};
+        seg[k++] = (eng_vseg){a - p0, b - a, g->emb ? g->emb + (size_t)(a - g->r0) * E_D : NULL, g->ple ? g->ple : SM_IMG_TOKEN};
     }
     return k;
 }
-bool eng_img_set(eng *E, eng_slot *S, const qw_img *im, int n) {
-    if (n < 0 || n > QW_IMG_MAX) return fail("圖片表：%d 張（上限 %d）", n, QW_IMG_MAX);
+bool eng_img_set(eng *E, eng_slot *S, const sm_img *im, int n) {
+    if (n < 0 || n > SM_IMG_MAX) return fail("圖片表：%d 張（上限 %d）", n, SM_IMG_MAX);
     if (!S->img && n) {
-        S->img = malloc(sizeof(qw_img) * QW_IMG_MAX);
-        S->vt_h = malloc(sizeof(kops_vimg) * (1 + QW_IMG_MAX));
+        S->img = malloc(sizeof(sm_img) * SM_IMG_MAX);
+        S->vt_h = malloc(sizeof(kops_vimg) * (1 + SM_IMG_MAX));
         if (!S->img || !S->vt_h) return fail("圖片表：malloc");
     }
     S->nimg = n;
     if (!n) return true;
-    memcpy(S->img, im, sizeof(qw_img) * (size_t)n);
+    memcpy(S->img, im, sizeof(sm_img) * (size_t)n);
     // rope 起點（HF get_rope_index）：第 i 張圖之前的位置差 Δ = Σ_{j<i} (N_j − max(gh_j, gw_j))，s_i = r0_i − Δ
     int dl = 0;
     S->vt_h[0] = (kops_vimg){n, 0, 0, 0};
     for (int i = 0; i < n; i++) {
-        const qw_img *g = &im[i];
+        const sm_img *g = &im[i];
         const int N = g->gh * g->gw;
         S->vt_h[1 + i] = (kops_vimg){g->r0, N, g->gw, g->r0 - dl};
         dl += N - (g->gh > g->gw ? g->gh : g->gw);
@@ -575,8 +575,8 @@ bool eng_hist_upload(eng *E, eng_slot *S, int n) {
     int32_t *t = malloc(sizeof(int32_t) * (size_t)(n + 2));
     if (!t) return fail("hist：malloc");
     memcpy(t, S->hist, sizeof(int32_t) * (size_t)(n + 2));
-    eng_vseg sg[QW_IMG_MAX];
-    const int ns = eng_vsegs(S, 0, n, sg, QW_IMG_MAX);
+    eng_vseg sg[SM_IMG_MAX];
+    const int ns = eng_vsegs(S, 0, n, sg, SM_IMG_MAX);
     for (int k = 0; k < ns; k++)
         for (int j = 0; j < sg[k].m; j++) t[2 + sg[k].a + j] = sg[k].ple;
     const cudaError_t c1 = cudaMemcpyAsync(S->hist_d, t, sizeof(int32_t) * (size_t)(n + 2), cudaMemcpyHostToDevice, E->s);
@@ -845,7 +845,7 @@ static bool encode(eng *E, const eng_seq *q, int nq, unsigned fl, bool from_host
     bool pending = false; // E->out 是上一個子層的輸出、還沒加進 h（延後到下一個 HC 的 kops_hcf）
     int li = 0, ai = 0;
     const kq_qx qxr = qxv(E->qxr, E_D, 0), qgy = qxv(E->qgy, E_Z, 0), qay = qxv(E->qay, E_AY, 0), qsh = qxv(E->qshh, E_FF, 0);
-    for (int l = 0; l < QW_LAYERS; l++) {
+    for (int l = 0; l < SM_LAYERS; l++) {
         const eng_lw *W = &E->L[l];
         if (l == 1) { // PLE：先套用延後的殘差（Strata：第 1 層開頭、attn HC 之前）
             if (!join_(E)) return false;
@@ -1122,7 +1122,7 @@ static bool use_graph(void) {
 static bool spb_alloc(eng *E, eng_slot *S) {
     if (S->spb.dev) return true;
     const size_t g = (size_t)E_NLIN * 2 * KOPS_GDN_PEND, c = (size_t)E_NLIN * 2 * KOPS_CONV_PEND, p = (size_t)2 * KOPS_PLE_PEND;
-    if (!qw_dbuf_new(E->g, (g + c + p) * 4, &S->spb)) return fail("slot %d 待重放緩衝區：%s", S->id, qw_gpu_error());
+    if (!sm_dbuf_new(E->g, (g + c + p) * 4, &S->spb)) return fail("slot %d 待重放緩衝區：%s", S->id, sm_gpu_error());
     S->gdn_pend = S->spb.dev;
     S->conv_pend = S->gdn_pend + g;
     S->ple_pend = S->conv_pend + c;
@@ -1227,7 +1227,7 @@ bool eng_fwd(eng *E, const eng_seq *q, int nq, unsigned fl) {
     }
     if (!ok) { cudaGetLastError(); return false; }
     if (fl & EF_VERIFY) { // 位置不動；開頭重放過了
-        for (int i = 0; i < nq; i++) { q[i].s->spJ = 0; q[i].s->last = qw_now(); }
+        for (int i = 0; i < nq; i++) { q[i].s->spJ = 0; q[i].s->last = sm_now(); }
         return true;
     }
     int T = 0;
@@ -1238,7 +1238,7 @@ bool eng_fwd(eng *E, const eng_seq *q, int nq, unsigned fl) {
         S->exact = -1; // 與從 0 的 prefill（kpf）逐位元相同的只有 eng_pf_fwd_ms 算的
         S->pos += q[i].n;
         S->vlen = S->pos;
-        S->last = qw_now();
+        S->last = sm_now();
     }
     return true;
 }
@@ -1328,18 +1328,18 @@ bool eng_open(eng *E, const char *model_dir, int max_ctx, int nslots, char *err,
     E->pdl = !(getenv("QW_PDL") && !atoi(getenv("QW_PDL")));
     kops_set_pdl(E->pdl);
     eng_set_pdl(E->pdl);
-    E->g = qw_gpu_open();
-    if (!E->g) { snprintf(err, errlen, "GPU：%s", qw_gpu_error()); return false; }
+    E->g = sm_gpu_open();
+    if (!E->g) { snprintf(err, errlen, "GPU：%s", sm_gpu_error()); return false; }
     size_t gf = 0, gt = 0;
-    qw_gpu_mem_info(&gf, &gt);
+    sm_gpu_mem_info(&gf, &gt);
     plat_mem pm = {0};
     plat_meminfo(&pm);
-    fprintf(stderr, "[engine] GPU %s（%d SM），MemAvailable %.1f GB，預算 %.0f GB\n", qw_gpu_name(E->g), qw_gpu_sm_count(E->g), pm.avail / 1e9,
-            qw_gpu_budget(E->g) / 1e9);
-    const double t0 = qw_now();
-    E->m = qw_model_open(model_dir, err, errlen);
+    fprintf(stderr, "[engine] GPU %s（%d SM），MemAvailable %.1f GB，預算 %.0f GB\n", sm_gpu_name(E->g), sm_gpu_sm_count(E->g), pm.avail / 1e9,
+            sm_gpu_budget(E->g) / 1e9);
+    const double t0 = sm_now();
+    E->m = sm_model_open(model_dir, err, errlen);
     if (!E->m) return false;
-    E->gguf = E->m->src == QW_SRC_GGUF;
+    E->gguf = E->m->src == SM_SRC_GGUF;
     // 一次算好的記憶體預算：權重（各區域）+ PLE 表（cudaMalloc）+ 工作區 + 8 GB 餘裕，剩下的給 slot（KV、狀態、快照）
     double wb = 0;
     for (int i = 0; i < E->m->st->nfiles; i++) wb += (double)E->m->st->files[i]->size;
@@ -1350,7 +1350,7 @@ bool eng_open(eng *E, const char *model_dir, int max_ctx, int nslots, char *err,
                  wb / 1e9, pleb / 1e9, pfb / 1e9);
         return false;
     }
-    if (!qw_wload_open(E->g, E->m, &E->w, err, errlen)) return false; // Ultra：qw_wload_model；GGUF：qw_wload_plan
+    if (!sm_wload_open(E->g, E->m, &E->w, err, errlen)) return false; // Ultra：sm_wload_model；GGUF：sm_wload_plan
     fprintf(stderr, "[engine] 權重載進 GPU：%.2f GB，%.2f 秒（%.1f GB/s）\n", E->w.dev_bytes / 1e9, E->w.secs, E->w.dev_bytes / E->w.secs / 1e9);
     // stream 先建：之後的裝置端初始化（bind 的 expert 目錄、ws_alloc 清 0、prefill 權重複本）都排在 E->s 上。E->s 是 non-blocking，
     // legacy stream 的 cudaMemcpy / cudaMemset 與它沒有先後，第一次 forward 可能在它們做完之前就讀
@@ -1367,7 +1367,7 @@ bool eng_open(eng *E, const char *model_dir, int max_ctx, int nslots, char *err,
     for (int i = 0; i < nslots; i++) E->slots[i].id = i;
     plat_meminfo(&pm);
     // slot 的記憶體上限由 serve 決定（SLOT_BUDGET：QW_SLOT_MEM_GB，再照 QW_MEM_LEVEL_MIN 調整）；engine 不另算
-    fprintf(stderr, "[engine] 開好：%.1f 秒；MemAvailable %.1f GB\n", qw_now() - t0, pm.avail / 1e9);
+    fprintf(stderr, "[engine] 開好：%.1f 秒；MemAvailable %.1f GB\n", sm_now() - t0, pm.avail / 1e9);
     return true;
 }
 
@@ -1381,7 +1381,7 @@ void eng_close(eng *E) {
     for (int i = 0; i < E->ngc; i++) cudaGraphExecDestroy(E->gc[i].ex);
     free(E->gc);
     if (E->trace_d) cudaFree(E->trace_d);
-    qw_dbuf_free(E->g, &E->wsb);
+    sm_dbuf_free(E->g, &E->wsb);
     if (E->in_tok) cudaFreeHost(E->in_tok);
     if (E->lg_h) cudaFreeHost(E->lg_h);
     if (E->bad_h) cudaFreeHost(E->bad_h);
@@ -1392,7 +1392,7 @@ void eng_close(eng *E) {
     if (E->ple_dev) cudaFree(E->ple_dev);
     if (E->sxdir) cudaFree(E->sxdir);
     if (E->s) cudaStreamDestroy(E->s);
-    qw_wload_free(&E->w);
-    qw_model_close(E->m);
-    qw_gpu_close(E->g);
+    sm_wload_free(&E->w);
+    sm_model_close(E->m);
+    sm_gpu_close(E->g);
 }

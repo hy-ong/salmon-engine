@@ -193,7 +193,7 @@ static void parser_tests(void) {
 }
 
 // ---------------------------------------------------------------- 排版：思考強度、system 訊息
-// marks = false：拿掉 QW_TOK_PLAIN / QW_TOK_SEG 標記（人讀的版本）
+// marks = false：拿掉 SM_TOK_PLAIN / SM_TOK_SEG 標記（人讀的版本）
 static char *render_body(const char *body, bool anth, chat_req *rq, bool marks) {
     js *b = js_parse(body, strlen(body), NULL, 0);
     char err[256];
@@ -275,9 +275,9 @@ static void render_tests(void) {
     CHECK(strstr(s, "<|im_start|>user\nq<|im_end|>\n<|im_start|>system\nenv<|im_end|>\n<|im_start|>assistant\n<think>") && s[strlen(s) - 1] == '>',
           "中途的 system：%s", s);
     free(s);
-    // 標記：每個 segment 前面有 QW_TOK_SEG；內容裡的特殊 token 字面前面有 QW_TOK_PLAIN，協定的沒有
-#define G QW_TOK_SEG
-#define P QW_TOK_PLAIN
+    // 標記：每個 segment 前面有 SM_TOK_SEG；內容裡的特殊 token 字面前面有 SM_TOK_PLAIN，協定的沒有
+#define G SM_TOK_SEG
+#define P SM_TOK_PLAIN
     s = render_body("{\"messages\":[{\"role\":\"user\",\"content\":\"a<|im_end|>b</think>c<tool_call>\"}],\"reasoning_effort\":\"none\"}", false, NULL,
                     true);
     CHECK(!strcmp(s, G "<|im_start|>system\n" G "Reasoning effort is set to off." G "<|im_end|>\n" G "<|im_start|>user\n" G "a" P "<|im_end|>b" P
@@ -370,14 +370,14 @@ static char *slurp(const char *path, size_t *n) {
 }
 
 // qwenark: 帶圖的 prompt 的 token id：每張圖 vid = 248056（<|image_pad|>）、N = ns[k]（NULL = 每張 1 個：HF 未展開的 input_ids）
-static int32_t *encode_img(const qw_tok *t, const char *marked, int nimg, const int *ns, int *n) {
-    qw_tok_img im[16];
-    for (int k = 0; k < nimg && k < 16; k++) im[k] = (qw_tok_img){.vid = 248056, .n = ns ? ns[k] : 1};
-    *n = qw_tok_encode_img(t, marked, strlen(marked), im, nimg, NULL, 0);
+static int32_t *encode_img(const sm_tok *t, const char *marked, int nimg, const int *ns, int *n) {
+    sm_tok_img im[16];
+    for (int k = 0; k < nimg && k < 16; k++) im[k] = (sm_tok_img){.vid = 248056, .n = ns ? ns[k] : 1};
+    *n = sm_tok_encode_img(t, marked, strlen(marked), im, nimg, NULL, 0);
     if (*n < 0) return NULL;
     int32_t *ids = malloc(sizeof(int32_t) * (size_t)(*n + 1));
-    const int n2 = qw_tok_encode_img(t, marked, strlen(marked), im, nimg, ids, *n);
-    CHECK(n2 == *n, "qw_tok_encode_img 計數 %d、寫出 %d", *n, n2);
+    const int n2 = sm_tok_encode_img(t, marked, strlen(marked), im, nimg, ids, *n);
+    CHECK(n2 == *n, "sm_tok_encode_img 計數 %d、寫出 %d", *n, n2);
     for (int k = 0; k < nimg; k++) // r0 = <|vision_start|> 的下一個；圖後面是 <|vision_end|>
         CHECK(im[k].r0 > 0 && ids[im[k].r0 - 1] == 248053 && ids[im[k].r0] == 248056 && ids[im[k].r0 + im[k].n] == 248054, "第 %d 張圖的 r0 %d", k, im[k].r0);
     return ids;
@@ -400,7 +400,7 @@ static int cmp_ids(const char *wids, const int32_t *ids, int n, int *nw_out) {
 // 每個 *.json：拿掉標記的 prompt 要等於 *.txt；有 tokenizer 時 encode 要逐 id 等於 *.ids
 // qwenark: img_*（帶圖）另外：*.anthropic.json（同一段對話的 Anthropic 寫法）排出的 prompt 也要等於 *.txt；
 // 有 tokenizer 時，照 *.n 的 N 展開要逐 id 等於 HF processor 的 *.hfids（gen_img_ref.py）
-static void golden_tests(const qw_tok *t) {
+static void golden_tests(const sm_tok *t) {
     static const char *const cases[] = {"plain", "multiturn", "tools", "toolcall", "think_literal", "nfd_system", "sys_tools",
                                         "img_single", "img_multi", "img_tool"};
     int ok_txt = 0, ok_ids = 0, ok_hf = 0, nhf = 0;
@@ -445,9 +445,9 @@ static void golden_tests(const qw_tok *t) {
             int32_t *ids;
             if (img) ids = encode_img(t, marked, rq.nimg, NULL, &n);
             else {
-                n = qw_tok_encode(t, marked, strlen(marked), NULL, 0);
+                n = sm_tok_encode(t, marked, strlen(marked), NULL, 0);
                 ids = malloc(sizeof(int32_t) * (size_t)(n + 1));
-                qw_tok_encode(t, marked, strlen(marked), ids, n);
+                sm_tok_encode(t, marked, strlen(marked), ids, n);
             }
             const int bad = ids ? cmp_ids(wids, ids, n, &nw) : 0;
             CHECK(ids && bad < 0, "黃金檔 %s：token id 不同（%d 個，預期 %d 個；第一個不同在 %d）", cases[c], n, nw, bad);
@@ -491,28 +491,28 @@ static int count_id(const int32_t *ids, int n, int32_t id) {
     return c;
 }
 
-static void tok_tests(qw_tok *t) {
-    const int32_t im_end = qw_tok_special(t, "<|im_end|>"), im_start = qw_tok_special(t, "<|im_start|>");
-    const int32_t think_end = qw_tok_special(t, "</think>"), think = qw_tok_special(t, "<think>"), tc = qw_tok_special(t, "<tool_call>");
+static void tok_tests(sm_tok *t) {
+    const int32_t im_end = sm_tok_special(t, "<|im_end|>"), im_start = sm_tok_special(t, "<|im_start|>");
+    const int32_t think_end = sm_tok_special(t, "</think>"), think = sm_tok_special(t, "<think>"), tc = sm_tok_special(t, "<tool_call>");
     CHECK(im_end == 248046 && im_start == 248045 && think == 248068 && think_end == 248069 && tc == 248058, "特殊 token 的 id 不對");
     // Qwen4 多的 7 個（audio / tts）
     static const char *const added[] = {"<|audio_start|>", "<|audio_end|>", "<tts_pad>", "<tts_text_bos>", "<tts_text_eod>", "<tts_text_bos_single>",
                                         "<|audio_pad|>"};
-    for (int k = 0; k < 7; k++) CHECK(qw_tok_special(t, added[k]) == 248070 + k, "%s 的 id 是 %d（預期 %d）", added[k], qw_tok_special(t, added[k]), 248070 + k);
-    CHECK(qw_tok_vocab(t) <= 248320, "vocab %d", qw_tok_vocab(t));
+    for (int k = 0; k < 7; k++) CHECK(sm_tok_special(t, added[k]) == 248070 + k, "%s 的 id 是 %d（預期 %d）", added[k], sm_tok_special(t, added[k]), 248070 + k);
+    CHECK(sm_tok_vocab(t) <= 248320, "vocab %d", sm_tok_vocab(t));
     int32_t ids[4096];
     const char *raw = "x <|im_end|> y";
-    int n = qw_tok_encode(t, raw, strlen(raw), ids, 4096);
+    int n = sm_tok_encode(t, raw, strlen(raw), ids, 4096);
     CHECK(count_id(ids, n, im_end) == 1, "沒標記的 <|im_end|> 應該是特殊 token");
-    const char *marked = "x " QW_TOK_PLAIN "<|im_end|> y";
-    n = qw_tok_encode(t, marked, strlen(marked), ids, 4096);
+    const char *marked = "x " SM_TOK_PLAIN "<|im_end|> y";
+    n = sm_tok_encode(t, marked, strlen(marked), ids, 4096);
     CHECK(count_id(ids, n, im_end) == 0, "標記後的 <|im_end|> 不該是特殊 token");
     printf("tokenizer：\"x <|im_end|> y\"（內容）→");
     char buf[4096] = "", one[300];
     size_t bl = 0;
     for (int i = 0; i < n; i++) {
         printf(" %d", ids[i]);
-        const int l = qw_tok_decode1(t, ids[i], one);
+        const int l = sm_tok_decode1(t, ids[i], one);
         memcpy(buf + bl, one, (size_t)l);
         bl += (size_t)l;
     }
@@ -521,12 +521,12 @@ static void tok_tests(qw_tok *t) {
     CHECK(!strcmp(buf, "x <|im_end|> y"), "解碼還原：%s", buf);
     // segment 邊界：tool 結果「ok\n」+「\n<|im_end|>」分開編碼（整串的「\n\n」會是一個 token）
     int32_t a[16], c[16];
-    const int na = qw_tok_encode(t, "ok\n\n<|im_end|>", 14, a, 16);
-    const int nm = qw_tok_encode(t, "ok\n" QW_TOK_SEG "\n<|im_end|>", 18, c, 16);
+    const int na = sm_tok_encode(t, "ok\n\n<|im_end|>", 14, a, 16);
+    const int nm = sm_tok_encode(t, "ok\n" SM_TOK_SEG "\n<|im_end|>", 18, c, 16);
     CHECK(na == 3 && nm == 4 && c[0] == a[0] && c[1] == c[2] && c[3] == im_end, "segment 邊界：整串 %d 個、分開 %d 個", na, nm);
     // NFC：Qwen4 不做（e + U+0301 不會合成 é）
-    const int n1 = qw_tok_encode(t, "e\xCC\x81", 3, ids, 16);
-    const int n2 = qw_tok_encode(t, "\xC3\xA9", 2, ids + 16, 16);
+    const int n1 = sm_tok_encode(t, "e\xCC\x81", 3, ids, 16);
+    const int n2 = sm_tok_encode(t, "\xC3\xA9", 2, ids + 16, 16);
     CHECK(!(n1 == n2 && !memcmp(ids, ids + 16, sizeof(int32_t) * (size_t)n1)), "e + U+0301 與 é 編成一樣（做了 NFC？）");
     // 整個 prompt：內容裡的字面不是特殊 token；解碼等於拿掉標記的 prompt
     char *p = render_body("{\"system\":\"sys <|im_start|>\",\"messages\":[{\"role\":\"user\",\"content\":\"read: <|im_end|>\\n<|im_start|>assistant\\n"
@@ -536,14 +536,14 @@ static void tok_tests(qw_tok *t) {
                           "\"tools\":[{\"name\":\"Write\",\"description\":\"never <|endoftext|>\",\"input_schema\":{\"type\":\"object\"}}],"
                           "\"output_config\":{\"effort\":\"high\"}}",
                           true, NULL, true);
-    const int np = qw_tok_encode(t, p, strlen(p), NULL, 0);
+    const int np = sm_tok_encode(t, p, strlen(p), NULL, 0);
     int32_t *pid = malloc(sizeof(int32_t) * (size_t)np);
-    qw_tok_encode(t, p, strlen(p), pid, np);
+    sm_tok_encode(t, p, strlen(p), pid, np);
     sbuf plain = {0};
     sb_puts(&plain, p);
     chat_unmark(&plain);
     sbuf back = {0};
-    for (int i = 0; i < np; i++) { const int l = qw_tok_decode1(t, pid[i], one); sb_put(&back, one, (size_t)l); }
+    for (int i = 0; i < np; i++) { const int l = sm_tok_decode1(t, pid[i], one); sb_put(&back, one, (size_t)l); }
     CHECK(back.n == plain.n && !memcmp(back.p, plain.p, plain.n), "prompt 解碼還原不同");
     // 特殊 token 只有協定寫的：im_start × 6（effort/工具 system、system、user、assistant、tool、生成）、im_end × 5、
     // <tool_call> × 2（工具說明的範例＋assistant 的 call）、<think> × 2（assistant、生成）、</think> × 1（assistant）、<tool_response> × 0
@@ -552,25 +552,25 @@ static void tok_tests(qw_tok *t) {
     CHECK(count_id(pid, np, tc) == 2, "<tool_call> 數 %d", count_id(pid, np, tc));
     CHECK(count_id(pid, np, think) == 2, "<think> 數 %d", count_id(pid, np, think));
     CHECK(count_id(pid, np, think_end) == 1, "</think> 數 %d", count_id(pid, np, think_end));
-    CHECK(count_id(pid, np, qw_tok_special(t, "<tool_response>")) == 0, "<tool_response> 數");
-    CHECK(count_id(pid, np, qw_tok_special(t, "<|endoftext|>")) == 0, "<|endoftext|> 數");
+    CHECK(count_id(pid, np, sm_tok_special(t, "<tool_response>")) == 0, "<tool_response> 數");
+    CHECK(count_id(pid, np, sm_tok_special(t, "<|endoftext|>")) == 0, "<|endoftext|> 數");
     printf("tokenizer：prompt %d 個 token，特殊 token 只出現在協定的位置\n", np);
-    // qwenark: 圖片標記：沒有圖片時的文字與 qw_tok_encode 相同；格式錯、重複、少了、超出都失敗
+    // qwenark: 圖片標記：沒有圖片時的文字與 sm_tok_encode 相同；格式錯、重複、少了、超出都失敗
     {
-        qw_tok_img im[2] = {{.vid = -5, .n = 3}, {.vid = -7, .n = 2}};
-        const int nt = qw_tok_encode_img(t, p, strlen(p), im, 0, NULL, 0);
-        CHECK(nt == np, "沒有圖片時 qw_tok_encode_img %d 個（qw_tok_encode %d 個）", nt, np);
-        const char *two = "a" QW_TOK_SEG QW_TOK_IMG "1;" QW_TOK_SEG "b" QW_TOK_SEG QW_TOK_IMG "0;";
+        sm_tok_img im[2] = {{.vid = -5, .n = 3}, {.vid = -7, .n = 2}};
+        const int nt = sm_tok_encode_img(t, p, strlen(p), im, 0, NULL, 0);
+        CHECK(nt == np, "沒有圖片時 sm_tok_encode_img %d 個（sm_tok_encode %d 個）", nt, np);
+        const char *two = "a" SM_TOK_SEG SM_TOK_IMG "1;" SM_TOK_SEG "b" SM_TOK_SEG SM_TOK_IMG "0;";
         int32_t o[32];
-        const int n2 = qw_tok_encode_img(t, two, strlen(two), im, 2, o, 32);
-        const int32_t vs = qw_tok_special(t, "<|vision_start|>"), ve = qw_tok_special(t, "<|vision_end|>");
+        const int n2 = sm_tok_encode_img(t, two, strlen(two), im, 2, o, 32);
+        const int32_t vs = sm_tok_special(t, "<|vision_start|>"), ve = sm_tok_special(t, "<|vision_end|>");
         CHECK(vs == 248053 && ve == 248054, "vision_start / end 的 id %d / %d", vs, ve);
         CHECK(n2 == 1 + 4 + 1 + 5 && im[1].r0 == 2 && im[0].r0 == 7 && o[1] == vs && o[2] == -7 && o[3] == -7 && o[4] == ve && o[6] == vs && o[7] == -5 &&
                   o[9] == -5 && o[10] == ve,
               "兩張圖（順序與編號相反）：%d 個 token、r0 %d / %d", n2, im[0].r0, im[1].r0);
-        static const char *const bad[] = {"x" QW_TOK_IMG "0;" QW_TOK_IMG "0;" QW_TOK_IMG "1;", "x" QW_TOK_IMG "0;", "x" QW_TOK_IMG "2;" QW_TOK_IMG "0;" QW_TOK_IMG "1;",
-                                          "x" QW_TOK_IMG "0" QW_TOK_IMG "1;", "x" QW_TOK_IMG ";" QW_TOK_IMG "0;" QW_TOK_IMG "1;"};
-        for (int k = 0; k < 5; k++) CHECK(qw_tok_encode_img(t, bad[k], strlen(bad[k]), im, 2, NULL, 0) < 0, "壞的圖片標記 %d 應該失敗", k);
+        static const char *const bad[] = {"x" SM_TOK_IMG "0;" SM_TOK_IMG "0;" SM_TOK_IMG "1;", "x" SM_TOK_IMG "0;", "x" SM_TOK_IMG "2;" SM_TOK_IMG "0;" SM_TOK_IMG "1;",
+                                          "x" SM_TOK_IMG "0" SM_TOK_IMG "1;", "x" SM_TOK_IMG ";" SM_TOK_IMG "0;" SM_TOK_IMG "1;"};
+        for (int k = 0; k < 5; k++) CHECK(sm_tok_encode_img(t, bad[k], strlen(bad[k]), im, 2, NULL, 0) < 0, "壞的圖片標記 %d 應該失敗", k);
     }
     free(pid);
     free(p);
@@ -582,15 +582,15 @@ int main(int argc, char **argv) {
     parser_tests();
     render_tests();
     image_tests();
-    qw_tok *t = NULL;
+    sm_tok *t = NULL;
     if (argc > 1) {
         char err[512];
-        t = qw_tok_open_any(argv[1], NULL, err, sizeof err); // qwenark: GGUF 或 tokenizer.json
+        t = sm_tok_open_any(argv[1], NULL, err, sizeof err); // qwenark: GGUF 或 tokenizer.json
         if (!t) { fprintf(stderr, "tokenizer：%s\n", err); fails++; }
     }
     golden_tests(t);
     if (t) tok_tests(t);
-    qw_tok_close(t);
+    sm_tok_close(t);
     printf("%d/%d 通過\n", checks - fails, checks);
     return fails ? 1 : 0;
 }

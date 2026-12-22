@@ -43,7 +43,7 @@ _Static_assert((int)HR >= (int)E_BMAX, "eng_mtp4_round 讀的 H2 列號 = encode
 // 一個 slot 的 MTP 狀態
 typedef struct {
     kops_kv kv;
-    qw_dbuf b;
+    sm_dbuf b;
     unsigned gen; // KV 重新配置過幾次（graph 的 key）
     int last_pos; // H2 第 HR + sid 列（hook 留著的最後一列的 fc_hidden）的位置；-1 = 沒有
 } mslot;
@@ -85,7 +85,7 @@ typedef struct {
 } mchunk;
 
 struct eng_mtp4 {
-    qw_gpu *g;
+    sm_gpu *g;
     int K, capmax;
     float conf; // eng_mtp4_conf
     // 權重（BF16 / F32，裝置）
@@ -100,7 +100,7 @@ struct eng_mtp4 {
     int nsl;
     mslot *sl;
     // 工作區（裝置）：hook 用 HR 列、一輪用 WR 列
-    qw_dbuf wsb;
+    sm_dbuf wsb;
     float *e, *en, *e2, *HN, *Rm, *hn, *u, *tr, *trot, *x, *xr, *pd;
     float *H2; // [HR + nsl][HCD]：fc_hidden 的輸出（hook / 連續猜的前 HR 列）；第 HR + sid 列 = slot sid 留著的最後一列
     float *qg, *kk, *vv, *iqk, *aq, *iq, *ay, *out, *rlg, *wts, *w10, *sgw, *shg, *shu, *shh, *shy, *H, *mws, *lg, *inj[2];
@@ -118,7 +118,7 @@ struct eng_mtp4 {
     cudaEvent_t fd_ev;
     mpiece *pc;
     mchunk *ch;
-    mov *ov; // vision 的覆寫 [pmax + QW_IMG_MAX]
+    mov *ov; // vision 的覆寫 [pmax + SM_IMG_MAX]
     int ovcap;
     bool sqv; // seq_tab 的表有 vision 的 slot
     mtp4_rep *rep_d, *rep_h; // [WR]
@@ -135,14 +135,14 @@ struct eng_mtp4 {
     size_t gws_n;
 };
 
-static const void *dv(eng *E, const st_tensor *t) { return t ? qw_wload_dev(&E->w, t) : NULL; }
-static const uint16_t *bf(eng *E, const qw_mat *m, bool *ok) {
+static const void *dv(eng *E, const st_tensor *t) { return t ? sm_wload_dev(&E->w, t) : NULL; }
+static const uint16_t *bf(eng *E, const sm_mat *m, bool *ok) {
     if (!m->t || m->fmt != SQ_BF16) { *ok = false; return NULL; }
     const char *p = dv(E, m->t);
     if (!p) { *ok = false; return NULL; }
     return (const uint16_t *)(p + m->off);
 }
-static void hcb(eng *E, const qw_hyper *H, kops_hc_w *o, bool *ok) {
+static void hcb(eng *E, const sm_hyper *H, kops_hc_w *o, bool *ok) {
     o->norm = dv(E, H->norm);
     if (!o->norm) *ok = false;
     o->down = bf(E, &H->down, ok);
@@ -151,7 +151,7 @@ static void hcb(eng *E, const qw_hyper *H, kops_hc_w *o, bool *ok) {
 }
 
 // GGUF 的 Q8_0 矩陣：形狀 [N][K]、每列 K / 32 · 34 B、16 B 對齊（kq_gemm 的 Q8_0 規則：K % 256 == 0）
-static w8 q8(eng *E, const qw_mat *m, int N, int K, bool *ok) {
+static w8 q8(eng *E, const sm_mat *m, int N, int K, bool *ok) {
     const char *p = m->t && m->fmt == SQ_Q8_0 ? dv(E, m->t) : NULL;
     if (!p || m->out != N || m->in != K || K % 256 || m->row_bytes != (size_t)K / 32 * 34 || (uintptr_t)(p + m->off) % 16) {
         *ok = false;
@@ -162,10 +162,10 @@ static w8 q8(eng *E, const qw_mat *m, int N, int K, bool *ok) {
 
 // GGUF 的權重（model_gguf.c 的視圖）。不合時 err 寫原因、回傳 false
 static bool bind_gg(eng_mtp4 *M, eng *E, char *err, size_t errlen) {
-    const qw_model *m = E->m;
-    const qw_layer *L = &m->mtp;
-    const qw_attn *A = &L->att;
-    const qw_moe *Mo = &L->moe;
+    const sm_model *m = E->m;
+    const sm_layer *L = &m->mtp;
+    const sm_attn *A = &L->att;
+    const sm_moe *Mo = &L->moe;
     bool ok = true;
     M->ge = q8(E, &m->mtp_fc_emb, E_D, E_D, &ok);
     M->gh = q8(E, &m->mtp_fc_hidden, E_D, E_D, &ok);
@@ -201,7 +201,7 @@ static bool bind_gg(eng_mtp4 *M, eng *E, char *err, size_t errlen) {
     // routed expert 的目錄：Q8 slab（model_gguf.c 的 expert_slabs，MTP 是最後一組 256 個），同 eng_core.c 的 bind_gguf
     kq_sx_ent dir[E_E];
     for (int e = 0; e < E_E; e++) {
-        const qw_expert *x = &Mo->ex[e];
+        const sm_expert *x = &Mo->ex[e];
         if (x->gu != KQ_SX_Q8_0 || x->dn != KQ_SX_Q8_0 || x->off % 16) { snprintf(err, errlen, "MTP（GGUF）的 expert %d 不是 Q8 slab", e); return false; }
         dir[e] = (kq_sx_ent){(uint16_t)e, KQ_SX_Q8_0, KQ_SX_Q8_0, 0, 0, x->off, x->bytes, x->dn_off, {0, 0}};
     }
@@ -238,12 +238,12 @@ void eng_mtp4_close(eng_mtp4 *M) {
     if (M->hsq_h) cudaFreeHost(M->hsq_h);
     if (M->fd_ev) cudaEventDestroy(M->fd_ev);
     if (M->dir_d) cudaFree(M->dir_d);
-    for (int i = 0; i < M->nsl; i++) qw_dbuf_free(M->g, &M->sl[i].b);
+    for (int i = 0; i < M->nsl; i++) sm_dbuf_free(M->g, &M->sl[i].b);
     free(M->sl);
     free(M->pc);
     free(M->ch);
     free(M->ov);
-    qw_dbuf_free(M->g, &M->wsb);
+    sm_dbuf_free(M->g, &M->wsb);
     free(M);
 }
 
@@ -269,14 +269,14 @@ static bool mkv_need(eng_mtp4 *M, eng *E, int sid, int need, int min) {
     int cap = c0 + step > need ? c0 + step : need;
     cap = (cap + E_KV_ALIGN - 1) / E_KV_ALIGN * E_KV_ALIGN;
     if (cap > M->capmax) cap = M->capmax;
-    qw_dbuf nb;
-    if (!qw_dbuf_new(E->g, mkv_bytes(cap), &nb)) return fail("MTP 的 KV %d tokens：%s", cap, qw_gpu_error());
+    sm_dbuf nb;
+    if (!sm_dbuf_new(E->g, mkv_bytes(cap), &nb)) return fail("MTP 的 KV %d tokens：%s", cap, sm_gpu_error());
     kops_kv n;
-    if (!mkv_layout(&n, nb.dev, cap, E->s)) { qw_dbuf_free(E->g, &nb); return fail("MTP 的 KV 頁表"); }
+    if (!mkv_layout(&n, nb.dev, cap, E->s)) { sm_dbuf_free(E->g, &nb); return fail("MTP 的 KV 頁表"); }
     if (c0) {
         CU(cudaMemcpyAsync(nb.dev, L->b.dev, (size_t)(c0 / KOPS_KV_PAGE) * KOPS_KV_LBYTES, cudaMemcpyDeviceToDevice, E->s)); // 頁連續：前 c0 / 64 頁照搬
         CU(cudaStreamSynchronize(E->s));
-        qw_dbuf_free(E->g, &L->b);
+        sm_dbuf_free(E->g, &L->b);
     } else CU(cudaMemsetAsync(nb.dev, 0, (size_t)(cap / KOPS_KV_PAGE) * KOPS_KV_LBYTES, E->s));
     L->b = nb;
     L->kv = n;
@@ -289,7 +289,7 @@ size_t eng_mtp4_kv_bytes(int ntok) { return mkv_bytes((ntok + E_KV_ALIGN - 1) / 
 void eng_mtp4_slot_free(eng_mtp4 *M, int sid) {
     if (sid < 0 || sid >= M->nsl) return;
     mslot *L = &M->sl[sid];
-    qw_dbuf_free(M->g, &L->b); // cudaFree 會等裝置上的工作做完
+    sm_dbuf_free(M->g, &L->b); // cudaFree 會等裝置上的工作做完
     L->kv = (kops_kv){0};
     L->gen++;
     L->last_pos = -1;
@@ -297,7 +297,7 @@ void eng_mtp4_slot_free(eng_mtp4 *M, int sid) {
 
 eng_mtp4 *eng_mtp4_open(eng *E, int K, char *err, size_t errlen) {
     err[0] = 0;
-    const qw_model *m = E->m;
+    const sm_model *m = E->m;
     if (!m->has_mtp) return NULL;
     eng_mtp4 *M = calloc(1, sizeof *M);
     M->g = E->g;
@@ -307,7 +307,7 @@ eng_mtp4 *eng_mtp4_open(eng *E, int K, char *err, size_t errlen) {
         if (!bind_gg(M, E, err, errlen)) { eng_mtp4_close(M); return NULL; }
     } else {
         bool ok = true;
-        const qw_layer *L = &m->mtp;
+        const sm_layer *L = &m->mtp;
         M->fc_e = bf(E, &m->mtp_fc_emb, &ok);
         M->fc_h = bf(E, &m->mtp_fc_hidden, &ok);
         M->norm_e = dv(E, m->mtp_norm_emb);
@@ -315,7 +315,7 @@ eng_mtp4 *eng_mtp4_open(eng *E, int K, char *err, size_t errlen) {
         hcb(E, &L->attn_hc, &M->ahc, &ok);
         hcb(E, &L->mlp_hc, &M->mhc, &ok);
         hcb(E, &m->mtp_mixer, &M->fhc, &ok);
-        const qw_attn *A = &L->att;
+        const sm_attn *A = &L->att;
         M->q = bf(E, &A->q, &ok);
         M->k = bf(E, &A->k, &ok);
         M->v = bf(E, &A->v, &ok);
@@ -326,7 +326,7 @@ eng_mtp4 *eng_mtp4_open(eng *E, int K, char *err, size_t errlen) {
         M->kn = (kops_w){dv(E, A->k_norm), KOPS_F32};
         M->iqn = (kops_w){dv(E, A->idx_q_norm), KOPS_F32};
         M->ikn = (kops_w){dv(E, A->idx_k_norm), KOPS_F32};
-        const qw_moe *Mo = &L->moe;
+        const sm_moe *Mo = &L->moe;
         M->wr = (kops_w){bf(E, &Mo->router, &ok), KOPS_BF16};
         M->wsg = (kops_w){bf(E, &Mo->sh_gate_w, &ok), KOPS_BF16};
         M->sg = bf(E, &Mo->sh_gate, &ok);
@@ -337,7 +337,7 @@ eng_mtp4 *eng_mtp4_open(eng *E, int K, char *err, size_t errlen) {
             eng_mtp4_close(M);
             return NULL;
         }
-        const qw_strata *sf = m->mtp_file;
+        const sm_strata *sf = m->mtp_file;
         if (!sf || !sf->dir || sf->ndir < E_E || Mo->sxd) { snprintf(err, errlen, "MTP 的 expert 目錄不對"); eng_mtp4_close(M); return NULL; }
         if (cudaMalloc(&M->dir_d, (size_t)E_E * sizeof(kq_sx_ent)) != cudaSuccess ||
             cudaMemcpy(M->dir_d, sf->dir, (size_t)E_E * sizeof(kq_sx_ent), cudaMemcpyHostToDevice) != cudaSuccess) {
@@ -362,7 +362,7 @@ eng_mtp4 *eng_mtp4_open(eng *E, int K, char *err, size_t errlen) {
     M->fdn = 3 * rmax + 3 * M->pmax;
     M->pc = calloc((size_t)M->pmax, sizeof(mpiece));
     M->ch = calloc((size_t)M->cmax, sizeof(mchunk));
-    M->ovcap = M->pmax + QW_IMG_MAX;
+    M->ovcap = M->pmax + SM_IMG_MAX;
     M->ov = calloc((size_t)M->ovcap, sizeof(mov));
     const size_t T = WR, F = HR;
     if (M->gg) { // kq_gemm 的工作區：這裡用到的所有 (N, K, 列數) 取最大（hook 一塊 ≤ HR 列，fc_hidden 每列 4 條流）
@@ -397,12 +397,12 @@ eng_mtp4 *eng_mtp4_open(eng *E, int K, char *err, size_t errlen) {
     };
     size_t tot = 0;
     for (size_t i = 0; i < sizeof a / sizeof a[0]; i++) tot += (a[i].n + 255) / 256 * 256;
-    if (!M->pc || !M->ch || !M->ov || !qw_dbuf_new(E->g, tot, &M->wsb) || cudaMallocHost((void **)&M->rep_h, T * sizeof(mtp4_rep)) != cudaSuccess ||
+    if (!M->pc || !M->ch || !M->ov || !sm_dbuf_new(E->g, tot, &M->wsb) || cudaMallocHost((void **)&M->rep_h, T * sizeof(mtp4_rep)) != cudaSuccess ||
         cudaMallocHost((void **)&M->rt_h, (2 * T + 4) * 4) != cudaSuccess || cudaMallocHost((void **)&M->sq_h, T * sizeof(kops_seq)) != cudaSuccess ||
         cudaMallocHost((void **)&M->fd_h, (size_t)M->fdn * 4) != cudaSuccess ||
         cudaMallocHost((void **)&M->hsq_h, (size_t)M->pmax * sizeof(kops_seq)) != cudaSuccess ||
         cudaEventCreateWithFlags(&M->fd_ev, cudaEventDisableTiming) != cudaSuccess) {
-        snprintf(err, errlen, "MTP 的工作區：%s", qw_gpu_error());
+        snprintf(err, errlen, "MTP 的工作區：%s", sm_gpu_error());
         eng_mtp4_close(M);
         return NULL;
     }
@@ -772,12 +772,12 @@ bool eng_mtp4_feed(void *ctx, eng *E, const eng_mseq *q, int nq, const float *h,
             const mpiece *P = &M->pc[C2->p0 + k];
             memcpy(fd + C2->ft + P->a, P->tok, sizeof(int32_t) * (size_t)P->n);
             if (P->S->nimg) { // vision：圖片列的 token 換成合法的 id（kops_embed 讀），e 再換成 vision embedding（ve，這次 forward 的列）
-                eng_vseg sg[QW_IMG_MAX];
-                const int nv = eng_vsegs(P->S, P->pos0, P->n, sg, QW_IMG_MAX);
+                eng_vseg sg[SM_IMG_MAX];
+                const int nv = eng_vsegs(P->S, P->pos0, P->n, sg, SM_IMG_MAX);
                 for (int v = 0; v < nv; v++) {
                     if (!P->ve) return fail("MTP 的 hook：slot %d 位置 %d 的圖片列沒有 embedding", P->S->id, P->pos0 + sg[v].a);
                     if (no == M->ovcap) return fail("MTP 的 hook：圖片段超過 %d", M->ovcap);
-                    for (int j = 0; j < sg[v].m; j++) fd[C2->ft + P->a + sg[v].a + j] = QW_IMG_TOKEN;
+                    for (int j = 0; j < sg[v].m; j++) fd[C2->ft + P->a + sg[v].a + j] = SM_IMG_TOKEN;
                     M->ov[no++] = (mov){P->a + sg[v].a, sg[v].m, P->ve + (size_t)(P->hr + sg[v].a) * E_D};
                 }
             }

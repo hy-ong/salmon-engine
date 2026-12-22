@@ -1,4 +1,4 @@
-// qwenark engine：DFlash2 推測解碼（單一對話：generate_ex / par_solo）。對照 qwental 1.8.0 qw_engine_generate_ex 的 DFlash2 路徑。
+// qwenark engine：DFlash2 推測解碼（單一對話：generate_ex / par_solo）。對照 qwental 1.8.0 sm_engine_generate_ex 的 DFlash2 路徑。
 // drafter 是 src/cuda/kdraft（kdraft.h）；驗證是 eng_verify 的 forward（eng_core.c）；視窗策略 spec_policy.c、後綴猜測 spec_suffix.c。
 //
 // 用法（engine_cuda.c 的 gen_run）：
@@ -28,10 +28,10 @@ void eng_df_tap(eng_df *D, eng *E); // 只接上 E->tap（驗證的量測 / 暖�
 void eng_df_end(eng_df *D, eng *E);
 
 // 生成迴圈：first 是已送出的第一個 token（位置 np，還沒餵）；*got 是目前送出的 token 數（含 first），*rng 是 CPU 取樣的亂數狀態。
-// 回傳 QW_FIN_*；QW_FIN_ERROR 且 S->bad：logits 有非有限值（呼叫端丟掉 slot 的狀態）。
+// 回傳 SM_FIN_*；SM_FIN_ERROR 且 S->bad：logits 有非有限值（呼叫端丟掉 slot 的狀態）。
 // 結束時狀態已寫回（沒有待重放的步數）：S->pos = 送出的 token 中模型處理過的（停止 token 不餵；最後送出的那個不餵，同 decode）
-int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, int32_t first, const qw_gen *g, qw_tok_cb cb, void *ctx,
-                 qw_gen_stats *st, int *got, unsigned long long *rng);
+int eng_spec_gen(eng_df *D, eng *E, eng_slot *S, int np, const int32_t *prompt, int32_t first, const sm_gen *g, sm_tok_cb cb, void *ctx,
+                 sm_gen_stats *st, int *got, unsigned long long *rng);
 
 // MTP：slot sid 的狀態從別處換進來了（engine_cuda.c 的 restore：xs_copy、SSD），留著的最後一列作廢（eng_mtp4_reset；D = NULL 時什麼都不做）
 void eng_df_reset(eng_df *D, int sid);

@@ -13,7 +13,7 @@
 
 static bool print_cb(void *ctx, int32_t t) {
     char buf[256];
-    const int n = qw_tok_decode1(ctx, t, buf);
+    const int n = sm_tok_decode1(ctx, t, buf);
     fwrite(buf, 1, (size_t)n, stdout);
     fflush(stdout);
     return true;
@@ -59,14 +59,14 @@ static double kl_div(const int32_t *id, const float *lp, const float *q) {
 }
 
 enum { PM = 64 }; // QW_PAR 最多幾個對話
-// QW_PAR 計時的迴圈裡的 greedy：與 serve 相同，B 列平行呼叫 qw_engine_sample（原本單執行緒逐列掃每列約 0.7 ms，
+// QW_PAR 計時的迴圈裡的 greedy：與 serve 相同，B 列平行呼叫 sm_engine_sample（原本單執行緒逐列掃每列約 0.7 ms，
 // 整段算進牆鐘：nb=64 每步多 43 ms）。B ≤ 8 逐列呼叫：每列約 0.07 ms，比叫醒 OpenMP 的執行緒（約 1.1 ms）快
 static void par_greedy(const float *bl, int B, int32_t *out) {
-    static const qw_gen g = {.temperature = 0};
+    static const sm_gen g = {.temperature = 0};
 #pragma omp parallel for schedule(dynamic, 1) if (B > 8)
     for (int i = 0; i < B; i++) {
         unsigned long long r = 0;
-        out[i] = qw_engine_sample(bl + (size_t)i * 248320, &g, &r);
+        out[i] = sm_engine_sample(bl + (size_t)i * 248320, &g, &r);
     }
 }
 
@@ -101,64 +101,64 @@ int main(int argc, char **argv) {
     }
     const int ctx = getenv("QW_CTX") ? atoi(getenv("QW_CTX")) : (n + ngen + 64 > 4096 ? n + ngen + 64 : 4096);
     char err[1024];
-    double t0 = qw_now();
-    qw_engine *e = qw_engine_open(getenv("QW_MODEL") ? getenv("QW_MODEL") : "models/qwen4-ultra", ctx, err, sizeof err);
+    double t0 = sm_now();
+    sm_engine *e = sm_engine_open(getenv("QW_MODEL") ? getenv("QW_MODEL") : "models/qwen4-ultra", ctx, err, sizeof err);
     if (!e) {
         fprintf(stderr, "❌ %s\n", err);
         return 1;
     }
-    printf("載入 %.1f 秒\n", qw_now() - t0);
-    if (getenv("QW_VIS")) { const int rc = run_vis_main(e, ngen); qw_engine_close(e); return rc; } // qwenark: vision（run.h；argv[1] 不用）
+    printf("載入 %.1f 秒\n", sm_now() - t0);
+    if (getenv("QW_VIS")) { const int rc = run_vis_main(e, ngen); sm_engine_close(e); return rc; } // qwenark: vision（run.h；argv[1] 不用）
     static float layers[40 * 8192];
     const float *lg = NULL;
     if (getenv("QW_GEN")) { // 一般生成：取樣參數由環境變數設定，印出解碼後的文字
         // 模型目錄可以是 Ultra 或 GGUF：GGUF 模型沒有 tokenizer.json 時用分類好的主檔的 tokenizer（不是依檔名順序找）
-        const qw_model *mm = qw_engine_model(e);
-        const char *tg = getenv("QW_GGUF") ? getenv("QW_GGUF") : mm->src == QW_SRC_GGUF ? mm->gguf_path : NULL;
-        qw_tok *tk = qw_tok_open_any(getenv("QW_MODEL") ? getenv("QW_MODEL") : "models/qwen4-ultra", tg, err, sizeof err);
+        const sm_model *mm = sm_engine_model(e);
+        const char *tg = getenv("QW_GGUF") ? getenv("QW_GGUF") : mm->src == SM_SRC_GGUF ? mm->gguf_path : NULL;
+        sm_tok *tk = sm_tok_open_any(getenv("QW_MODEL") ? getenv("QW_MODEL") : "models/qwen4-ultra", tg, err, sizeof err);
         if (!tk) { fprintf(stderr, "%s\n", err); return 1; }
         const int32_t stops[2] = {248046, 248044};
-        qw_gen g = {.temperature = getenv("QW_TEMP") ? (float)atof(getenv("QW_TEMP")) : 0.7f, .top_k = 20, .top_p = 0.95f,
+        sm_gen g = {.temperature = getenv("QW_TEMP") ? (float)atof(getenv("QW_TEMP")) : 0.7f, .top_k = 20, .top_p = 0.95f,
                     .seed = getenv("QW_SEED") ? strtoull(getenv("QW_SEED"), NULL, 10) : 1, .max_tokens = ngen, .stop = stops, .nstop = 2,
                     .spec = !getenv("QW_NO_SPEC")};
-        qw_gen_stats st;
-        if (getenv("QW_CACHE_DIR")) qw_engine_set_cache_dir(e, getenv("QW_CACHE_DIR")); // SSD 快取（tests/gguf_cache_fp.sh：Ultra 寫的檔 GGUF 不能讀）
+        sm_gen_stats st;
+        if (getenv("QW_CACHE_DIR")) sm_engine_set_cache_dir(e, getenv("QW_CACHE_DIR")); // SSD 快取（tests/gguf_cache_fp.sh：Ultra 寫的檔 GGUF 不能讀）
         printf("----\n");
-        int fin = qw_engine_generate_ex(e, ids, n, &g, print_cb, tk, &st);
+        int fin = sm_engine_generate_ex(e, ids, n, &g, print_cb, tk, &st);
         printf("\n----\n結束原因 %d；prompt %d（%.0f ms）；生成 %d 個 token %.0f ms（%.1f tok/s）；%d 輪、接受 %d 個猜測\n", fin, st.prompt,
                st.prefill_ms, st.gen, st.gen_ms, st.gen / st.gen_ms * 1e3, st.rounds, st.accepted);
-        qw_tok_close(tk);
-        qw_engine_close(e);
+        sm_tok_close(tk);
+        sm_engine_close(e);
         return 0;
     }
     if (getenv("QW_MTP")) {
         int32_t out[4096];
         int st[2] = {0, 0};
         double tm[3] = {0};
-        int got = qw_engine_generate_mtp(e, ids, n, ngen, out, st, tm);
+        int got = sm_engine_generate_mtp(e, ids, n, ngen, out, st, tm);
         printf("生成：");
         for (int i = 0; i < got; i++) printf("%d%s", out[i], i + 1 < got ? "," : "\n");
         printf("MTP：%d 輪、猜中 %d 次（%.1f%%），每輪平均產出 %.2f 個 token；每輪 GPU %.2f ms\n", st[0], st[1],
                100.0 * st[1] / (st[0] ? st[0] : 1), (double)(got - 1) / (st[0] ? st[0] : 1), tm[1] / (st[0] ? st[0] : 1));
         printf("生成 %d 個 token：GPU %.0f ms（%.1f tok/s）、牆鐘 %.0f ms（%.1f tok/s）\n", got - 1, tm[1], (got - 1) / tm[1] * 1e3, tm[2],
                (got - 1) / tm[2] * 1e3);
-        qw_engine_close(e);
+        sm_engine_close(e);
         return 0;
     }
     if (getenv("QW_PF_SPLIT")) { // 從中間接續的 prefill 與一次 prefill 的最後 logits 差多少：QW_PF_SPLIT=k1,k2,…（先 prefill [0,k)，再 [k,n)）；
                                  // k 後面加 +s：先 prefill [0,k)、decode 一步一步餵到 k+s（像生成結束的快照），再 prefill 其餘
         double pm = 0;
-        qw_engine_reset(e);
-        const float *a = qw_engine_prefill(e, ids, n, NULL, &pm);
+        sm_engine_reset(e);
+        const float *a = sm_engine_prefill(e, ids, n, NULL, &pm);
         if (!a) return 1;
         float *ac = malloc(248320 * 4);
         memcpy(ac, a, 248320 * 4);
         if (getenv("QW_PF_SPLIT_REF")) { // 基準改成逐 token decode（慢；短 prompt 用），並先印一次 prefill 與它的差
             float *full = malloc(248320 * 4);
             memcpy(full, ac, 248320 * 4);
-            qw_engine_reset(e);
+            sm_engine_reset(e);
             const float *r = NULL;
-            for (int i = 0; i < n; i++) if (!(r = qw_engine_step(e, ids[i], NULL))) return 1;
+            for (int i = 0; i < n; i++) if (!(r = sm_engine_step(e, ids[i], NULL))) return 1;
             memcpy(ac, r, 248320 * 4);
             int ar = 0, an = 0;
             for (int i = 1; i < 248320; i++) { if (ac[i] > ac[ar]) ar = i; if (full[i] > full[an]) an = i; }
@@ -178,10 +178,10 @@ int main(int argc, char **argv) {
             if (*end == '+') sd = (int)strtol(end + 1, &end, 10);
             q = *end ? end + 1 : end;
             if (k <= 0 || k + sd >= n) continue;
-            qw_engine_reset(e);
-            const float *b = qw_engine_prefill(e, ids, k, NULL, &pm);
-            for (int i = k; b && i < k + sd; i++) b = qw_engine_step(e, ids[i], NULL);
-            if (b) b = qw_engine_prefill(e, ids + k + sd, n - k - sd, NULL, &pm);
+            sm_engine_reset(e);
+            const float *b = sm_engine_prefill(e, ids, k, NULL, &pm);
+            for (int i = k; b && i < k + sd; i++) b = sm_engine_step(e, ids[i], NULL);
+            if (b) b = sm_engine_prefill(e, ids + k + sd, n - k - sd, NULL, &pm);
             if (!b) return 1;
             int ar = 0, an = 0;
             for (int i = 1; i < 248320; i++) { if (ac[i] > ac[ar]) ar = i; if (b[i] > b[an]) an = i; }
@@ -194,55 +194,55 @@ int main(int argc, char **argv) {
             printf("split %d+%d（k %% 64 = %d）：argmax %d/%d、KL %.2e、max|Δ| %.3f、rel %.2e%s\n", k, sd, k % 64, ar, an, kl, mx, sqrt(num / den),
                    memcmp(ac, b, 248320 * 4) ? "" : "（逐位元相同）");
         }
-        qw_engine_close(e);
+        sm_engine_close(e);
         return 0;
     }
     if (getenv("QW_PF_CHUNK")) { // 分段 prefill（每段 QW_PF_CHUNK 個 token，接著上一段）與一次 prefill 的最後 logits 比
         const int C = atoi(getenv("QW_PF_CHUNK"));
         double pm = 0;
-        qw_engine_reset(e);
-        const float *a = qw_engine_prefill(e, ids, n, NULL, &pm);
+        sm_engine_reset(e);
+        const float *a = sm_engine_prefill(e, ids, n, NULL, &pm);
         if (!a) return 1;
         float *ac = malloc(248320 * 4);
         memcpy(ac, a, 248320 * 4);
-        const float *s1 = qw_engine_step(e, 760, NULL);
+        const float *s1 = sm_engine_step(e, 760, NULL);
         float *sc = malloc(248320 * 4);
         memcpy(sc, s1, 248320 * 4);
-        qw_engine_reset(e);
+        sm_engine_reset(e);
         const float *b = NULL;
-        for (int i = 0; i < n; i += C) if (!(b = qw_engine_prefill(e, ids + i, n - i < C ? n - i : C, NULL, &pm))) return 1;
+        for (int i = 0; i < n; i += C) if (!(b = sm_engine_prefill(e, ids + i, n - i < C ? n - i : C, NULL, &pm))) return 1;
         printf("分段 %d：prefill logits %s", C, memcmp(ac, b, 248320 * 4) ? "不同" : "相同");
-        const float *s2 = qw_engine_step(e, 760, NULL);
+        const float *s2 = sm_engine_step(e, 760, NULL);
         printf("、下一步 %s\n", memcmp(sc, s2, 248320 * 4) ? "不同" : "相同");
-        qw_engine_close(e);
+        sm_engine_close(e);
         return 0;
     }
     if (getenv("QW_PAR_TR")) { // 逐層比：一般 decode 一步 vs 並發（B = 1）一步（prompt 的最後一個 token；QW_TRACE 要設）
         enum { REC = 10240 * 4 + 2560 * 2 };
         double pm = 0;
-        qw_engine_reset(e);
-        if (!qw_engine_prefill(e, ids, n - 1, NULL, &pm)) return 1;
-        qw_engine_trace_buf(e, 0);
-        const float *dl = qw_engine_step(e, ids[n - 1], NULL);
+        sm_engine_reset(e);
+        if (!sm_engine_prefill(e, ids, n - 1, NULL, &pm)) return 1;
+        sm_engine_trace_buf(e, 0);
+        const float *dl = sm_engine_step(e, ids[n - 1], NULL);
         float *dlc = malloc(248320 * 4);
         memcpy(dlc, dl, 248320 * 4);
         uint8_t *a = malloc((size_t)48 * 2 * REC);
-        memcpy(a, qw_engine_trace_buf(e, 0), (size_t)48 * 2 * REC);
+        memcpy(a, sm_engine_trace_buf(e, 0), (size_t)48 * 2 * REC);
         setenv("QW_SLOTS", "3", 1);
         const int TB = atoi(getenv("QW_PAR_TR")) > 1 ? atoi(getenv("QW_PAR_TR")) : 1; // QW_PAR_TR=k：同一個 prompt k 份一起，各欄都與 decode 比
         int sidv[8];
         int32_t tkv[8];
         unsigned long long busy = 0;
         for (int q = 0; q < TB; q++) {
-            sidv[q] = qw_engine_par_pick(e, ids, n - 1, busy);
+            sidv[q] = sm_engine_par_pick(e, ids, n - 1, busy);
             busy |= 1ull << sidv[q];
-            if (!qw_engine_par_prefill(e, sidv[q], ids, n - 1, NULL)) return 1;
+            if (!sm_engine_par_prefill(e, sidv[q], ids, n - 1, NULL)) return 1;
             tkv[q] = ids[n - 1];
         }
-        const float *plg = qw_engine_par_step(e, sidv, tkv, TB, NULL);
+        const float *plg = sm_engine_par_step(e, sidv, tkv, TB, NULL);
         if (!plg) return 1;
         for (int q = 0; q < TB; q++) printf("第 %d 欄 logits：%s\n", q, memcmp(plg + (size_t)q * 248320, dlc, 248320 * 4) ? "不同" : "相同");
-        const uint8_t *c0 = qw_engine_trace_buf(e, 0);
+        const uint8_t *c0 = sm_engine_trace_buf(e, 0);
         for (int q = 0; q < TB; q++) {
         const uint8_t *c = c0 + (size_t)q * 48 * 2 * REC;
         printf("第 %d 欄：", q);
@@ -254,26 +254,26 @@ int main(int argc, char **argv) {
             }
         }
         printf("比完\n");
-        qw_engine_close(e);
+        sm_engine_close(e);
         return 0;
     }
-    if (getenv("QW_PAR_LG")) { // 一個 prompt：一般 decode（prefill + qw_engine_step）與並發路徑（B = 1）逐步比 logits，印出第一個不同的步
+    if (getenv("QW_PAR_LG")) { // 一個 prompt：一般 decode（prefill + sm_engine_step）與並發路徑（B = 1）逐步比 logits，印出第一個不同的步
         const int N = ngen;
         float *ref = malloc((size_t)N * 248320 * 4);
         int32_t *rt = malloc(sizeof(int32_t) * (size_t)N);
         double pm = 0;
-        qw_engine_reset(e);
-        const float *l0 = qw_engine_prefill(e, ids, n, NULL, &pm);
+        sm_engine_reset(e);
+        const float *l0 = sm_engine_prefill(e, ids, n, NULL, &pm);
         for (int k = 0; k < N; k++) {
             memcpy(ref + (size_t)k * 248320, l0, 248320 * 4);
             int bst = 0;
             for (int v = 1; v < 248320; v++) if (l0[v] > l0[bst]) bst = v;
             rt[k] = bst;
-            l0 = qw_engine_step(e, bst, NULL);
+            l0 = sm_engine_step(e, bst, NULL);
         }
         setenv("QW_SLOTS", "3", 1);
-        const int sid = qw_engine_par_pick(e, ids, n, 0);
-        const float *pl = qw_engine_par_prefill(e, sid, ids, n, NULL);
+        const int sid = sm_engine_par_pick(e, ids, n, 0);
+        const float *pl = sm_engine_par_prefill(e, sid, ids, n, NULL);
         int first = -1; double mx = 0;
         for (int k = 0; k < N; k++) {
             const float *r = ref + (size_t)k * 248320;
@@ -283,35 +283,35 @@ int main(int argc, char **argv) {
             if (d > mx) mx = d;
             if (d > 0 && k < first + 3) printf("第 %d 步（位置 %d）：logits 最大差 %.3g\n", k, n + k - 1, d);
             int32_t tk = rt[k];
-            pl = qw_engine_par_step(e, &sid, &tk, 1, NULL);
+            pl = sm_engine_par_step(e, &sid, &tk, 1, NULL);
             if (!pl) return 1;
         }
         printf("%s；最大差 %.3g\n", first < 0 ? "全部逐位元相同" : "有差異", mx);
-        qw_engine_close(e);
+        sm_engine_close(e);
         return 0;
     }
     if (getenv("QW_TTFT")) { // 首 token 時間（並發 API：prefill + 裝置上取樣第一個 token 的牆鐘）。QW_TTFT=<SSD 快取目錄（空的）>：
         // 冷（整個 prompt，m = n − 256 往下對齊 64 處寫 SSD；SSD 檔只在 prompt 中途經過 m 時寫）→ 放掉所有 slot → 冷（前 m 個）
         // → RAM 快照命中（同一個 slot 接著算整個 prompt）→ 放掉所有 slot → SSD 命中（讀回前 m 個再算其餘）。每種的第一個 token 都要相同
-        qw_engine_set_cache_dir(e, getenv("QW_TTFT"));
+        sm_engine_set_cache_dir(e, getenv("QW_TTFT"));
         const int m = (n - 256) / 64 * 64;
         if (m < 256) { fprintf(stderr, "prompt 太短\n"); return 1; }
-        const qw_gen g = {.temperature = 0, .top_k = 1, .top_p = 1, .max_tokens = 1};
+        const sm_gen g = {.temperature = 0, .top_k = 1, .top_p = 1, .max_tokens = 1};
         const char *nm[4] = {"冷（整個 prompt）", "冷（前 m 個）", "RAM 快照命中", "SSD 命中"};
         int32_t tok[4] = {-1, -1, -1, -1};
         for (int r = 0; r < 4; r++) {
             const int np = r == 1 ? m : n;
-            qw_engine_par_persist(e, &m, r == 0);
-            const int sid = qw_engine_par_pick(e, ids, np, 0);
+            sm_engine_par_persist(e, &m, r == 0);
+            const int sid = sm_engine_par_pick(e, ids, np, 0);
             int done = 0, cached = -1;
             unsigned long long rng = 1;
-            const double w0 = qw_now();
-            if (sid < 0 || !qw_engine_par_prefill_tok(e, sid, ids, np, 0, &done, &cached, &g, &rng, &tok[r])) { fprintf(stderr, "prefill 失敗\n"); return 1; }
-            printf("TTFT %s：%d 個 token、從 %d 接續，%.1f ms，第一個 token %d\n", nm[r], np, cached, (qw_now() - w0) * 1e3, tok[r]);
-            if (r == 0 || r == 2) qw_engine_par_trim(e, 0, 0, false); // 放掉所有 slot：下一輪只能從頭算 / 從 SSD 讀回
+            const double w0 = sm_now();
+            if (sid < 0 || !sm_engine_par_prefill_tok(e, sid, ids, np, 0, &done, &cached, &g, &rng, &tok[r])) { fprintf(stderr, "prefill 失敗\n"); return 1; }
+            printf("TTFT %s：%d 個 token、從 %d 接續，%.1f ms，第一個 token %d\n", nm[r], np, cached, (sm_now() - w0) * 1e3, tok[r]);
+            if (r == 0 || r == 2) sm_engine_par_trim(e, 0, 0, false); // 放掉所有 slot：下一輪只能從頭算 / 從 SSD 讀回
         }
         printf("TTFT：第一個 token %s\n", tok[0] == tok[2] && tok[0] == tok[3] ? "相同" : "不同！");
-        qw_engine_close(e);
+        sm_engine_close(e);
         return 0;
     }
     if (getenv("QW_SSD_RT")) { // SSD 快取讀回 == 從頭算：QW_SSD_RT=<空的目錄>（寫 SSD 快取檔），prompt = argv[1]（tests/q4_vs_strata.sh；
@@ -320,17 +320,17 @@ int main(int argc, char **argv) {
         // 每輪往後 64）寫 SSD、放掉所有 slot，下一輪從 SSD 讀回最長的那個檔接著算：最後的 logits 都要與基準逐位元相同（從 64 的倍數接續的
         // prefill 是 exact）。寫檔若沒照 stream 的順序讀快照，檔裡的狀態有時是舊的（看時機），所以寫好幾個檔
         enum { RT = 6 };
-        qw_engine_set_cache_dir(e, getenv("QW_SSD_RT"));
-        if (qw_engine_par_mtp(e, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL)) printf("（沒有 MTP drafter）\n");
+        sm_engine_set_cache_dir(e, getenv("QW_SSD_RT"));
+        if (sm_engine_par_mtp(e, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL)) printf("（沒有 MTP drafter）\n");
         float *ref = malloc(sizeof(float) * 248320);
         int bad = 0, prev = 0;
         for (int r = 0; r <= RT; r++) {
             const int p = (n / 2 + 64 * r) / 64 * 64;
             if (r < RT && (p < 256 || p > n - 2)) { fprintf(stderr, "prompt 太短（%d 個 token）\n", n); return 1; }
-            qw_engine_par_persist(e, &p, r < RT);
-            const int sid = qw_engine_par_pick(e, ids, n, 0);
+            sm_engine_par_persist(e, &p, r < RT);
+            const int sid = sm_engine_par_pick(e, ids, n, 0);
             int cached = -1;
-            const float *l = sid < 0 ? NULL : qw_engine_par_prefill(e, sid, ids, n, &cached);
+            const float *l = sid < 0 ? NULL : sm_engine_par_prefill(e, sid, ids, n, &cached);
             if (!l) { fprintf(stderr, "prefill 失敗\n"); return 1; }
             double mx = 0;
             if (!r) memcpy(ref, l, sizeof(float) * 248320);
@@ -339,10 +339,10 @@ int main(int argc, char **argv) {
             bad += !ok;
             printf("SSD 第 %d 輪：從 %d 接續%s，max|Δ| %.4g（%s）\n", r, cached, r < RT ? "，寫 SSD" : "", mx, ok ? "ok" : "FAIL");
             prev = p;
-            qw_engine_par_trim(e, 0, 0, false); // 放掉所有 slot：下一輪只能從 SSD 讀回
+            sm_engine_par_trim(e, 0, 0, false); // 放掉所有 slot：下一輪只能從 SSD 讀回
         }
         printf("SSD 快取讀回：%s\n", bad ? "FAIL" : "PASS");
-        qw_engine_close(e);
+        sm_engine_close(e);
         return bad ? 1 : 0;
     }
     if (getenv("QW_PAR")) { // QW_PAR=檔案,檔案,…（各一個 prompt 的 token id）：先各自單獨 greedy（原本的路徑），再一起並發 greedy，逐 token 比較。
@@ -389,10 +389,10 @@ int main(int argc, char **argv) {
             printf("KL 對話 %d steps %d mean %.6f max %.6f diff %d gap %.4f eos %d csteps %d cmean %.6f cmax %.6f\n", i, kcnt[i], \
                    kcnt[i] ? ksum[i] / kcnt[i] : 0.0, kmax[i], d, d >= 0 ? kgap[KL_AT(i, d)] : 0.0f, E, cn, cn ? cs / cn : 0.0, cx); } } while (0)
         const char *pdump = getenv("QW_PAR_DUMP"); // 目錄：每個對話寫 p<i>.lg（prompt 最後一列的 logits）與 p<i>.tok（greedy 的 token 與 top-2 差），寫完就結束
-        for (int i = 0; i < B && !skip_ref; i++) { // 基準：一般 decode（prefill + qw_engine_step，greedy），每步 logits 的雜湊
+        for (int i = 0; i < B && !skip_ref; i++) { // 基準：一般 decode（prefill + sm_engine_step，greedy），每步 logits 的雜湊
             double pm = 0;
-            qw_engine_reset(e);
-            const float *l0 = qw_engine_prefill(e, pid[i], pn[i], NULL, &pm);
+            sm_engine_reset(e);
+            const float *l0 = sm_engine_prefill(e, pid[i], pn[i], NULL, &pm);
             FILE *ft = NULL;
             if (pdump && l0) {
                 char p[512];
@@ -420,7 +420,7 @@ int main(int argc, char **argv) {
                     for (int v = 0; v < 248320; v++) if (v != bst && l0[v] > s2) s2 = l0[v];
                     rgap[i][k] = l0[bst] - s2;
                 }
-                if (k + 1 < N) l0 = qw_engine_step(e, bst, NULL);
+                if (k + 1 < N) l0 = sm_engine_step(e, bst, NULL);
             }
             if (ft) fclose(ft);
         }
@@ -430,18 +430,18 @@ int main(int argc, char **argv) {
                 for (int k = 0; k < N; k++) h = (h ^ rh[i][k]) * 1099511628211ull;
                 printf("HASH 對話 %d steps %d %016llx\n", i, N, (unsigned long long)h);
             }
-        if (pdump) { qw_engine_close(e); return 0; }
+        if (pdump) { sm_engine_close(e); return 0; }
         int lgbad[PM], lgn[PM] = {0}; // lgn：QW_PARM + QW_PAR_KL 時比過雜湊的列數（token 到上一步都與單獨相同的列）
         for (int i = 0; i < PM; i++) lgbad[i] = -1;
         int sid[PM]; int32_t last[PM]; unsigned long long busy = 0;
         // QW_PARM：drafter 在並發 prefill 之前載入（prefill 順便餵各 slot 的 MTP KV）
-        if (getenv("QW_PARM") && qw_engine_par_mtp(e, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL)) { fprintf(stderr, "沒有 MTP（QW_NO_MTP？）\n"); return 1; }
-        double tp = qw_now();
+        if (getenv("QW_PARM") && sm_engine_par_mtp(e, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL)) { fprintf(stderr, "沒有 MTP（QW_NO_MTP？）\n"); return 1; }
+        double tp = sm_now();
         for (int i = 0; i < B; i++) {
-            sid[i] = qw_engine_par_pick(e, pid[i], pn[i], busy);
+            sid[i] = sm_engine_par_pick(e, pid[i], pn[i], busy);
             if (sid[i] < 0) { fprintf(stderr, "沒有空的 slot（QW_SLOTS）\n"); return 1; }
             busy |= 1ull << sid[i];
-            const float *pl = qw_engine_par_prefill(e, sid[i], pid[i], pn[i], NULL);
+            const float *pl = sm_engine_par_prefill(e, sid[i], pid[i], pn[i], NULL);
             if (!pl) { fprintf(stderr, "prefill 失敗\n"); return 1; }
             int bst = 0;
             for (int v = 1; v < 248320; v++) if (pl[v] > pl[bst]) bst = v;
@@ -450,28 +450,28 @@ int main(int argc, char **argv) {
             lgn[i] = !skip_ref;
             KL_ROW(i, 0, pl);
         }
-        tp = qw_now() - tp;
-        if (getenv("QW_PARM")) { // 一起 MTP 推測解碼（qw_engine_par_mtp，greedy）：各對話生成到 N 個（超過的用 par_mtp_keep 截掉；做完的退出，B 跟著變小），
+        tp = sm_now() - tp;
+        if (getenv("QW_PARM")) { // 一起 MTP 推測解碼（sm_engine_par_mtp，greedy）：各對話生成到 N 個（超過的用 par_mtp_keep 截掉；做完的退出，B 跟著變小），
                                  // token 與單獨跑比（≤ 8 個對話應逐位元相同；更多時印第一個不同的步與那步單獨的 top-2 差）
-            const qw_gen gg = {.temperature = 0, .max_tokens = N};
+            const sm_gen gg = {.temperature = 0, .max_tokens = N};
             unsigned long long rs[PM];
             int cnt[PM], rounds = 0, gen = 0, asum = 0, act = 0, fr = 0, fg = 0; // fr、fg、fw、fgs：B 個都還在的輪（跟一起 decode 比的速度）
             for (int i = 0; i < B; i++) { cnt[i] = 1; rs[i] = 1; }
-            double gs = 0, t0 = qw_now(), fw = 0, fgs = 0, lgt = 0; // lgt：LG 雜湊的 CPU 時間（不算進 tok/s，與加 LG 之前的量法相同）
+            double gs = 0, t0 = sm_now(), fw = 0, fgs = 0, lgt = 0; // lgt：LG 雜湊的 CPU 時間（不算進 tok/s，與加 LG 之前的量法相同）
             for (;;) {
                 int s2[PM], as[PM], na = 0, no[PM];
                 int32_t tk[PM], out[PM][8];
-                const qw_gen *g2[PM];
+                const sm_gen *g2[PM];
                 unsigned long long *r2[PM];
                 for (int i = 0; i < B; i++)
                     if (cnt[i] < N) { as[na] = i; s2[na] = sid[i]; tk[na] = last[i]; g2[na] = &gg; r2[na] = &rs[i]; na++; }
                 if (!na) break;
-                if (rounds == 3) { t0 = qw_now(); gs = 0; gen = 0; asum = 0; act = 0; lgt = 0; } // 前 3 輪含 kernel 編譯，不算
+                if (rounds == 3) { t0 = sm_now(); gs = 0; gen = 0; asum = 0; act = 0; lgt = 0; } // 前 3 輪含 kernel 編譯，不算
                 double gm = 0;
-                const double tr = qw_now();
+                const double tr = sm_now();
                 const int g0 = gen;
                 const double lg0 = lgt;
-                if (qw_engine_par_mtp(e, s2, tk, na, g2, r2, out, no, &gm)) { fprintf(stderr, "par_mtp 失敗\n"); return 1; }
+                if (sm_engine_par_mtp(e, s2, tk, na, g2, r2, out, no, &gm)) { fprintf(stderr, "par_mtp 失敗\n"); return 1; }
                 gs += gm;
                 rounds++;
                 act += na;
@@ -481,17 +481,17 @@ int main(int argc, char **argv) {
                     int m = no[q];
                     if (cnt[i] + m > N) {
                         m = N - cnt[i];
-                        if (!qw_engine_par_mtp_keep(e, sid[i], m)) { fprintf(stderr, "par_mtp_keep 失敗\n"); return 1; }
+                        if (!sm_engine_par_mtp_keep(e, sid[i], m)) { fprintf(stderr, "par_mtp_keep 失敗\n"); return 1; }
                     }
                     memcpy(&got[i][cnt[i]], out[q], sizeof(int32_t) * (size_t)m);
                     for (int t = 0; kl && t < m; t++) { // QW_PAR_KL：產生第 cnt + t 個 token 的那列（驗證的列）與單獨跑那步比
-                        const float *r = qw_engine_par_mtp_logits(e, q, t);
+                        const float *r = sm_engine_par_mtp_logits(e, q, t);
                         if (!r) { fprintf(stderr, "par_mtp_logits 失敗\n"); return 1; }
                         if (kdiff[i] < 0) { // 逐位元：驗證的列（token 到上一步都相同）的 logits 雜湊與單獨跑那步比
                             lgn[i]++;
-                            const double th = qw_now();
+                            const double th = sm_now();
                             if (lgbad[i] < 0 && par_hash(r) != rh[i][cnt[i] + t]) lgbad[i] = cnt[i] + t;
-                            lgt += qw_now() - th;
+                            lgt += sm_now() - th;
                         }
                         KL_ROW(i, cnt[i] + t, r);
                     }
@@ -500,9 +500,9 @@ int main(int argc, char **argv) {
                     gen += m;
                     asum += no[q] - 1;
                 }
-                if (na == B && rounds > 3) { fr++; fg += gen - g0; fw += qw_now() - tr - (lgt - lg0); fgs += gm; }
+                if (na == B && rounds > 3) { fr++; fg += gen - g0; fw += sm_now() - tr - (lgt - lg0); fgs += gm; }
             }
-            const double tt = qw_now() - t0 - lgt;
+            const double tt = sm_now() - t0 - lgt;
             int nsame = 0;
             for (int i = 0; i < B; i++) {
                 int same = 0;
@@ -519,7 +519,7 @@ int main(int argc, char **argv) {
             printf("並發 MTP %d 個對話：%d 輪、每個對話每輪 %.2f 個 token（接受 %.2f）；GPU 每輪 %.2f ms；%.1f tok/s（含 CPU）；token 全同 %d / %d\n", B, rounds,
                    act ? (double)gen / act : 0., act ? (double)asum / act : 0., gs / mr, gen / tt, nsame, B);
             if (fr) printf("  %d 個都在的 %d 輪：GPU 每輪 %.2f ms；%.1f tok/s（含 CPU）\n", B, fr, fgs / fr, fg / fw);
-            qw_engine_close(e);
+            sm_engine_close(e);
             return 0;
         }
         if (getenv("QW_PARV")) { // QW_PARV=k：一起推測解碼（每個對話最多猜 k 個；猜測 = 正確答案，每 3 輪故意弄錯一個），比每列 logits
@@ -527,8 +527,8 @@ int main(int argc, char **argv) {
             int cnt[PM], vbad[PM], rows = 0, rounds = 0, gen = 0, dsum = 0, asum = 0;
             for (int i = 0; i < B; i++) { cnt[i] = 1; vbad[i] = -1; }
             const bool usedf = getenv("QW_PARV_DF") != NULL; // 猜測用各對話自己的 DFlash2（信心 < 0.8 截斷），不用正確答案
-            if (usedf && qw_engine_par_vdraft(e, sid, last, B)) { fprintf(stderr, "par_vdraft 失敗\n"); return 1; }
-            double gs = 0, t0 = qw_now();
+            if (usedf && sm_engine_par_vdraft(e, sid, last, B)) { fprintf(stderr, "par_vdraft 失敗\n"); return 1; }
+            double gs = 0, t0 = sm_now();
             for (;;) {
                 int as[PM], na = 0;
                 for (int i = 0; i < B; i++) if (cnt[i] < N) as[na++] = i;
@@ -548,7 +548,7 @@ int main(int argc, char **argv) {
                     if (usedf) {
                         int32_t pd[8];
                         float pp[8];
-                        const int m = qw_engine_par_draft(e, sid[i], pd, pp);
+                        const int m = sm_engine_par_draft(e, sid[i], pd, pp);
                         int k2 = 0;
                         while (k2 < nd[q] && k2 < m && (k2 == 0 || pp[k2] >= 0.8f)) { dr[q][k2] = pd[k2]; k2++; }
                         nd[q] = k2;
@@ -563,9 +563,9 @@ int main(int argc, char **argv) {
                         tk[r++] = dr[q][t];
                     }
                 }
-                if (rounds == 3) { t0 = qw_now(); gs = 0; gen = 0; } // 前 3 輪含 kernel 編譯，不算
+                if (rounds == 3) { t0 = sm_now(); gs = 0; gen = 0; } // 前 3 輪含 kernel 編譯，不算
                 double gm = 0;
-                const float *bl = qw_engine_par_vstep(e, s2, n2, tk, na, &gm);
+                const float *bl = sm_engine_par_vstep(e, s2, n2, tk, na, &gm);
                 if (!bl) { fprintf(stderr, "par_vstep 失敗\n"); return 1; }
                 gs += gm;
                 rounds++;
@@ -596,9 +596,9 @@ int main(int argc, char **argv) {
                     asum += j;
                     r += nd[q] + 1;
                 }
-                if (qw_engine_par_vaccept(e, acc, usedf ? nxa : NULL)) { fprintf(stderr, "par_vaccept 失敗\n"); return 1; }
+                if (sm_engine_par_vaccept(e, acc, usedf ? nxa : NULL)) { fprintf(stderr, "par_vaccept 失敗\n"); return 1; }
             }
-            const double tt = qw_now() - t0;
+            const double tt = sm_now() - t0;
             for (int i = 0; i < B; i++) {
                 int same = 0;
                 while (same < N && got[i][same] == ref[i][same]) same++;
@@ -609,14 +609,14 @@ int main(int argc, char **argv) {
             if (usedf) printf("DFlash2：每個對話每輪平均猜 %.2f、接受 %.2f\n", (double)dsum / (rounds * B), (double)asum / (rounds * B));
             printf("一起推測解碼 %d 個對話、每個最多猜 %d 個：%d 輪、比了 %d 列；GPU 每輪 %.2f ms；%.1f tok/s（含 CPU argmax）\n", B, K, rounds,
                    rows, gs / (rounds - 3), gen / tt);
-            qw_engine_close(e);
+            sm_engine_close(e);
             return 0;
         }
-        double gsum = 0, tw = qw_now();
+        double gsum = 0, tw = sm_now();
         for (int k = 1; k < N; k++) {
-            if (k == 2) { tw = qw_now(); gsum = 0; } // 第一步含 kernel 編譯，不算
+            if (k == 2) { tw = sm_now(); gsum = 0; } // 第一步含 kernel 編譯，不算
             double gm = 0;
-            const float *bl = qw_engine_par_step(e, sid, last, B, &gm);
+            const float *bl = sm_engine_par_step(e, sid, last, B, &gm);
             if (!bl) { fprintf(stderr, "par_step 失敗\n"); return 1; }
             gsum += gm;
             int32_t am[PM];
@@ -628,19 +628,19 @@ int main(int argc, char **argv) {
                 KL_ROW(i, k, r);
             }
         }
-        tw = qw_now() - tw;
+        tw = sm_now() - tw;
         if (getenv("QW_PAR_KPROF")) { // 再跑一步，逐 dispatch 計時、依 kernel 名稱加總
-            qw_gpu *g = qw_engine_gpu(e);
-            qw_profile_enable(g, true);
-            qw_engine_par_step(e, sid, last, B, NULL);
-            const int nd = qw_profile_count(g);
+            sm_gpu *g = sm_engine_gpu(e);
+            sm_profile_enable(g, true);
+            sm_engine_par_step(e, sid, last, B, NULL);
+            const int nd = sm_profile_count(g);
             typedef struct { const char *name; double us; int cnt; } agg;
             static agg ag[512];
             int na = 0;
             double tot = 0;
             for (int q = 0; q < nd; q++) {
                 double us;
-                const char *nm = qw_profile_get(g, q, &us);
+                const char *nm = sm_profile_get(g, q, &us);
                 tot += us;
                 int j = 0;
                 while (j < na && strcmp(ag[j].name, nm)) j++;
@@ -652,7 +652,7 @@ int main(int argc, char **argv) {
                     if (ag[y].us > ag[x].us) { agg t = ag[x]; ag[x] = ag[y]; ag[y] = t; }
             printf("\n## 並發 %d 一步的 kernel（%d 個 dispatch，合計 %.2f ms）\n", B, nd, tot / 1e3);
             for (int x = 0; x < na && x < 22; x++) printf("| %s | %d | %.3f ms |\n", ag[x].name, ag[x].cnt, ag[x].us / 1e3);
-            qw_profile_enable(g, false);
+            sm_profile_enable(g, false);
         }
         for (int i = 0; i < B; i++) {
             int same = 0;
@@ -665,29 +665,29 @@ int main(int argc, char **argv) {
         const int ns = N - 2 > 0 ? N - 2 : 1; // 計時的步數（第一步不算）
         printf("並發 %d：prefill 共 %.0f ms；decode %d 步，每步 GPU %.2f ms、牆鐘 %.2f ms → 總共 %.1f tok/s（每個對話 %.1f）\n", B, tp * 1e3, N - 1,
                gsum / ns, tw * 1e3 / ns, B * ns / tw, ns / tw);
-        qw_engine_close(e);
+        sm_engine_close(e);
         return 0;
     }
     if (getenv("QW_VB_BENCH")) { // QW_VB_BENCH=次數：prefill 前 n−8 個 token，再用最後 8 個 token 量驗證 1…8 個 token 的 GPU 時間
         const int reps = atoi(getenv("QW_VB_BENCH")) > 0 ? atoi(getenv("QW_VB_BENCH")) : 10;
         double pm = 0;
-        if (!qw_engine_prefill(e, ids, n - 8, NULL, &pm)) return 1;
-        qw_engine_vb_bench(e, ids + n - 8, 1, 2);
-        for (int k = 2; k <= 8; k++) qw_engine_vb_bench(e, ids + n - 8, k, 1); // 暖機（編譯）
-        for (double tw = qw_now(); qw_now() - tw < 1.5;) qw_engine_vb_bench(e, ids + n - 8, 8, 1); // 讓 GPU 時脈拉起來
+        if (!sm_engine_prefill(e, ids, n - 8, NULL, &pm)) return 1;
+        sm_engine_vb_bench(e, ids + n - 8, 1, 2);
+        for (int k = 2; k <= 8; k++) sm_engine_vb_bench(e, ids + n - 8, k, 1); // 暖機（編譯）
+        for (double tw = sm_now(); sm_now() - tw < 1.5;) sm_engine_vb_bench(e, ids + n - 8, 8, 1); // 讓 GPU 時脈拉起來
         if (getenv("QW_VB_PROF")) { // QW_VB_PROF=k：驗證 k 個 token 一次，逐 dispatch 計時，依 kernel 名稱加總
             const int k = atoi(getenv("QW_VB_PROF"));
-            qw_gpu *g = qw_engine_gpu(e);
-            qw_profile_enable(g, true);
-            qw_engine_vb_bench(e, ids + n - 8, k, 1);
-            const int nd = qw_profile_count(g);
+            sm_gpu *g = sm_engine_gpu(e);
+            sm_profile_enable(g, true);
+            sm_engine_vb_bench(e, ids + n - 8, k, 1);
+            const int nd = sm_profile_count(g);
             typedef struct { const char *name; double us; int cnt; } agg;
             agg a[256];
             int na = 0;
             double tot = 0;
             for (int i = 0; i < nd; i++) {
                 double us;
-                const char *nm = qw_profile_get(g, i, &us);
+                const char *nm = sm_profile_get(g, i, &us);
                 tot += us;
                 int j = 0;
                 while (j < na && strcmp(a[j].name, nm)) j++;
@@ -699,19 +699,19 @@ int main(int argc, char **argv) {
                     if (a[j].us > a[i].us) { agg t = a[i]; a[i] = a[j]; a[j] = t; }
             printf("\n## 驗證 %d 個 token 的每個 kernel（%d 個 dispatch，合計 %.2f ms）\n\n| kernel | 次數 | 合計 | 每次 |\n|---|---|---|---|\n", k, nd, tot / 1e3);
             for (int i = 0; i < na; i++) printf("| %s | %d | %.3f ms | %.1f µs |\n", a[i].name, a[i].cnt, a[i].us / 1e3, a[i].us / a[i].cnt);
-            qw_profile_enable(g, false);
-            qw_engine_close(e);
+            sm_profile_enable(g, false);
+            sm_engine_close(e);
             return 0;
         }
         double t1 = 0;
         printf("context %d；", n - 8);
         for (int k = 1; k <= 8; k++) {
-            const double t = qw_engine_vb_bench(e, ids + n - 8, k, reps);
+            const double t = sm_engine_vb_bench(e, ids + n - 8, k, reps);
             if (k == 1) t1 = t;
             printf(" %d:%.2f", k, t);
         }
         printf(" ms（1 = 一般 decode %.2f）\n", t1);
-        qw_engine_close(e);
+        sm_engine_close(e);
         return 0;
     }
     if (getenv("QW_MTP_CHAIN")) {
@@ -725,18 +725,18 @@ int main(int argc, char **argv) {
         int nc = 0;
         memcpy(seq, ids, sizeof(int32_t) * (size_t)n);
         for (int t = 0; t < total - 1; t++) {
-            const float *l2 = qw_engine_step(e, seq[t], NULL);
+            const float *l2 = sm_engine_step(e, seq[t], NULL);
             if (!l2) return 1;
             int best = 0;
             for (int v = 1; v < 248320; v++) if (l2[v] > l2[best]) best = v;
             if (t + 1 >= n) seq[t + 1] = best;
             double ms = 0;
-            int32_t d = qw_engine_mtp_draft(e, seq[t + 1], t, &ms); // 猜 seq[t+2]
+            int32_t d = sm_engine_mtp_draft(e, seq[t + 1], t, &ms); // 猜 seq[t+2]
             m1 += ms;
             if (t + 1 >= n - 1) { // 生成區：dr[t+1] = 從 seq[t+1] 之後猜的 K 個
                 dr[t + 1][0] = d;
                 for (int k = 1; k < K; k++) {
-                    d = qw_engine_mtp_chain(e, d, t + k, &ms);
+                    d = sm_engine_mtp_chain(e, d, t + k, &ms);
                     mc += ms;
                     nc++;
                     dr[t + 1][k] = d;
@@ -775,7 +775,7 @@ int main(int argc, char **argv) {
         printf("\n模擬推測：%d 輪前進 %d 個 token，每輪 %.2f 個；MTP 第 1 步平均 %.2f ms、鏈每步 %.2f ms\n", rounds, adv,
                (double)adv / (rounds ? rounds : 1), m1 / (total - 1), nc ? mc / nc : 0);
 #undef total
-        qw_engine_close(e);
+        sm_engine_close(e);
         return 0;
     }
     if (getenv("QW_MTP_TEST")) {
@@ -788,7 +788,7 @@ int main(int argc, char **argv) {
         int total = n + ngen;
         printf("生成：");
         for (int t = 0; t < total - 1; t++) {
-            l2 = qw_engine_step(e, cur, NULL);
+            l2 = sm_engine_step(e, cur, NULL);
             int best = 0;
             for (int v = 1; v < 248320; v++) if (l2[v] > l2[best]) best = v;
             const int32_t next = t + 1 < n ? ids[t + 1] : best; // prompt 內用真實 token，之後用 greedy
@@ -797,12 +797,12 @@ int main(int argc, char **argv) {
                 printf("%d%s", best, (draft == best) ? "✓," : ",");
             }
             double ms = 0;
-            draft = getenv("QW_MTP_OFF") ? -1 : qw_engine_mtp_draft(e, next, t, &ms);
+            draft = getenv("QW_MTP_OFF") ? -1 : sm_engine_mtp_draft(e, next, t, &ms);
             mt += ms;
             cur = next;
         }
         printf("\nMTP 猜中率：%d / %d = %.1f%%；每次猜的 GPU 時間平均 %.2f ms\n", hit, tot, 100.0 * hit / (tot ? tot : 1), mt / (total - 1));
-        qw_engine_close(e);
+        sm_engine_close(e);
         return 0;
     }
     if (getenv("QW_DF_TEST")) { // QW_DF_TEST=taps 檔（QW_TAPS 寫的）；位置 0..n−1 是 prompt（n 由 ids 長度決定）
@@ -820,7 +820,7 @@ int main(int argc, char **argv) {
             tk[i] = hd[1];
         }
         fclose(f);
-        return qw_engine_df_test(e, feats, tk, m, n);
+        return sm_engine_df_test(e, feats, tk, m, n);
     }
     if (getenv("QW_TAPS")) { // DFlash2 用的特徵：逐 token（prompt + greedy 生成 ngen 個），每個位置寫 [pos, token, 5 × 2560 float]
         static const int tl[5] = {5, 15, 25, 35, 45};
@@ -830,7 +830,7 @@ int main(int argc, char **argv) {
         int32_t tok = ids[0];
         for (int i = 0; i < n + ngen; i++) {
             if (i < n) tok = ids[i];
-            const float *L = qw_engine_step(e, tok, all);
+            const float *L = sm_engine_step(e, tok, all);
             if (!L) break;
             for (int k = 0; k < 5; k++)
                 for (int d = 0; d < 2560; d++) {
@@ -853,15 +853,15 @@ int main(int argc, char **argv) {
     if (getenv("QW_TRACE")) { // QW_TRACE=k、QW_TRACE_MODE=dec|vb、QW_TRACE_OUT=檔案：前 n−k 個 token 逐個 decode，最後 k 個用 decode 或一次驗證，寫出逐層 trace
         const int k = atoi(getenv("QW_TRACE"));
         const bool vb = getenv("QW_TRACE_MODE") && !strcmp(getenv("QW_TRACE_MODE"), "vb");
-        for (int i = 0; i < n - k; i++) if (!qw_engine_step(e, ids[i], NULL)) return 1;
-        // 輸出：每一步一份 trace（qw_engine_trace_bytes 位元組；CUDA 是 eng_core.h 的 eng_trace），依序 k 份
+        for (int i = 0; i < n - k; i++) if (!sm_engine_step(e, ids[i], NULL)) return 1;
+        // 輸出：每一步一份 trace（sm_engine_trace_bytes 位元組；CUDA 是 eng_core.h 的 eng_trace），依序 k 份
         if (vb) { fprintf(stderr, "trace 失敗：QW_TRACE_MODE=vb 不支援\n"); return 1; }
         FILE *f = fopen(getenv("QW_TRACE_OUT"), "wb");
         if (!f) { fprintf(stderr, "開不了 QW_TRACE_OUT\n"); return 1; }
         for (int i = 0; i < k; i++) {
-            if (!qw_engine_step(e, ids[n - k + i], layers)) return 1; // dump_layers 不是 NULL：這一步記 trace 並拷回 host
-            const void *tr = qw_engine_trace_buf(e, i);
-            if (!tr || fwrite(tr, 1, qw_engine_trace_bytes(), f) != qw_engine_trace_bytes()) { fprintf(stderr, "trace 失敗\n"); return 1; }
+            if (!sm_engine_step(e, ids[n - k + i], layers)) return 1; // dump_layers 不是 NULL：這一步記 trace 並拷回 host
+            const void *tr = sm_engine_trace_buf(e, i);
+            if (!tr || fwrite(tr, 1, sm_engine_trace_bytes(), f) != sm_engine_trace_bytes()) { fprintf(stderr, "trace 失敗\n"); return 1; }
         }
         fclose(f);
         return 0;
@@ -874,7 +874,7 @@ int main(int argc, char **argv) {
         int cnt = 0;
         for (int i = npf > 0 ? npf - 1 : 0; i + 1 < n; i++) {
             double pms;
-            const float *L = npf > 0 && i == npf - 1 ? qw_engine_prefill(e, ids, npf, NULL, &pms) : qw_engine_step(e, ids[i], NULL);
+            const float *L = npf > 0 && i == npf - 1 ? sm_engine_prefill(e, ids, npf, NULL, &pms) : sm_engine_step(e, ids[i], NULL);
             if (!L) break;
             static FILE *pd = NULL; // QW_PPL_DUMP=檔案：每個位置的 logits（float32 × 248320）依序寫出，給 tools/vs_strata_logits.py 對照
             if (!pd && getenv("QW_PPL_DUMP")) pd = fopen(getenv("QW_PPL_DUMP"), "wb");
@@ -892,15 +892,15 @@ int main(int argc, char **argv) {
     if (getenv("QW_PREFILL")) {
         // 批次 prefill；dump 時存成與逐 token 相同的檔案格式
         float *all = dump ? malloc((size_t)40 * n * 8192 * 4) : NULL;
-        double pms = 0, tw0 = qw_now();
-        lg = qw_engine_prefill(e, ids, n, all, &pms);
-        double tw = qw_now() - tw0;
+        double pms = 0, tw0 = sm_now();
+        lg = sm_engine_prefill(e, ids, n, all, &pms);
+        double tw = sm_now() - tw0;
         for (int r = 1; r < (getenv("QW_PF_REP") ? atoi(getenv("QW_PF_REP")) : 1); r++) { // 重複量測（第一次含暖機）
             printf("prefill：%d 個 token，GPU %.1f ms，牆鐘 %.1f ms\n", n, pms, tw * 1e3);
-            qw_engine_reset(e);
-            tw0 = qw_now();
-            lg = qw_engine_prefill(e, ids, n, NULL, &pms);
-            tw = qw_now() - tw0;
+            sm_engine_reset(e);
+            tw0 = sm_now();
+            lg = sm_engine_prefill(e, ids, n, NULL, &pms);
+            tw = sm_now() - tw0;
         }
         if (!lg) { fprintf(stderr, "prefill 失敗\n"); return 1; }
         if (getenv("QW_LOGITS")) { // 最後位置的 logits 寫到檔案（精度比較用）
@@ -925,11 +925,11 @@ int main(int argc, char **argv) {
     // 只有 dump（每個位置的每層殘差流）才逐 token
     if (!dump && n > 0) {
         double pms = 0;
-        if (!(lg = qw_engine_prefill(e, ids, n, NULL, &pms))) { fprintf(stderr, "prefill 失敗\n"); return 1; }
+        if (!(lg = sm_engine_prefill(e, ids, n, NULL, &pms))) { fprintf(stderr, "prefill 失敗\n"); return 1; }
         n = 0;
     }
     for (int t = 0; t < n; t++) {
-        lg = qw_engine_step(e, ids[t], dump ? layers : NULL);
+        lg = sm_engine_step(e, ids[t], dump ? layers : NULL);
         if (!lg) { fprintf(stderr, "step 失敗\n"); return 1; }
         if (dump) {
             char p[512];
@@ -947,28 +947,28 @@ int main(int argc, char **argv) {
         fclose(f);
     }
     if (getenv("QW_HCTEST")) {
-        qw_engine_hctest(e, getenv("QW_HCTEST"));
-        qw_engine_close(e);
+        sm_engine_hctest(e, getenv("QW_HCTEST"));
+        sm_engine_close(e);
         return 0;
     }
     if (getenv("QW_KBENCH")) {
-        qw_engine_kbench(e, 48);
-        qw_engine_close(e);
+        sm_engine_kbench(e, 48);
+        sm_engine_close(e);
         return 0;
     }
     if (getenv("QW_PROFILE")) {
         // 多跑幾步，取最後一步的每個 dispatch 時間，依 kernel 名稱加總
-        qw_gpu *g = qw_engine_gpu(e);
-        qw_profile_enable(g, true);
-        lg = qw_engine_step(e, 11751, NULL);
-        int n = qw_profile_count(g);
+        sm_gpu *g = sm_engine_gpu(e);
+        sm_profile_enable(g, true);
+        lg = sm_engine_step(e, 11751, NULL);
+        int n = sm_profile_count(g);
         typedef struct { const char *name; double us; int cnt; } agg;
         agg a[256];
         int na = 0;
         double tot = 0;
         for (int i = 0; i < n; i++) {
             double us;
-            const char *nm = qw_profile_get(g, i, &us);
+            const char *nm = sm_profile_get(g, i, &us);
             tot += us;
             int j = 0;
             while (j < na && strcmp(a[j].name, nm)) j++;
@@ -982,36 +982,36 @@ int main(int argc, char **argv) {
         printf("\n## 每個 kernel 的 GPU 時間（一個 token，%d 個 dispatch，合計 %.2f ms）\n\n| kernel | 次數 | 合計 | 每次 | 佔比 |\n|---|---|---|---|---|\n", n, tot / 1e3);
         for (int i = 0; i < na; i++)
             printf("| %s | %d | %.3f ms | %.1f µs | %.1f%% |\n", a[i].name, a[i].cnt, a[i].us / 1e3, a[i].us / a[i].cnt, a[i].us / tot * 100);
-        qw_profile_enable(g, false);
-        qw_engine_close(e);
+        sm_profile_enable(g, false);
+        sm_engine_close(e);
         return 0;
     }
     if (!getenv("QW_NO_PIPE")) {
         int32_t out[4096];
-        double gms = 0, tw0 = qw_now();
-        int got = qw_engine_generate(e, ngen, out, &gms);
-        double tw = qw_now() - tw0;
+        double gms = 0, tw0 = sm_now();
+        int got = sm_engine_generate(e, ngen, out, &gms);
+        double tw = sm_now() - tw0;
         printf("生成：");
         for (int i = 0; i < got; i++) printf("%d%s", out[i], i + 1 < got ? "," : "\n");
         printf("decode（流水線）：每個 token GPU 時間平均 %.2f ms（%.1f tok/s）；牆鐘時間 %.2f ms（%.1f tok/s）\n", gms / got,
                1000.0 * got / gms, tw / got * 1e3, got / tw);
-        qw_engine_close(e);
+        sm_engine_close(e);
         return 0;
     }
     printf("生成：");
-    double tg = 0, tw0 = qw_now();
+    double tg = 0, tw0 = sm_now();
     for (int i = 0; i < ngen; i++) {
         int best = 0;
         for (int v = 1; v < 248320; v++)
             if (lg[v] > lg[best]) best = v;
         printf("%d%s", best, i + 1 < ngen ? "," : "\n");
         fflush(stdout);
-        lg = qw_engine_step(e, best, NULL);
-        tg += qw_engine_last_gpu_ms(e);
+        lg = sm_engine_step(e, best, NULL);
+        tg += sm_engine_last_gpu_ms(e);
     }
-    double tw = qw_now() - tw0;
+    double tw = sm_now() - tw0;
     printf("decode：每個 token GPU 時間平均 %.2f ms（%.1f tok/s）；牆鐘時間 %.2f ms（%.1f tok/s）\n", tg / ngen, 1000.0 * ngen / tg,
            tw / ngen * 1e3, ngen / tw);
-    qw_engine_close(e);
+    sm_engine_close(e);
     return 0;
 }

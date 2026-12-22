@@ -122,14 +122,14 @@ static void dq_iq4_xs(const uint8_t *b, float *y) { // 136 B：d、scales_h、sc
     }
 }
 
-bool qw_ggml_dq_ok(int type) {
+bool sm_ggml_dq_ok(int type) {
     switch (type) {
     case 0: case 1: case 8: case 12: case 13: case 14: case 20: case 23: case 30: return true;
     default: return false;
     }
 }
 
-bool qw_ggml_dq_row(int type, const void *src, float *dst, int K) {
+bool sm_ggml_dq_row(int type, const void *src, float *dst, int K) {
     const uint8_t *s = src;
     switch (type) {
     case 0: memcpy(dst, src, (size_t)K * 4); return true;

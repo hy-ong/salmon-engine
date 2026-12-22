@@ -58,7 +58,7 @@ Each stage was checked bit-exactly against an independent reference where one ex
 | server | `tests/serve_e2e.sh` with `--model` pointing at the GGUF directory | 23 ok / 0 FAILED with MTP and with `QW_NO_MTP=1`; Ultra 23 ok / 0 FAILED | a046bca |
 | server stop conditions | requests that end by themselves (OpenAI, streaming and not, and Anthropic) | `finish_reason` stop / `stop_reason` end_turn, `max_tokens` → length, no special-token text in the output; replies identical to the previous server build for both models | a046bca |
 
-The row-hash check of concurrent MTP prints "LG" lines from `src/core/run.c` (`QW_PARM` with `QW_PAR_KL`: the row returned by `qw_engine_par_mtp_logits` hashed against the alone run at that step). That `run.c` change was made in the test tree only; `tests/gguf_verify.sh` says so and falls back to the token / KL check when the lines are missing.
+The row-hash check of concurrent MTP prints "LG" lines from `src/core/run.c` (`QW_PARM` with `QW_PAR_KL`: the row returned by `sm_engine_par_mtp_logits` hashed against the alone run at that step). That `run.c` change was made in the test tree only; `tests/gguf_verify.sh` says so and falls back to the token / KL check when the lines are missing.
 
 ## Performance
 

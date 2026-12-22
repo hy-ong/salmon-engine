@@ -5,7 +5,7 @@ This branch merges two hand-written C23 engines into one Qwen4-35B-A3B engine an
 - **CUDA** (`src/cuda`): qwenark, for one NVIDIA DGX Spark (GB10, `sm_121a`, aarch64 Linux). Works; everything below describes it.
 - **Metal** (`src/metal`): qwental, for Apple silicon. The Qwen4 engine is not written yet: on macOS `make` builds the shared code (needs Homebrew `zstd`, `jpeg-turbo` and `libomp`), the Metal backend, the hardware benches and the CPU-only tools, but no server.
 
-The backend is picked from the operating system (`BACKEND=metal|cuda` overrides it). Names (`qwenark-serve`, `QW_*`, `qw_*`) are unchanged for now. The Qwen3.8-Flash-Next engine for the M5 Max is in the `v1.8.0` tag and the Homebrew formula.
+The backend is picked from the operating system (`BACKEND=metal|cuda` overrides it). Names (`qwenark-serve`, `QW_*`, `sm_*`) are unchanged for now. The Qwen3.8-Flash-Next engine for the M5 Max is in the `v1.8.0` tag and the Homebrew formula.
 
 It runs Strata's official Qwen4-35B-A3B files: `Qwen4-35B-A3B-Ultra.strata`, `Qwen4-35B-A3B-PLE-Q8_0.gguf` and `Qwen4-35B-A3B-MTP.strata` (sizes and sha256 in [docs/STRATA_QWEN4.md](docs/STRATA_QWEN4.md)), and the OpenUncensored Qwen4-35B-A3B Q8_0 GGUF (see [GGUF model](#gguf-model-openuncensored-qwen4-35b-a3b-q8_0)).
 

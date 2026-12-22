@@ -10,7 +10,7 @@
 #include <sys/sysctl.h>
 #include <unistd.h>
 
-double qw_now(void) {
+double sm_now(void) {
     static mach_timebase_info_data_t tb;
     if (tb.denom == 0) mach_timebase_info(&tb);
     return (double)mach_absolute_time() * tb.numer / tb.denom * 1e-9;
