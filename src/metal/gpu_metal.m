@@ -450,6 +450,16 @@ void sm_batch_submit(sm_batch *b) {
     }
 }
 
+void sm_batch_cancel(sm_batch *b) {
+    if (!b) return;
+    @autoreleasepool {
+        if (b->enc) [b->enc endEncoding];
+        b->enc = nil;
+        b->cb = nil;
+    }
+    free(b);
+}
+
 bool sm_batch_poll(sm_batch *b) {
     const MTLCommandBufferStatus st = b->cb.status; // 最後一個 command buffer 完成時，先送出的（flush）都已完成（event 鏈）
     return st == MTLCommandBufferStatusCompleted || st == MTLCommandBufferStatusError;

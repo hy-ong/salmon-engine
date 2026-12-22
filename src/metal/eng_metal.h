@@ -148,6 +148,12 @@ static inline float *sm_meng_logits(const sm_meng *E, int row) { return (float *
 // 單一 slot（失敗回 −1；負的 token id = 圖片的虛擬 id，拒絕）：n = 1 走 decode kernel、n > 1 走 prefill kernel（自動切成 ≤ tmax 的段）。logits_last 非 NULL：最後一個 token 的 logits。0 = 成功、−1 = 失敗
 int sm_meng_forward(sm_meng *E, sm_mslot *S, const int *tok, int n, float *logits_last);
 
+// 單一 slot 的 decode 迴圈（GPU 跑這一步時先編好下一步）：enc（pos = 那一步的位置，KV 要先 reserve 好）→ run（送出）→ wait（logits 在第 0 列；
+// NaN / inf 回傳 false、S->bad）。編好又不用的用 sm_batch_cancel 丟掉
+sm_batch *sm_meng_dec_enc(sm_meng *E, sm_mslot *S, int pos);
+void sm_meng_dec_run(sm_meng *E, sm_mslot *S, sm_batch *b, int32_t tok);
+bool sm_meng_dec_wait(sm_meng *E, sm_mslot *S, sm_batch *b);
+
 // 編碼用的積木（concurrent batch；函式開頭假設輸入已可讀，結尾已下 barrier）。MTP 的那一層也用這些
 typedef struct {
     sm_meng *E;
@@ -197,6 +203,12 @@ int sm_mc_have(sm_engine *e, int sid, const int32_t *prompt, int np); // 同 res
 int sm_mc_plan(sm_engine *e, int start, int np, int *out);            // 檢查點（升冪，最多 24 個）
 // 從 S->pos prefill 到 end（ck：檢查點，存快照、persist 點寫 SSD）；last_lg：最後一個 token 的 logits 在第 0 列。false = 失敗（NaN 時已作廢）
 bool sm_mc_prefill(sm_engine *e, sm_mslot *S, const int32_t *prompt, int end, const int *ck, int nck, bool last_lg, double *gpu_ms);
+// 檢查點：狀態（own = 段中檢查點的 buffer，取得所有權；NULL = 目前狀態）存成位置 pos 的快照，persist 點寫 SSD。多段 prefill（sm_meng_fwd）自己呼叫
+void sm_mc_ck(sm_engine *e, sm_mslot *S, sm_buf *own, int pos, bool exact);
 void sm_mc_poison(sm_engine *e, sm_mslot *S);                         // NaN / inf：狀態與快照作廢
 bool sm_mc_evict(sm_engine *e, sm_mslot *S);                          // slot 釋放前：夠長就寫 SSD。true = SSD 有這份狀態
 bool sm_mc_open(sm_engine *e, char *err, size_t errlen);              // 模型身分（SSD 指紋）
+
+// ---------------------------------------------------------------- engine_metal.c
+// 在 slot S 跑一個請求（generate_ex 與 par_solo 共用；同 CUDA 的 gen_run）。g->spec 不看：Metal 沒有推測解碼，一律一般 decode
+int sm_mgen_run(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, const sm_gen *g, sm_tok_cb cb, void *ctx, sm_gen_stats *st);

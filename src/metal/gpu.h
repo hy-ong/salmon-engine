@@ -57,6 +57,8 @@ void sm_batch_submit(sm_batch *b);
 double sm_batch_wait(sm_batch *b);
 // 已 submit 的 batch 是否已在 GPU 上跑完（不等待；之後仍要 sm_batch_wait 釋放）
 bool sm_batch_poll(sm_batch *b);
+// 編好但不送出：丟掉（沒有 flush 過的 batch 才可以）
+void sm_batch_cancel(sm_batch *b);
 // 之後 sm_batch_begin 用哪條串流：0（預設）或 1（另一個 command queue 與 event 鏈）。兩條串流的工作互不等待、GPU 可同時執行，
 // 所以同時在跑的兩邊不能寫同一個 buffer（也不能一邊寫、一邊讀）；同一條串流裡照送出順序執行
 void sm_gpu_set_stream(sm_gpu *g, int s);
