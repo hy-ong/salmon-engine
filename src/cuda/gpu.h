@@ -1,5 +1,5 @@
 // qwenark GPU 介面：所有 CUDA 呼叫都藏在 gpu_cuda.cu 裡，其他部分只用這個 C API。
-// （qwental 的 gpu.h 是 Metal 版；這裡保留 serve.c / run.c / tokcheck.c 用到的名字：qw_now、qw_pool_*、qw_gpu_keepalive_start、qw_profile_*）
+// （Metal 版在 src/metal/gpu.h；serve.c / run.c 用到的 qw_pool_*、qw_gpu_keepalive_start、qw_profile_* 在兩邊共用的 src/core/gpu_api.h）
 //
 // 依 docs/SPARK.md 的量測：
 //   - 權重、KV、activation 一律放 cudaMalloc（262 GB/s）；hostreg / malloc / managed / mmap 只有 163 GB/s
@@ -8,6 +8,7 @@
 //     /proc/meminfo 的 MemAvailable − QW_GPU_HEADROOM_GB（預設 8）就拒絕配置
 //   - 一步 decode 一個 CUDA Graph（+ PDL）；kernel 依名稱從編進執行檔的表裡找（不用 NVRTC）
 #pragma once
+#include "gpu_api.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -18,7 +19,6 @@ extern "C" {
 
 double qw_now(void); // 單調時鐘（秒；plat.c）
 
-typedef struct qw_gpu qw_gpu;
 typedef struct qw_stream qw_stream;
 typedef struct qw_event qw_event;
 typedef struct qw_graph qw_graph;
@@ -83,15 +83,6 @@ qw_kernel *qw_kernel_get(qw_gpu *g, const char *name); // 找不到回傳 NULL
 const char *qw_kernel_name(const qw_kernel *k);
 // args：每個參數的位址（同 cudaLaunchKernel）。pdl = true：加 programmatic stream serialization（PDL）
 bool qw_kernel_launch(qw_stream *s, const qw_kernel *k, const unsigned grid[3], const unsigned block[3], size_t smem, void **args, bool pdl);
-
-// ---- 與 qwental 相容的名字（serve.c / run.c 用）
-static inline void *qw_pool_push(void) { return NULL; } // autorelease pool：Linux 沒有，no-op
-static inline void qw_pool_pop(void *pool) { (void)pool; }
-static inline int qw_gpu_keepalive_start(qw_gpu *g) { (void)g; return 0; } // CUDA 不會在閒置時放掉 GPU：不需要 keep-alive
-// profiling（M0 沒有：count 一律 0）
-void qw_profile_enable(qw_gpu *g, bool on);
-int qw_profile_count(const qw_gpu *g);
-const char *qw_profile_get(const qw_gpu *g, int i, double *us);
 
 #ifdef __cplusplus
 }

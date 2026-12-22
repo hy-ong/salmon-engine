@@ -1,14 +1,14 @@
 // qwenark: imported from qwental v1.8.0 (src/engine.h, tag v1.8.0 = 7ca8eec). Changes for qwenark are marked "qwenark:".
 // Qwental 推論 engine（目前：decode 路徑，一次一個 token；prompt 也逐個 token 餵入）
-// qwenark: API 與 qwental 1.8.0 相同（serve.c / run.c 不必改），實作換成 CUDA（src/cuda/engine_cuda.c）。
-// M0：engine_cuda.c 是空殼，開得起來（GGUF 對應好、可選擇把權重載進 GPU），生成一律失敗；qw_engine_backend_error 回報原因
+// 後端無關：serve.c / run.c 只經由這個檔用引擎，連結時選後端（src/cuda/engine_cuda.c；Metal 還沒寫，見 src/metal/engine_metal.c）。
 #pragma once
 
 #define QW_VERSION "0.1.0" // qwenark 的版本（qwental 基準：1.8.0）
 #define QW_BASE_VERSION "qwental 1.8.0"
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
-#include "gpu.h"
+#include "gpu_api.h"
 #include "model.h"
 
 typedef struct qw_engine qw_engine;
@@ -16,6 +16,8 @@ typedef struct qw_engine qw_engine;
 // 開啟模型目錄（qwental：權重 mmap 後直接包成 Metal buffer；qwenark：O_DIRECT 讀進 cudaMalloc）。max_ctx：最多幾個 token。
 qw_engine *qw_engine_open(const char *model_dir, int max_ctx, char *err, size_t errlen);
 void qw_engine_close(qw_engine *e);
+const char *qw_engine_backend_name(void); // "cuda" / "metal"（/status 的 profile）
+const qw_model *qw_engine_model(const qw_engine *e); // 開著的模型：目錄的種類（src）、各檔路徑、有沒有 MTP。引擎持有
 
 // 餵入一個 token，算出下一個 token 的 logits（FP32，長度 QW_VOCAB），回傳指標（engine 內部的記憶體）。
 // dump_layers 非 NULL 時，把每一層之後的殘差流（[48][HC·D] FP32）複製進去（除錯比對用）。
@@ -77,7 +79,8 @@ int qw_engine_df_test(qw_engine *e, const float *feats, const int32_t *toks, int
 
 // 除錯（QW_TRACE）：驗證與 decode 逐層比對
 const void *qw_engine_trace_vb(qw_engine *e, const int32_t *toks, int k);
-const void *qw_engine_trace_buf(qw_engine *e, int tok);
+const void *qw_engine_trace_buf(qw_engine *e, int tok); // 最近一次記的 trace（版面由後端定義；CUDA：eng_core.h 的 eng_trace）
+size_t qw_engine_trace_bytes(void);                     // 一份 trace 的位元組
 
 // ---- 並發（--parallel N）：每個對話一個 slot（QW_SLOTS ≥ 並發數）。GGUF 與單獨跑逐位元相同；MLX 只在 QW_EXACT_SPEC 時相同（否則捨入略有不同）
 int qw_engine_par_slots(qw_engine *e);
@@ -210,7 +213,7 @@ static inline int32_t qw_img_vid(const uint8_t sha[32]) {
 // 純文字的 prompt 不必呼叫。回傳 false = 表本身不合（n、gh、gw、r0 的順序）
 bool qw_engine_set_images(qw_engine *e, int sid, const qw_img *im, int n);
 
-// ---- vision：圖片 bytes → embedding（src/cuda/eng_vis.c；呼叫流程見 INTERFACES 第 4 節）
+// ---- vision：圖片 bytes → embedding（CPU 端 src/core/vis_img.c、GPU 端由後端實作：src/cuda/eng_vis.c；呼叫流程見 INTERFACES 第 4 節）
 enum {
     QW_VIS_E_ARG = -1,       // 參數錯（NULL、len 0、max_tokens 不合理、handle 無效）
     QW_VIS_E_FORMAT = -2,    // 不是 JPEG / PNG（WebP、GIF…）

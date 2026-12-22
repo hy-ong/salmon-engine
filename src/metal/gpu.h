@@ -1,10 +1,10 @@
 // Qwental GPU 介面：所有 Metal 呼叫都藏在 gpu_metal.m 裡，其他部分只用這個 C API。
 #pragma once
+#include "gpu_api.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 
-typedef struct qw_gpu qw_gpu;
 typedef struct qw_kernel qw_kernel;
 typedef struct qw_batch qw_batch;
 
@@ -32,10 +32,6 @@ unsigned qw_kernel_simd_width(const qw_kernel *k);
 // 緩衝區（shared storage，CPU 和 GPU 共用）
 bool qw_buf_new(qw_gpu *g, size_t size, qw_buf *out);
 void qw_buf_free(qw_buf *b);
-// 長壽執行緒（serve.c 的 par_loop）沒有 autorelease pool：每輪 push / pop 一次，否則 command buffer、encoder 永遠不會釋放，
-// 綁過它們的 MTLBuffer 被 qw_buf_free 之後記憶體也還不回系統（1.7.0 實測 footprint 每分鐘 +10–15 GB 直到被 SIGKILL）
-void *qw_pool_push(void);
-void qw_pool_pop(void *pool);
 // 把已經 mmap 的記憶體（page 對齊）直接包成 Metal buffer，不複製。len 會補到 page 的倍數。
 bool qw_buf_wrap(qw_gpu *g, void *ptr, size_t len, qw_buf *out);
 
@@ -65,19 +61,15 @@ bool qw_batch_poll(qw_batch *b);
 // 所以同時在跑的兩邊不能寫同一個 buffer（也不能一邊寫、一邊讀）；同一條串流裡照送出順序執行
 void qw_gpu_set_stream(qw_gpu *g, int s);
 
-// Profiling：之後開始的 batch 每個 dispatch 用獨立 encoder，前後各取一次 GPU 時間戳。
+// Profiling（qw_profile_*，gpu_api.h）：之後開始的 batch 每個 dispatch 用獨立 encoder，前後各取一次 GPU 時間戳。
 // qw_batch_end 後可用 qw_profile_count / qw_profile_get 取出每個 dispatch 的 kernel 名稱與 GPU 時間（µs）。
-void qw_profile_enable(qw_gpu *g, bool on);
-int qw_profile_count(const qw_gpu *g);
-const char *qw_profile_get(const qw_gpu *g, int i, double *us);
 
 // 一次送出 n 個空的 command buffer 並等待，回傳每個的平均牆鐘時間（秒）。
 double qw_gpu_empty_commit_latency(qw_gpu *g, qw_kernel *k, int n);
 
-// GPU keep-alive（serve 用）：閒置時每 QW_GPU_KEEPALIVE_MS（預設 250，0 = 關）送一個 useResource 列出所有 buffer 的小 kernel，
+// GPU keep-alive（qw_gpu_keepalive_start，gpu_api.h；serve 用）：閒置時每 QW_GPU_KEEPALIVE_MS（預設 250，0 = 關）送一個 useResource 列出所有 buffer 的小 kernel，
 // 免得 macOS 約 1 秒沒有工作就放掉 GPU 配置、下一個請求多等約 0.5 秒；距上次工作超過 QW_GPU_KEEPALIVE_WINDOW_S（預設 120）
 // 或系統記憶體吃緊（VM pressure、可用記憶體 < QW_MEM_LEVEL_MIN %）時不送。開了回傳 1
-int qw_gpu_keepalive_start(qw_gpu *g);
 
 // 電源與散熱狀態（寫進每份量測報告；電池供電時 GPU 可能降速）
 // 例如「電源：電池（58%）、低耗電模式：關、散熱：正常」

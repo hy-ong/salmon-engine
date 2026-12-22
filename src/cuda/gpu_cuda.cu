@@ -337,6 +337,9 @@ extern "C" bool qw_kernel_launch(qw_stream *s, const qw_kernel *k, const unsigne
 }
 
 // ---------------------------------------------------------------- profiling（M0：沒有）
+extern "C" void *qw_pool_push(void) { return NULL; } // autorelease pool：CUDA 沒有
+extern "C" void qw_pool_pop(void *pool) { (void)pool; }
+extern "C" int qw_gpu_keepalive_start(qw_gpu *g) { (void)g; return 0; } // CUDA 不會在閒置時放掉 GPU：不需要 keep-alive
 extern "C" void qw_profile_enable(qw_gpu *g, bool on) { (void)g; (void)on; }
 extern "C" int qw_profile_count(const qw_gpu *g) { (void)g; return 0; }
 extern "C" const char *qw_profile_get(const qw_gpu *g, int i, double *us) {

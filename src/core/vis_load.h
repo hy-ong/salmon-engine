@@ -1,4 +1,4 @@
-// qwenark: vision encoder（Qwen4MoeVisionModel，HF model_type qwen4_moe_vision）的權重：開檔、白名單驗證、裝置映像的擺放與載入。
+// qwenark: vision encoder（Qwen4MoeVisionModel，HF model_type qwen4_moe_vision）的權重：開檔、白名單驗證、裝置映像的擺放。與後端無關；載進 GPU 是後端的事（CUDA：src/cuda/vis_dev.h）。
 //
 // 兩種來源，讀出**逐位元相同**的裝置映像（不轉檔、不重新量化）：
 //   Ultra 目錄：*Vision.strata（Strata 的 vision shard：16 KiB 版面、只有 S0 manifest 與 S3；manifest.tensors[] = {name, dtype, shape,
@@ -11,7 +11,6 @@
 // （Linear 的 weight 是 [out][in]）。版面由這裡的程式碼定義，不讀檔案的 offset（官方 Vision.strata 的 S3 剛好是同一個版面：
 // 同樣的順序與對齊，只有 27 個 fc1.bias 後面有 96 B 的空隙）。
 #pragma once
-#include "gpu.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -75,18 +74,13 @@ struct qw_gguf;
 qw_vis *qw_vis_open_gguf(const struct qw_gguf *g, char *err, size_t errlen);
 void qw_vis_close(qw_vis *v);
 
-// 載入統計
+// 讀進主機記憶體的一段（後端的載入器與 qw_vis_build_host 共用）
 typedef struct {
-    double secs, alloc_secs; // 牆鐘合計、其中 cudaMalloc
-    double read_secs, conv_secs; // 各執行緒合計：讀檔、（有限值檢查 + 窄化 / 交錯）
-    size_t disk_bytes;       // 從磁碟讀的位元組（含 O_DIRECT 對齊多讀的部分）
-    int threads, nspans;
-    bool direct;
-} qv_load_stat;
-
-// 把映像讀進 GPU：一塊 qw_dbuf（大小 v->bytes）。O_DIRECT 讀（QW_LOAD_THREADS 個執行緒，預設 4；每段至多 QW_LOAD_CHUNK_MB，預設 8）進 pinned buffer，
-// 每個值檢查有限（BF16 / F32），F32 檢查低 16 位元是 0 後窄化，再 H2D。任何一個值不合格就失敗（不配置剩下的、釋放已配置的）
-bool qw_vis_load(qw_gpu *g, const qw_vis *v, qw_dbuf *out, qv_load_stat *st, char *err, size_t errlen);
+    uint8_t kind, aux;
+    uint64_t src, n, dev; // src：相對讀取段開頭；n：檔案位元組
+} qv_sub;
+// 段的每個子段：檢查 / 轉換（轉換的輸出寫進 cb + *cpos、*cpos 前進；COPY 只檢查），回傳 false = 有不合格的值（原因寫進 msg）
+bool qw_vis_conv(const qv_sub *u, const uint8_t *hb, uint8_t *cb, size_t *cpos, uint64_t span_a, char *msg, size_t ml, const char *path);
 // 照計畫在 CPU 組出整個映像（一般 pread，同樣的檢查與窄化）；給工具與測試比對裝置內容。dst 要有 v->bytes
 bool qw_vis_build_host(const qw_vis *v, void *dst, char *err, size_t errlen);
 // tensor 名稱（HF 原名，例如 "model.visual.blocks.3.attn.qkv.weight"）→ 映像裡的位置；不認得回傳 false

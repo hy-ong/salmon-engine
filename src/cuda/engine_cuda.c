@@ -325,6 +325,9 @@ double qw_engine_vb_bench(qw_engine *e, const int32_t *toks, int k, int reps) {
     return best > 0 && best < 1e30 ? best : -1;
 }
 eng *qw_engine_eng(qw_engine *e) { return &e->E; }
+const qw_model *qw_engine_model(const qw_engine *e) { return e->E.m; }
+const char *qw_engine_backend_name(void) { return "cuda"; }
+size_t qw_engine_trace_bytes(void) { return sizeof(eng_trace); }
 // ---------------------------------------------------------------- 沒有的功能（qwenark 還沒有猜測模型）
 int32_t qw_engine_mtp_draft(qw_engine *e, int32_t next, int pos, double *gpu_ms) { (void)e; (void)next; (void)pos; if (gpu_ms) *gpu_ms = 0; return -1; }
 int32_t qw_engine_mtp_chain(qw_engine *e, int32_t next, int pos, double *gpu_ms) { (void)e; (void)next; (void)pos; if (gpu_ms) *gpu_ms = 0; return -1; }

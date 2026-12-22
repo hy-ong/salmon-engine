@@ -5,7 +5,7 @@
 //   *Ultra.strata      必要：主模型（trunk + routed expert）
 //   *MTP.strata        可選：MTP drafter（一層 QSA decoder）
 //   *PLE-Q8_0.gguf     必要：PLE 的 n-gram 表（arch strata-ple）
-//   *Vision.strata     可選（qwenark）：vision encoder 的權重（vis_load.h；開檔時只驗證檔頭與白名單，裝置載入由 qw_vis_load 另外做）
+//   *Vision.strata     可選（qwenark）：vision encoder 的權重（vis_load.h；開檔時只驗證檔頭與白名單，裝置載入由後端另外做）
 //   tokenizer/         tokenizer.json 等（model.c 不讀）
 // 檔名用後綴比對（例如 Qwen4-35B-A3B-Ultra.strata 或 Ultra.strata 都可以），同一個後綴只能有一個檔。
 //

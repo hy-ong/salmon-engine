@@ -7,7 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "engine.h"
-#include "eng_core.h"
+#include "plat.h"
+#include "run.h"
 #include "tok.h"
 
 static bool print_cb(void *ctx, int32_t t) {
@@ -17,8 +18,6 @@ static bool print_cb(void *ctx, int32_t t) {
     fflush(stdout);
     return true;
 }
-
-static uint64_t par_hash(const float *l) { uint64_t h = 1469598103934665603ull; const uint32_t *u = (const uint32_t *)l; for (int i = 0; i < 248320; i++) h = (h ^ u[i]) * 1099511628211ull; return h; }
 
 // QW_PAR_KL=1：大 batch（不要求逐位元）的檢查。單獨跑的每步記下前 PKL 個 token 的 log 機率與 top-2 差；並發的每步（token 還與單獨相同時）
 // 算 KL(單獨‖並發)（只在單獨的前 PKL 個 token 上），並記下第一個不同 token 的位置與那步單獨的 top-2 差
@@ -70,7 +69,6 @@ static void par_greedy(const float *bl, int B, int32_t *out) {
         out[i] = qw_engine_sample(bl + (size_t)i * 248320, &g, &r);
     }
 }
-#include "run_vis.h" // qwenark: vision 的引擎測試（QW_VIS）
 
 int main(int argc, char **argv) {
     if (argc < 2) {
@@ -110,12 +108,12 @@ int main(int argc, char **argv) {
         return 1;
     }
     printf("載入 %.1f 秒\n", qw_now() - t0);
-    if (getenv("QW_VIS")) { const int rc = vis_main(e, ngen); qw_engine_close(e); return rc; } // qwenark: vision（src/core/run_vis.h；argv[1] 不用）
+    if (getenv("QW_VIS")) { const int rc = run_vis_main(e, ngen); qw_engine_close(e); return rc; } // qwenark: vision（run.h；argv[1] 不用）
     static float layers[40 * 8192];
     const float *lg = NULL;
     if (getenv("QW_GEN")) { // 一般生成：取樣參數由環境變數設定，印出解碼後的文字
         // 模型目錄可以是 Ultra 或 GGUF：GGUF 模型沒有 tokenizer.json 時用分類好的主檔的 tokenizer（不是依檔名順序找）
-        const qw_model *mm = qw_engine_eng(e)->m;
+        const qw_model *mm = qw_engine_model(e);
         const char *tg = getenv("QW_GGUF") ? getenv("QW_GGUF") : mm->src == QW_SRC_GGUF ? mm->gguf_path : NULL;
         qw_tok *tk = qw_tok_open_any(getenv("QW_MODEL") ? getenv("QW_MODEL") : "models/qwen4-ultra", tg, err, sizeof err);
         if (!tk) { fprintf(stderr, "%s\n", err); return 1; }
@@ -856,14 +854,14 @@ int main(int argc, char **argv) {
         const int k = atoi(getenv("QW_TRACE"));
         const bool vb = getenv("QW_TRACE_MODE") && !strcmp(getenv("QW_TRACE_MODE"), "vb");
         for (int i = 0; i < n - k; i++) if (!qw_engine_step(e, ids[i], NULL)) return 1;
-        // 輸出：每一步一份 eng_trace（eng_core.h；sizeof(eng_trace) 位元組），依序 k 份（以前寫的是 qwental 的大小，與 eng_trace 不符）
+        // 輸出：每一步一份 trace（qw_engine_trace_bytes 位元組；CUDA 是 eng_core.h 的 eng_trace），依序 k 份
         if (vb) { fprintf(stderr, "trace 失敗：QW_TRACE_MODE=vb 不支援\n"); return 1; }
         FILE *f = fopen(getenv("QW_TRACE_OUT"), "wb");
         if (!f) { fprintf(stderr, "開不了 QW_TRACE_OUT\n"); return 1; }
         for (int i = 0; i < k; i++) {
             if (!qw_engine_step(e, ids[n - k + i], layers)) return 1; // dump_layers 不是 NULL：這一步記 trace 並拷回 host
             const void *tr = qw_engine_trace_buf(e, i);
-            if (!tr || fwrite(tr, 1, sizeof(eng_trace), f) != sizeof(eng_trace)) { fprintf(stderr, "trace 失敗\n"); return 1; }
+            if (!tr || fwrite(tr, 1, qw_engine_trace_bytes(), f) != qw_engine_trace_bytes()) { fprintf(stderr, "trace 失敗\n"); return 1; }
         }
         fclose(f);
         return 0;

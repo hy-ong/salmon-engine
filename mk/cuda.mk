@@ -34,7 +34,7 @@ $(BUILD)/obj/%.o: src/cuda/%.c $(HDRS) | $(BUILD)/obj
 	$(CC) $(CFLAGS) -c $< -o $@
 $(BUILD)/obj/%.o: src/plat/linux/%.c $(HDRS) | $(BUILD)/obj
 	$(CC) $(CFLAGS) -c $< -o $@
-$(BUILD)/obj/gpu_cuda.o: src/cuda/gpu_cuda.cu src/cuda/gpu.h | $(BUILD)/obj
+$(BUILD)/obj/gpu_cuda.o: src/cuda/gpu_cuda.cu src/cuda/gpu.h src/core/gpu_api.h | $(BUILD)/obj
 	$(NVCC) $(NVFLAGS) -c $< -o $@
 $(BUILD)/obj/eng_k.o: src/cuda/eng_k.cu src/cuda/eng.h src/cuda/kops/kops.h | $(BUILD)/obj
 	$(NVCC) $(NVFLAGS) -c $< -o $@
@@ -60,9 +60,9 @@ MODELO += $(O)/vis_load.o
 include mk/kvis.mk
 # Qwen4 第 1 階段：推測解碼（eng_spec.c 的 QW_SPEC_QWEN38：DFlash2 的 kdraft、MTP 的 eng_mtp*）、
 # HC 的 FP8 影子（eng_hc.cu）都不建進 engine（之後的階段重做）
-# vision：eng_vis（圖片 → embedding）、vis_pre（前處理，連結要 $(LDJPEG)）、libkvis（encoder）
+# vision：eng_vis（圖片 → embedding）、vis_dev（權重載進 GPU）、vis_img / vis_pre（前處理，連結要 $(LDJPEG)）、libkvis（encoder）
 ENGINE := $(O)/engine_cuda.o $(O)/eng_core.o $(O)/eng_kv.o $(O)/eng_bench.o $(O)/eng_k.o $(O)/eng_nf.o $(O)/eng_pf.o $(O)/eng_spec.o $(O)/eng_mtp4.o $(O)/eng_mtp4_k.o $(O)/eng_vr.o \
-          $(O)/eng_vis.o $(O)/vis_pre.o \
+          $(O)/eng_vis.o $(O)/vis_dev.o $(O)/vis_img.o $(O)/vis_pre.o \
           $(O)/spec_policy.o $(O)/spec_suffix.o $(O)/kq.o $(O)/kq_gemm_i8.o $(O)/kq_cpu.o $(KPF_LIB) $(KVIS_LIB) $(KOPS_LIB) $(O)/engine_cpu.o $(O)/wload.o $(MODELO) $(TOK) $(CHAT) $(CORE) $(O)/gpu_cuda.o
 
 # dashboard.html → 位元組清單（gcc 13 沒有 #embed；serve.c 在有 #embed 的編譯器上直接 #embed）
@@ -76,8 +76,8 @@ $(BUILD)/qwenark-serve: src/core/serve.c src/plat/linux/diag.h src/plat/linux/sy
 $(BUILD)/refcmp: tools/refcmp.c $(ENGINE) $(HDRS)
 	$(CC) $(CFLAGS) tools/refcmp.c $(ENGINE) -o $@ $(LDJPEG) $(LDLIBS)
 
-$(BUILD)/run: src/core/run.c $(ENGINE) $(HDRS)
-	$(CC) $(CFLAGS) src/core/run.c $(ENGINE) -o $@ $(LDJPEG) $(LDLIBS)
+$(BUILD)/run: src/core/run.c $(O)/run_vis.o $(ENGINE) $(HDRS)
+	$(CC) $(CFLAGS) src/core/run.c $(O)/run_vis.o $(ENGINE) -o $@ $(LDJPEG) $(LDLIBS)
 
 # serve.c 的排程 / 進場控制單元測試（#include serve.c；engine 只是連結進來，不會開）
 $(BUILD)/serve_sched_unit: tests/serve_sched_unit.c src/core/serve.c src/plat/linux/diag.h src/plat/linux/sysstat.h $(BUILD)/dashboard_html.inc $(ENGINE) $(HDRS)
@@ -117,8 +117,8 @@ $(BUILD)/pre_test: tests/vis/pre_test.c src/core/vis_pre.c src/core/vis_pre.h sr
 	$(CC) $(CFLAGS) tests/vis/pre_test.c -o $@ $(LDJPEG) $(LDCPU)
 
 # Strata 模型目錄的檢查（manifest、對應、expert 目錄、PLE 表、抽查；--load 才用 GPU）
-$(BUILD)/strataload: tools/strataload.c $(MODELO) $(O)/json.o $(O)/wload.o $(CORE) $(O)/gpu_cuda.o $(HDRS)
-	$(CC) $(CFLAGS) tools/strataload.c $(MODELO) $(O)/json.o $(O)/wload.o $(CORE) $(O)/gpu_cuda.o -o $@ $(LDLIBS)
+$(BUILD)/strataload: tools/strataload.c $(O)/vis_dev.o $(MODELO) $(O)/json.o $(O)/wload.o $(CORE) $(O)/gpu_cuda.o $(HDRS)
+	$(CC) $(CFLAGS) tools/strataload.c $(O)/vis_dev.o $(MODELO) $(O)/json.o $(O)/wload.o $(CORE) $(O)/gpu_cuda.o -o $@ $(LDLIBS)
 
 # MTP drafter 的傾印與量測（tests/gguf/mtp_ref.py 的輸入；#include eng_mtp4.c，所以連結時不帶 eng_mtp4.o）
 $(BUILD)/mtp_dump: tests/gguf/mtp_dump.c src/cuda/eng_mtp4.c $(ENGINE) $(HDRS)

@@ -35,8 +35,6 @@
 #include <unistd.h>
 #include "chat.h"
 #include "engine.h"
-#include "eng_core.h" // qwenark: qw_engine_eng(E)->m：模型目錄的種類（官方 / GGUF）與 GGUF 主檔路徑
-#include "gpu.h"
 #include "json.h"
 #include "plat.h" // qwenark: /proc 與 NVML（取代 sysctl / mach / IOKit）、定時器與 signal 執行緒（取代 GCD）
 #include "tok.h"
@@ -45,10 +43,10 @@
 #include "sysstat.h"
 
 #define QW_MODEL_ID "qwen4-35b-a3b" // 官方模型在 /v1/models 與 /status 的模型名稱
-// /v1/models 與 /status 的模型名稱、顯示名稱與 profile：官方 = QW_MODEL_ID / "Qwen4 35B A3B (qwenark)" / cuda；
+// /v1/models 與 /status 的模型名稱、顯示名稱與 profile：官方 = QW_MODEL_ID / "Qwen4 35B A3B (qwenark)" / 後端名稱（cuda、metal）；
 // GGUF 模型 = 主檔檔名去掉 .gguf（只留英數與 . _ -）/ "<名稱> (GGUF, qwenark)" / gguf（main 載入後設定）
 static char MODEL_ID[128] = QW_MODEL_ID, MODEL_NAME[192] = "Qwen4 35B A3B (qwenark)";
-static const char *PROFILE = "cuda";
+static const char *PROFILE = "";
 static const char dashboard_html[] = { // GET /dashboard（與 /）：即時狀態頁（讀 /status）
 #if defined(__has_embed)
 #embed "dashboard.html"
@@ -3314,7 +3312,8 @@ int main(int argc, char **argv) {
     if (!E) { fprintf(stderr, "❌ %s\n", err); return 1; }
     // 模型目錄的種類由 src/core/model.c 分辨（官方 Ultra 或 GGUF）。GGUF：tokenizer 用分類好的主檔（目錄裡還有 mtp-*.gguf、mmproj-*.gguf，
     // 不靠檔名順序找），模型名稱用主檔檔名
-    const qw_model *mm = qw_engine_eng(E)->m;
+    const qw_model *mm = qw_engine_model(E);
+    PROFILE = qw_engine_backend_name();
     const bool gguf = mm->src == QW_SRC_GGUF;
     if (gguf) {
         const char *b = strrchr(mm->gguf_path, '/');

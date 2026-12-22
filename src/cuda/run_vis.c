@@ -1,4 +1,4 @@
-// qwenark: vision（圖片輸入）的引擎測試，src/core/run.c 的 QW_VIS 模式（engine.h 的 qw_img / qw_engine_set_images）。
+// qwenark: vision（圖片輸入）的引擎測試，src/core/run.c 的 QW_VIS 模式（run.h 的 run_vis_main）（engine.h 的 qw_img / qw_engine_set_images）。
 // QW_VIS=<案例檔>：每行一個案例「名稱 ids 檔 [圖 …]」，# 起頭是註解。ids 檔是逗號分隔的 token（圖片的位置放什麼都可以，這裡換成虛擬 id）。
 // 圖：「r0,gh,gw,來源[,選項…]」，來源：
 //   rand:種子     固定種子的隨機 embedding [gh·gw][2048]（大小照 prompt 文字 token 的 embedding 的 RMS）
@@ -30,9 +30,16 @@
 //   interf  編碼一張大圖時其他對話 decode 的影響：QW_VIS_IFILE=圖[@上限],…、QW_VIS_IB=對話數,…（預設 1,8）、QW_VIS_ISLICE=分段 ms,…（預設 8；0 = 不分段）
 // QW_VIS_OUT=目錄：alone 的最後 logits 寫到 <名稱>.lg（FP32 [V]），生成的 token 寫到 <名稱>.gen，展開後的純文字 ids 寫到 <名稱>.ids
 // QW_VIS_TOK=1：alone 另印生成的文字（tokenizer：QW_MODEL）
-#include <ctype.h>
-#include <time.h>
 #include "eng_vis.h"
+#include "plat.h"
+#include "run.h"
+#include "tok.h"
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
 
 enum { VC_MAX = 64, VI_MAX = QW_IMG_MAX };
 typedef struct {
@@ -342,7 +349,7 @@ static int vc_cmp(const vres *a, const vres *b, int N) { // 第一個不同的�
 }
 static void vc_free_all(qw_engine *e) { qw_engine_par_trim(e, 0, 0, false); }
 
-static int vis_main(qw_engine *e, int N) {
+int run_vis_main(qw_engine *e, int N) {
     static vcase cs[VC_MAX];
     static vres ra[VC_MAX], rb[VC_MAX];
     if (N < 1) N = 1;
