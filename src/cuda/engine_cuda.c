@@ -8,6 +8,7 @@
 #include "eng_vr.h"
 #include "eng_vis.h"
 #include "plat.h"
+#include "sched_calc.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -844,33 +845,11 @@ static bool pf_range(sm_engine *e, eng_slot *S, const int32_t *prompt, int end, 
     return true;
 }
 
-// 檢查點（同 v1.8.0 的 pf 規劃）：np − 2048、np − 512、np − 128、⌊np / 64⌋·64、persist / snapat，從 s0 起對齊到 64
+// 檢查點（sched_calc.h）；persist / snapat 對齊後的位置記成 pin（淘汰時最後才丟）
 static int pf_plan(sm_engine *e, int s0, int start, int np, int *out) {
-    int c[24], n = 0;
-    const int back[3] = {2048, 512, 128}, need[3] = {4096, 4096, 512};
-    int prev = -1000000;
-    for (int i = 0; i < 3; i++) {
-        const int p = np - back[i];
-        if (np - start > need[i] && p > start + 64 && p - prev > 32) { c[n++] = p; prev = p; }
-    }
-    if (np / CK * CK > start && np % CK) c[n++] = np / CK * CK;
-    for (int i = 0; i < e->npersist && n < 20; i++) c[n++] = e->persist[i];
-    for (int i = 0; i < e->npin_at && n < 24; i++) c[n++] = e->snapat[i];
-    int m = 0;
-    for (int i = 0; i < n; i++) {
-        const int a = s0 + (c[i] - s0) / CK * CK;
-        if (a <= start || a >= np) continue;
-        bool dup = false;
-        for (int k = 0; k < m; k++) dup |= out[k] == a;
-        if (!dup) out[m++] = a;
-    }
-    for (int i = 1; i < m; i++) for (int k = i; k > 0 && out[k] < out[k - 1]; k--) { int t = out[k]; out[k] = out[k - 1]; out[k - 1] = t; }
-    // persist / snapat 對齊後的位置記成 pin（淘汰時最後才丟）
     pf_pins *p = &e->pp;
-    p->npin = p->npersist = 0;
-    for (int i = 0; i < e->npersist && p->npin < 16; i++) p->pin[p->npin++] = p->persist[p->npersist++] = s0 + (e->persist[i] - s0) / CK * CK;
-    for (int i = 0; i < e->npin_at && p->npin < 16; i++) p->pin[p->npin++] = s0 + (e->snapat[i] - s0) / CK * CK;
-    return m;
+    p->npersist = e->npersist;
+    return sm_pf_plan(s0, start, np, CK, e->persist, e->npersist, e->snapat, e->npin_at, out, p->persist, p->pin, &p->npin);
 }
 
 // set_images 的表對 prompt 檢查：依 r0 遞增、不重疊、在 prompt 裡；表項範圍的 token 都是它的虛擬 id；表外沒有虛擬 id
@@ -1348,10 +1327,7 @@ static bool par_step_(sm_engine *e, const int *sids, const int32_t *toks_in, int
         }
     }
     const double wall = (sm_now() - w0) * 1e3;
-    if (B <= G) { // 成本表（牆鐘 ms 的 EMA；第一次不算：可能含 graph capture）
-        if (e->cost_n[B]++ == 1) e->cost[B] = wall;
-        else if (e->cost_n[B] > 1) e->cost[B] = 0.9 * e->cost[B] + 0.1 * wall;
-    }
+    if (B <= G) sm_cost_note(&e->cost[B], &e->cost_n[B], wall);
     if (gpu_ms) *gpu_ms = gt;
     if (lg) *lg = B <= G ? E->lg_h : e->par_lg;
     return true;
@@ -1414,18 +1390,11 @@ int sm_engine_par_pfstep(sm_engine *e, sm_pfseg *pf, int P, int budget, double *
         eng_slot *S = par_slot(e, pf[i].sid);
         const int d = pf[i].done;
         if (!S || !S->live || d < 0 || d >= pf[i].np || S->pos != d || S->kvlen != d) return -1;
-        const int s0 = e->pf0[S->id];
         for (int k = 0; k < nq; k++) if (q[k].s == S) return -1;
-        int end = d + (budget - T < pf[i].np - d ? budget - T : pf[i].np - d);
-        if (end < pf[i].np) end = s0 + (end - s0) / CK * CK; // 段尾（不是 prompt 結尾時）同檢查點對齊到 s0 起 64 的倍數
-        // 檢查點：段中的由 kpf 順便存（離段首 64 的倍數，每個序列 ≤ E_PF_MID、這段合計 ≤ E_PF_MIDS 個），放不下的在那裡切段
+        // 段中檢查點由 kpf 順便存：每個序列 ≤ E_PF_MID、這段合計 ≤ E_PF_MIDS 個，放不下的在那裡切段
         eng_pfseq sq = {S, pf[i].prompt + d, 0, false, 0, {0}};
-        for (int k = 0; k < e->cbnck[S->id]; k++) {
-            const int c = e->cbck[S->id][k];
-            if (c <= d || c >= end) continue;
-            if ((c - d) % CK || sq.nmid == E_PF_MID || nm + sq.nmid == E_PF_MIDS) { end = c; break; }
-            sq.mid[sq.nmid++] = c - d;
-        }
+        const int end = sm_pf_seg(e->pf0[S->id], d, pf[i].np, budget - T, CK, e->cbck[S->id], e->cbnck[S->id],
+                                  E_PF_MIDS - nm < E_PF_MID ? E_PF_MIDS - nm : E_PF_MID, sq.mid, &sq.nmid);
         if (end <= d) continue;
         sq.n = end - d;
         sq.lg = end == pf[i].np;
@@ -1535,16 +1504,11 @@ double sm_engine_par_cost(sm_engine *e, int B) {
     // 最佳分組：每組 ≤ par_group()（量過的組大小；沒量過的用線性外插）
     const int G = par_group();
     double c[E_BMAX + 1];
+    int cn[E_BMAX + 1];
     bool any = false;
-    for (int b = 1; b <= G; b++) { c[b] = e->cost_n[b] > 1 ? e->cost[b] : 0; any |= c[b] > 0; }
+    for (int b = 1; b <= G; b++) { c[b] = e->cost[b]; cn[b] = e->cost_n[b]; any |= cn[b] > 1; }
     if (!any) return 0;
-    for (int b = 1; b <= G; b++)
-        if (c[b] <= 0) {
-            int lo = 0, hi = 0;
-            for (int k = b - 1; k >= 1 && !lo; k--) if (c[k] > 0) lo = k;
-            for (int k = b + 1; k <= G && !hi; k++) if (c[k] > 0) hi = k;
-            c[b] = lo && hi ? c[lo] + (c[hi] - c[lo]) * (b - lo) / (hi - lo) : lo ? c[lo] * b / lo : c[hi] * b / hi;
-        }
+    for (int b = 1; b <= G; b++) { c[b] = sm_cost_at(c, cn, G, b); cn[b] = 2; } // 補過的格也當下一格的鄰點
     double *dp = calloc((size_t)B + 1, sizeof(double));
     for (int n = 1; n <= B; n++) {
         dp[n] = 1e300;

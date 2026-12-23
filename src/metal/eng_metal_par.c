@@ -6,6 +6,7 @@
 #include "eng_metal.h"
 #include "eng_util.h"
 #include "eng_vr.h"
+#include "sched_calc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -223,18 +224,14 @@ int sm_engine_par_pfstep(sm_engine *e, sm_pfseg *pf, int P, int budget, double *
         sm_pfseg *g = &pf[i];
         sm_mslot *S = e->slots[g->sid];
         const par_plan *p = &e->par->plan[g->sid];
-        const int d = g->done, s0 = e->par->pf0[g->sid];
-        int end = imin(g->np, d + budget - T);
-        if (end < g->np) end = s0 + (end - s0) / SM_M_CK * SM_M_CK;
-        if (end <= d) continue;
+        const int d = g->done;
         sm_mseq *z = &q[nq];
         *z = (sm_mseq){.s = S, .tok = g->prompt + d};
-        for (int k = 0; k < p->nck; k++) { // 段中檢查點由 GPU 順便存；份數滿了或配置不到就停在那裡
-            if (p->ck[k] <= d || p->ck[k] >= end) continue;
-            if (z->nmid == SM_M_MIDS || !sm_buf_new(e->E->g, SM_M_STBYTES, &mb[nq][z->nmid])) { end = p->ck[k]; break; }
-            z->mid[z->nmid] = p->ck[k] - d;
-            z->midst[z->nmid] = &mb[nq][z->nmid];
-            z->nmid++;
+        int end = sm_pf_seg(e->par->pf0[g->sid], d, g->np, budget - T, SM_M_CK, p->ck, p->nck, SM_M_MIDS, z->mid, &z->nmid);
+        if (end <= d) continue;
+        for (int k = 0; k < z->nmid; k++) { // 段中檢查點由 GPU 順便存；配置不到就停在那裡
+            if (!sm_buf_new(e->E->g, SM_M_STBYTES, &mb[nq][k])) { end = d + z->mid[k]; z->nmid = k; break; }
+            z->midst[k] = &mb[nq][k];
         }
         z->n = end - d;
         ex[nq] = S->exact == d;
@@ -290,8 +287,7 @@ static bool step(sm_engine *e, const int *sids, const int32_t *toks, int B, doub
     if (!decode(e, sv, toks, B)) return false;
     const double wall = (sm_now() - t0) * 1e3;
     struct sm_mpar *P = e->par;
-    if (P->cost_n[B]++ == 1) P->cost[B] = wall; // 第一次不算（可能含 pipeline 建立）
-    else if (P->cost_n[B] > 1) P->cost[B] = 0.9 * P->cost[B] + 0.1 * wall;
+    sm_cost_note(&P->cost[B], &P->cost_n[B], wall);
     if (gpu_ms) *gpu_ms = e->E->last_ms;
     return true;
 }
@@ -308,13 +304,7 @@ int sm_engine_par_decode(sm_engine *e, const int *sids, const int32_t *toks, int
 }
 double sm_engine_par_cost(sm_engine *e, int B) { // 沒量過的對話數：線性內插 / 照比例外插
     if (!e || !e->par || B < 1 || B > SM_PAR_MAX) return 0;
-    const struct sm_mpar *P = e->par;
-    int lo = B, hi = B;
-    while (lo > 0 && P->cost_n[lo] < 2) lo--;
-    while (hi <= SM_PAR_MAX && P->cost_n[hi] < 2) hi++;
-    if (lo == B) return P->cost[B];
-    if (lo && hi <= SM_PAR_MAX) return P->cost[lo] + (P->cost[hi] - P->cost[lo]) * (B - lo) / (hi - lo);
-    return lo ? P->cost[lo] * B / lo : hi <= SM_PAR_MAX ? P->cost[hi] * B / hi : 0;
+    return sm_cost_at(e->par->cost, e->par->cost_n, SM_PAR_MAX, B);
 }
 
 // ---------------------------------------------------------------- 單獨跑（與 generate_ex 同一份；沒有 drafter：g->spec 也走一般 decode）

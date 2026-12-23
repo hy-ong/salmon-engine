@@ -3,6 +3,7 @@
 #include "eng_metal.h"
 #include "eng_util.h"
 #include "gguf.h"
+#include "sched_calc.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -339,30 +340,7 @@ int sm_mc_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
 
 // ================================================================ prefill 分段
 int sm_mc_plan(sm_engine *e, int start, int np, int *out) {
-    int c[24], n = 0, m = 0, prev = -1000000;
-    const int back[3] = {2048, 512, 128}, need[3] = {4096, 4096, 512}, CK = SM_M_CK;
-    for (int i = 0; i < 3; i++) {
-        const int p = np - back[i];
-        if (np - start > need[i] && p > start + 64 && p - prev > 32) { c[n++] = p; prev = p; }
-    }
-    if (np / CK * CK > start && np % CK) c[n++] = np / CK * CK;
-    for (int i = 0; i < e->npersist && n < 20; i++) c[n++] = e->persist[i];
-    for (int i = 0; i < e->npin_at && n < 24; i++) c[n++] = e->snapat[i];
-    for (int i = 0; i < n; i++) {
-        const int a = start + (c[i] - start) / CK * CK;
-        if (a <= start || a >= np) continue;
-        int k = m;
-        bool dup = false;
-        for (int j = 0; j < m; j++) dup |= out[j] == a;
-        if (dup) continue;
-        for (; k > 0 && out[k - 1] > a; k--) out[k] = out[k - 1];
-        out[k] = a;
-        m++;
-    }
-    e->npin = 0;
-    for (int i = 0; i < e->npersist && e->npin < 16; i++) e->pin[e->npin++] = e->persist_a[i] = start + (e->persist[i] - start) / CK * CK;
-    for (int i = 0; i < e->npin_at && e->npin < 16; i++) e->pin[e->npin++] = start + (e->snapat[i] - start) / CK * CK;
-    return m;
+    return sm_pf_plan(start, start, np, SM_M_CK, e->persist, e->npersist, e->snapat, e->npin_at, out, e->persist_a, e->pin, &e->npin);
 }
 void sm_mc_ck(sm_engine *e, sm_mslot *S, sm_buf *own, int pos, bool exact) {
     if (S->kvlen < pos) S->kvlen = pos;
