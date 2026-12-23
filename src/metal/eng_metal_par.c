@@ -44,7 +44,7 @@ static sm_mslot *par_slot(sm_engine *e, int sid) {
 static int common(const sm_mslot *S, const int32_t *prompt, int np) { return S->live ? sm_mc_lcp(sm_mslot_toks(S), S->kvlen, prompt, np) : 0; }
 static int cross_max(const sm_mslot *S, int lim) { // 最長的跨請求快照（≤ lim；0 = 沒有）
     int k = 0;
-    for (int i = 0; i < S->nsnap; i++) if (sm_mc_cross(&S->snap[i]) && S->snap[i].pos <= lim) k = imax(k, S->snap[i].pos);
+    for (int i = 0; i < S->nsnap; i++) if (sm_mc_cross(&S->snaps[i]) && S->snaps[i].pos <= lim) k = imax(k, S->snaps[i].pos);
     return k;
 }
 static int keep_of(const sm_mslot *S) { return cross_max(S, S->kvlen); }
@@ -392,25 +392,25 @@ size_t sm_engine_par_need(sm_engine *e, int ntok, int nlive) {
     return sm_mslot_bytes(e->E, imin(ntok + P_MARGIN, e->max_ctx)) + (size_t)ns * SM_M_STBYTES;
 }
 static void snap_free(sm_mslot *S, int i) { // 丟掉第 i 份並放掉記憶體（後面的格子整個往前移）
-    sm_buf_free(&S->snap[i].st);
-    memmove(&S->snap[i], &S->snap[i + 1], sizeof S->snap[0] * (size_t)(SM_M_SNAPS - 1 - i));
-    S->snap[SM_M_SNAPS - 1] = (sm_msnap){0};
-    S->nsnap--;
+    sm_buf_free(&S->snapb[i]);
+    memmove(&S->snapb[i], &S->snapb[i + 1], sizeof S->snapb[0] * (size_t)(S->nsnap - i - 1));
+    sm_snap_rm(&S->meta, i);
+    S->snapb[S->nsnap] = (sm_buf){0};
 }
 static size_t shrink1(sm_engine *e, sm_mslot *S) { // 快照只留最長的幾份跨請求的（+ 最長的 pin），KV 縮到用到的長度
     if (!S->live) return 0;
     const size_t b0 = sm_mslot_used(S);
     const int keepn = imax(1, imin((int)env_f("SALMON_IDLE_SNAPS", 2), SM_M_SNAPS));
-    for (int i = S->nsnap - 1; i >= 0; i--) if (!sm_mc_cross(&S->snap[i]) || S->snap[i].pos > S->kvlen) snap_free(S, i);
+    for (int i = S->nsnap - 1; i >= 0; i--) if (!sm_mc_cross(&S->snaps[i]) || S->snaps[i].pos > S->kvlen) snap_free(S, i);
     while (S->nsnap > keepn) {
         int lp = -1, lon = 0, sh = -1; // 最長的 pin、最長的、要丟的
         for (int i = 0; i < S->nsnap; i++) {
-            if (S->snap[i].pin && (lp < 0 || S->snap[i].pos > S->snap[lp].pos)) lp = i;
-            if (S->snap[i].pos > S->snap[lon].pos) lon = i;
+            if (S->snaps[i].pin && (lp < 0 || S->snaps[i].pos > S->snaps[lp].pos)) lp = i;
+            if (S->snaps[i].pos > S->snaps[lon].pos) lon = i;
         }
         for (int i = 0; i < S->nsnap; i++) {
             if (i == lp && i != lon && keepn > 1) continue;
-            if (sh < 0 || S->snap[i].pos < S->snap[sh].pos) sh = i;
+            if (sh < 0 || S->snaps[i].pos < S->snaps[sh].pos) sh = i;
         }
         snap_free(S, sh);
     }

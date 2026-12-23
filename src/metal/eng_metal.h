@@ -6,6 +6,7 @@
 // 數值照 CUDA 後端（src/cuda/eng_core.c 的 encode，GGUF 分支）；kernel 在 kernels/q4_*.metal。只支援 GGUF Q8_0（SM_SRC_GGUF）。
 // 所有函式都在引擎執行緒呼叫，同步執行完才回傳（回傳後 CPU 可以直接讀寫 buffer）
 #pragma once
+#include "eng_slots.h"
 #include "engine.h"
 #include "gpu.h"
 
@@ -17,7 +18,7 @@ enum {
     SM_M_KVTOK = 2 * 1024 + 256 + 64,                    // 一層一個 token 的 KV：K、V 各 1024、raw k 256、區塊 key 256 / 4
     SM_M_KVALIGN = 4096,                                 // KV 容量的對齊（token）
     SM_M_DECMAX = 72,                                    // decode kernel 一次最多幾列；也是一次最多幾列 logits
-    SM_M_SNAPS = 8,
+    SM_M_SNAPS = SM_META_SNAPS,
     SM_M_MIDS = 4,                                       // 一段最多幾個段中檢查點
 };
 #define SM_M_STBYTES ((size_t)SM_M_NLIN * (SM_M_SBYTES + SM_M_CONVB) + SM_M_PLEB) // 遞迴狀態：S [30]、conv [30]、PLE conv
@@ -70,30 +71,13 @@ typedef struct sm_meng {
     double last_ms;                                // 最近一次 forward 的 GPU 時間
 } sm_meng;
 
-typedef struct {
-    int pos;
-    sm_buf st;                       // SM_M_STBYTES
-    unsigned long long age;
-    bool exact, pin;                 // exact：狀態全由 prefill kernel 從 0 算出（可以跨請求用）
-    int tag;
-} sm_msnap;
-
 typedef struct sm_mslot {
-    int id;
-    bool live;
-    int pos;                         // 處理過的 token 數
+    SM_SLOT_META;                    // id、live、pos、kvlen、exact、tag、快照的 metadata …（eng_slots.h）
     int cap;                         // KV 容量（token）
     sm_buf st;                       // 遞迴狀態（排列見 SM_M_STBYTES）
     sm_buf hist;                     // int32 [max_ctx + 2]：前兩格 EOS、位置 p 的 token 在 [p + 2]
     sm_buf kv[SM_M_NATT];            // 一層一塊：K [cap][2][256] | V [cap][2][256] | rawk [cap][128] | kblk [cap / 4][128]
-    int kvlen;                       // 前綴快取用：hist 的前 kvlen 個 token 已確定
-    int exact;                       // 到這個位置為止全由 prefill kernel 算出（−1 = 不是）
-    bool bad;                        // logits 有 NaN / inf：狀態作廢
-    int tag;
-    unsigned long long used;
-    double last;
-    sm_msnap snap[SM_M_SNAPS];
-    int nsnap;
+    sm_buf snapb[SM_M_SNAPS];        // 快照的狀態（SM_M_STBYTES；metadata 在 snaps 同一格）
 } sm_mslot;
 static inline int32_t *sm_mslot_toks(const sm_mslot *S) { return (int32_t *)S->hist.ptr + 2; }
 // 遞迴狀態各段的 CPU 指標（st = slot 或快照的 buffer，li = 第幾個 DeltaNet 層）；全是 FP32
@@ -195,7 +179,7 @@ void sm_mpar_free(struct sm_mpar *p); // sm_engine_close 在 par 不是 NULL 時
 // ---------------------------------------------------------------- eng_cache.c（規則同 CUDA：engine_cuda.c 的 snap_* / dc_* / xs_copy / restore / pf_plan）
 enum { SM_M_CK = 64 };
 int sm_mc_lcp(const int32_t *a, int na, const int32_t *b, int nb);
-bool sm_mc_cross(const sm_msnap *n);                                  // 跨請求能用（exact、64 的倍數）
+bool sm_mc_cross(const sm_snap_meta *n);                              // 跨請求能用（exact、64 的倍數）
 void sm_mc_snap(sm_engine *e, sm_mslot *S);                           // 目前狀態存快照
 void sm_mc_drop_after(sm_mslot *S, int common);                       // 丟掉比 common 長的快照
 int sm_mc_restore(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int tag, bool *cont); // 還原到最好的狀態；回傳起點、−1 = 失敗

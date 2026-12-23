@@ -19,9 +19,9 @@ int sm_mc_lcp(const int32_t *a, int na, const int32_t *b, int nb) {
     while (i < n && a[i] == b[i]) i++;
     return i;
 }
-bool sm_mc_cross(const sm_msnap *n) { return n->pos > 0 && n->exact && n->pos % SM_M_CK == 0; }
-static bool sn_cont(const sm_msnap *n, int np, int tag) { return tag >= 0 && n->tag == tag && n->pos == np - 1; }
-static bool sn_ok(const sm_msnap *n, int np, int tag) { return n->pos > 0 && n->pos <= np - 1 && (sm_mc_cross(n) || sn_cont(n, np, tag)); }
+bool sm_mc_cross(const sm_snap_meta *n) { return n->pos > 0 && n->exact && n->pos % SM_M_CK == 0; }
+static bool sn_cont(const sm_snap_meta *n, int np, int tag) { return tag >= 0 && n->tag == tag && n->pos == np - 1; }
+static bool sn_ok(const sm_snap_meta *n, int np, int tag) { return n->pos > 0 && n->pos <= np - 1 && (sm_mc_cross(n) || sn_cont(n, np, tag)); }
 
 // ================================================================ 快照
 static int snap_cap(const sm_engine *e) {
@@ -38,12 +38,14 @@ static bool is_pin(const sm_engine *e, int pos) {
     return false;
 }
 static void snap_drop(sm_mslot *S, int i) {
-    sm_buf_free(&S->snap[i].st);
-    S->snap[i] = S->snap[--S->nsnap];
-    S->snap[S->nsnap] = (sm_msnap){0};
+    sm_buf_free(&S->snapb[i]);
+    S->snaps[i] = S->snaps[--S->nsnap];
+    S->snapb[i] = S->snapb[S->nsnap];
+    S->snaps[S->nsnap] = (sm_snap_meta){0};
+    S->snapb[S->nsnap] = (sm_buf){0};
 }
 void sm_mc_drop_after(sm_mslot *S, int common) {
-    for (int i = S->nsnap - 1; i >= 0; i--) if (S->snap[i].pos > common) snap_drop(S, i);
+    for (int i = S->nsnap - 1; i >= 0; i--) if (S->snaps[i].pos > common) snap_drop(S, i);
 }
 // own 不是 NULL：狀態已在 own 裡（取得所有權，成敗都不留給呼叫端）；NULL：複製目前的狀態
 static void snap_put(sm_engine *e, sm_mslot *S, sm_buf *own, int pos, bool exact) {
@@ -51,35 +53,36 @@ static void snap_put(sm_engine *e, sm_mslot *S, sm_buf *own, int pos, bool exact
     int at = -1;
     if (pos <= 0 || S->bad || (!e->par_on && !cross)) goto no; // 非並發：只存跨請求能用的
     for (int i = 0; i < S->nsnap; i++)
-        if (S->snap[i].pos == pos) {
-            if (sm_mc_cross(&S->snap[i]) && !cross) goto no;
+        if (S->snaps[i].pos == pos) {
+            if (sm_mc_cross(&S->snaps[i]) && !cross) goto no;
             at = i;
         }
     if (at < 0 && !cross)
-        for (int i = 0; i < S->nsnap; i++) if (!sm_mc_cross(&S->snap[i])) at = i;
+        for (int i = 0; i < S->nsnap; i++) if (!sm_mc_cross(&S->snaps[i])) at = i;
     if (at < 0 && S->nsnap >= snap_cap(e)) { // 滿了：最舊的非 cross；否則最短、不是最長、沒 pin 的（同長取最舊）；再不行就忽略 pin
         int lon = 0;
-        for (int i = 1; i < S->nsnap; i++) if (S->snap[i].pos > S->snap[lon].pos) lon = i;
+        for (int i = 1; i < S->nsnap; i++) if (S->snaps[i].pos > S->snaps[lon].pos) lon = i;
         for (int i = 0; i < S->nsnap; i++)
-            if (!sm_mc_cross(&S->snap[i]) && (at < 0 || S->snap[i].age < S->snap[at].age)) at = i;
+            if (!sm_mc_cross(&S->snaps[i]) && (at < 0 || S->snaps[i].age < S->snaps[at].age)) at = i;
         for (int pass = 0; pass < 2 && at < 0; pass++)
             for (int i = 0; i < S->nsnap; i++) {
-                if (i == lon || (!pass && S->snap[i].pin)) continue;
-                if (at < 0 || S->snap[i].pos < S->snap[at].pos || (S->snap[i].pos == S->snap[at].pos && S->snap[i].age < S->snap[at].age)) at = i;
+                if (i == lon || (!pass && S->snaps[i].pin)) continue;
+                if (at < 0 || S->snaps[i].pos < S->snaps[at].pos || (S->snaps[i].pos == S->snaps[at].pos && S->snaps[i].age < S->snaps[at].age)) at = i;
             }
         if (at < 0) at = 0;
     }
     if (at < 0) {
-        S->snap[S->nsnap] = (sm_msnap){0};
-        if (!own && !sm_buf_new(e->E->g, SM_M_STBYTES, &S->snap[S->nsnap].st)) { fprintf(stderr, "[engine] 快照：配置失敗\n"); return; }
+        S->snaps[S->nsnap] = (sm_snap_meta){0};
+        S->snapb[S->nsnap] = (sm_buf){0};
+        if (!own && !sm_buf_new(e->E->g, SM_M_STBYTES, &S->snapb[S->nsnap])) { fprintf(stderr, "[engine] 快照：配置失敗\n"); return; }
         at = S->nsnap++;
     }
-    sm_msnap *n = &S->snap[at];
+    sm_snap_meta *n = &S->snaps[at];
     if (own) {
-        sm_buf_free(&n->st);
-        n->st = *own;
+        sm_buf_free(&S->snapb[at]);
+        S->snapb[at] = *own;
         *own = (sm_buf){0};
-    } else memcpy(n->st.ptr, S->st.ptr, SM_M_STBYTES);
+    } else memcpy(S->snapb[at].ptr, S->st.ptr, SM_M_STBYTES);
     n->pos = pos;
     n->exact = exact;
     n->pin = is_pin(e, pos);
@@ -93,13 +96,13 @@ void sm_mc_snap(sm_engine *e, sm_mslot *S) { snap_put(e, S, NULL, S->pos, S->exa
 static int snap_best(const sm_mslot *S, int np, int tag) {
     int b = -1;
     for (int i = 0; i < S->nsnap; i++)
-        if (sn_ok(&S->snap[i], np, tag) && (b < 0 || S->snap[i].pos > S->snap[b].pos)) b = i;
+        if (sn_ok(&S->snaps[i], np, tag) && (b < 0 || S->snaps[i].pos > S->snaps[b].pos)) b = i;
     return b;
 }
 static int snap_keep(const sm_mslot *S, int lim) { // 位置 ≤ lim 最長的 cross 快照的編號，−1 = 沒有
     int k = -1;
     for (int i = 0; i < S->nsnap; i++)
-        if (sm_mc_cross(&S->snap[i]) && S->snap[i].pos <= lim && (k < 0 || S->snap[i].pos > S->snap[k].pos)) k = i;
+        if (sm_mc_cross(&S->snaps[i]) && S->snaps[i].pos <= lim && (k < 0 || S->snaps[i].pos > S->snaps[k].pos)) k = i;
     return k;
 }
 void sm_mc_poison(sm_engine *e, sm_mslot *S) {
@@ -194,7 +197,7 @@ static char *kv_part(const sm_mslot *S, int l, int k, int len, size_t *n, uint32
 }
 // 快照 i 寫成檔案；true = SSD 現在有這個檔
 static bool dc_write(sm_engine *e, sm_mslot *S, int i, bool ev) {
-    const sm_msnap *n = &S->snap[i];
+    const sm_snap_meta *n = &S->snaps[i];
     const int len = n->pos;
     if (!e->cache_dir[0] || len < 256 || !sm_mc_cross(n) || len > S->kvlen) return false;
     const double t0 = sm_now(), fb = (double)SM_M_STBYTES + (double)len * (SM_M_NATT * SM_M_KVTOK + 4);
@@ -209,9 +212,9 @@ static bool dc_write(sm_engine *e, sm_mslot *S, int i, bool ev) {
         if (!fo) why = "開不了暫存檔";
         else {
             const smc_hdr hd = {{'S', 'M', 'C', '1'}, (uint32_t)len, dc_fp(e), 0, tok_hash(sm_mslot_toks(S), len)};
-            if (!finite32(n->st.ptr, SM_M_STBYTES)) why = "狀態有非有限值";
+            if (!finite32(S->snapb[i].ptr, SM_M_STBYTES)) why = "狀態有非有限值";
             else if (fwrite(&hd, sizeof hd, 1, fo) != 1 || fwrite(sm_mslot_toks(S), 4, (size_t)len, fo) != (size_t)len ||
-                     fwrite(n->st.ptr, 1, SM_M_STBYTES, fo) != SM_M_STBYTES) why = "寫檔失敗";
+                     fwrite(S->snapb[i].ptr, 1, SM_M_STBYTES, fo) != SM_M_STBYTES) why = "寫檔失敗";
             for (int l = 0; l < SM_M_NATT && !why; l++)
                 for (int k = 0; k < 4 && !why; k++) {
                     size_t b;
@@ -238,7 +241,7 @@ static bool dc_write(sm_engine *e, sm_mslot *S, int i, bool ev) {
 }
 bool sm_mc_evict(sm_engine *e, sm_mslot *S) {
     const int k = S->live && !S->bad ? snap_keep(S, S->kvlen) : -1;
-    const bool ok = k >= 0 && S->snap[k].pos >= evict_min() && dc_write(e, S, k, true);
+    const bool ok = k >= 0 && S->snaps[k].pos >= evict_min() && dc_write(e, S, k, true);
     if (!ok && e->cache_dir[0] && S->live && S->kvlen > 0) dc_add(e, SM_DC_EVICT_UNSAVED, 1);
     return ok;
 }
@@ -316,8 +319,8 @@ static int xs_find(const sm_engine *e, const sm_mslot *S, const int32_t *prompt,
         if (o == S || !o->live || o->bad) continue;
         const int c = sm_mc_lcp(sm_mslot_toks(o), o->kvlen, prompt, np);
         for (int k = 0; k < o->nsnap; k++) {
-            const int p = o->snap[k].pos;
-            if (sm_mc_cross(&o->snap[k]) && p > have && p <= c && p <= np - 1 && p <= o->pos && p > bl) { bl = p; *bs = i; *bk = k; }
+            const int p = o->snaps[k].pos;
+            if (sm_mc_cross(&o->snaps[k]) && p > have && p <= c && p <= np - 1 && p <= o->pos && p > bl) { bl = p; *bs = i; *bk = k; }
         }
     }
     return bl - have >= 256 ? bl : 0;
@@ -331,8 +334,8 @@ int sm_mc_restore(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int 
     if (!sm_mslot_alloc(e->E, S)) return -1;
     const int common = S->bad ? 0 : sm_mc_lcp(sm_mslot_toks(S), S->kvlen, prompt, np);
     if (e->cache_dir[0]) { // 超過共同前綴的狀態下面就丟掉：SSD 也沒有時記一筆
-        const int a = snap_keep(S, S->kvlen), g = snap_keep(S, common), k0 = a < 0 ? 0 : S->snap[a].pos;
-        if (k0 - (g < 0 ? 0 : S->snap[g].pos) >= evict_min()) {
+        const int a = snap_keep(S, S->kvlen), g = snap_keep(S, common), k0 = a < 0 ? 0 : S->snaps[a].pos;
+        if (k0 - (g < 0 ? 0 : S->snaps[g].pos) >= evict_min()) {
             char path[1400];
             dc_path(e, sm_mslot_toks(S), k0, path, sizeof path);
             if (access(path, F_OK)) {
@@ -343,13 +346,13 @@ int sm_mc_restore(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int 
     }
     sm_mc_drop_after(S, common);
     const bool nr = no_reuse();
-    int b = nr ? -1 : snap_best(S, np, tag), have = b >= 0 ? S->snap[b].pos : 0;
+    int b = nr ? -1 : snap_best(S, np, tag), have = b >= 0 ? S->snaps[b].pos : 0;
     if (!nr && e->par_on) {
         int bs = -1, bk = -1;
         const int x = xs_find(e, S, prompt, np, have, &bs, &bk);
         if (x) {
             sm_mc_drop_after(S, 0);
-            if (!sm_mslot_copy_at(e->E, S, e->slots[bs], &e->slots[bs]->snap[bk].st, x)) return -1;
+            if (!sm_mslot_copy_at(e->E, S, e->slots[bs], &e->slots[bs]->snapb[bk], x)) return -1;
             S->exact = x;
             sm_mc_snap(e, S);
             e->xs_n = x;
@@ -364,9 +367,9 @@ int sm_mc_restore(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int 
         } else if (have < np - 1 && dc_find(e, prompt, np, have, NULL, 0)) dc_add(e, SM_DC_NOT_READ, 1);
     }
     if (b >= 0) {
-        const sm_msnap *n = &S->snap[b];
+        const sm_snap_meta *n = &S->snaps[b];
         *cont = sn_cont(n, np, tag) && !sm_mc_cross(n);
-        memcpy(S->st.ptr, n->st.ptr, SM_M_STBYTES);
+        memcpy(S->st.ptr, S->snapb[b].ptr, SM_M_STBYTES);
         S->pos = S->kvlen = n->pos;
         S->exact = n->exact ? n->pos : -1;
         S->bad = false;
@@ -383,7 +386,7 @@ int sm_mc_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
     if (S->live && !S->bad) {
         const int c = sm_mc_lcp(sm_mslot_toks(S), S->kvlen, prompt, np);
         for (int k = 0; k < S->nsnap; k++)
-            if (S->snap[k].pos <= c && sn_ok(&S->snap[k], np, S->tag) && S->snap[k].pos > have) have = S->snap[k].pos;
+            if (S->snaps[k].pos <= c && sn_ok(&S->snaps[k], np, S->tag) && S->snaps[k].pos > have) have = S->snaps[k].pos;
     }
     const int x = xs_find(e, S, prompt, np, have, &bs, &bk);
     if (x) have = x;
@@ -426,7 +429,7 @@ void sm_mc_ck(sm_engine *e, sm_mslot *S, sm_buf *own, int pos, bool exact) {
     snap_put(e, S, own, pos, exact);
     for (int p = 0; p < e->npersist; p++)
         if (e->persist_a[p] == pos)
-            for (int k = 0; k < S->nsnap; k++) if (S->snap[k].pos == pos && sm_mc_cross(&S->snap[k])) dc_write(e, S, k, false);
+            for (int k = 0; k < S->nsnap; k++) if (S->snaps[k].pos == pos && sm_mc_cross(&S->snaps[k])) dc_write(e, S, k, false);
 }
 bool sm_mc_prefill(sm_engine *e, sm_mslot *S, const int32_t *prompt, int end, const int *ck, int nck, bool last_lg, double *gpu_ms) {
     sm_meng *E = e->E;

@@ -383,9 +383,9 @@ static int lcp(const int32_t *a, int na, const int32_t *b, int nb) {
     while (i < n && a[i] == b[i]) i++;
     return i;
 }
-static bool sn_cross(const eng_snap *n) { return n->pos > 0 && n->exact && n->pos % CK == 0; }
-static bool sn_cont(const eng_snap *n, int np, int tag) { return tag >= 0 && n->tag == tag && n->pos == np - 1; }
-static bool sn_ok(const eng_snap *n, int np, int tag) { return n->pos > 0 && n->pos <= np - 1 && (sn_cross(n) || sn_cont(n, np, tag)); }
+static bool sn_cross(const sm_snap_meta *n) { return n->pos > 0 && n->exact && n->pos % CK == 0; }
+static bool sn_cont(const sm_snap_meta *n, int np, int tag) { return tag >= 0 && n->tag == tag && n->pos == np - 1; }
+static bool sn_ok(const sm_snap_meta *n, int np, int tag) { return n->pos > 0 && n->pos <= np - 1 && (sn_cross(n) || sn_cont(n, np, tag)); }
 static int toks_n(const eng_slot *S) { return S->kvlen; }
 static const int32_t *toks(const eng_slot *S) { return S->hist + 2; }
 
@@ -434,7 +434,7 @@ static void snap_put_at(sm_engine *e, eng_slot *S, const void *src, int pos, boo
         }
         if (!eng_snap_store(E, S, at, src, pos)) { note("snapshot"); return; }
     }
-    eng_snap *n = &S->snaps[at];
+    sm_snap_meta *n = &S->snaps[at];
     n->exact = exact;
     n->pin = is_pin(e, pos);
     n->tag = e->par ? S->tag : -1;
@@ -689,7 +689,7 @@ static bool dc_get_img(FILE *fi, const eng_slot *S, int len) {
 // 快照 i 寫成 SSD 檔；回傳 true = SSD 現在有這個檔（剛寫的或本來就有）。ev：slot 釋放之前寫的（log 寫「釋放」、本來就有也寫一行；
 // 否則是 persist 點）。寫了、失敗、檔太大都在 stderr 寫一行 [ssd]
 static bool dc_write(sm_engine *e, eng_slot *S, int i, bool ev) {
-    const eng_snap *n = &S->snaps[i];
+    const sm_snap_meta *n = &S->snaps[i];
     const int len = n->pos;
     if (!e->cache_dir[0] || len < 256 || !sn_cross(n) || len > S->kvlen) return false;
     const char *src = ev ? "釋放" : "persist";
@@ -726,7 +726,7 @@ static bool dc_write(sm_engine *e, eng_slot *S, int i, bool ev) {
         bool ok = fwrite(&hd, sizeof hd, 1, fo) == 1 && fwrite(toks(S), 4, (size_t)len, fo) == (size_t)len &&
                   fwrite(S->hist, 4, (size_t)len + 2, fo) == (size_t)len + 2 && fwrite(S->hist, 4, (size_t)len + 2, fo) == (size_t)len + 2;
         if (ok && nim) ok = dc_put_img(fo, S->img, nim);
-        ok = ok && dc_put(e, fo, n->d.dev, E_STATE_BYTES, false, &nf) &&
+        ok = ok && dc_put(e, fo, S->snapb[i].d.dev, E_STATE_BYTES, false, &nf) &&
                   dc_put_kv(e, fo, S, len / KOPS_KV_PAGE, &nf);
         if (!ok) er = errno;
         if (nf) fprintf(stderr, "[nan] 要寫到 SSD 的狀態（%d 個 token）有非有限值：不寫\n", len);
@@ -856,14 +856,14 @@ static int xs_copy(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
         int c = lcp(toks(o), toks_n(o), prompt, np);
         if (o->nimg || S->nimg) c = img_lcp(o->img, o->nimg, S->img, S->nimg, c); // S 的表已是這個 prompt 的（restore）
         for (int k = 0; k < o->nsnap; k++) {
-            const eng_snap *n = &o->snaps[k];
+            const sm_snap_meta *n = &o->snaps[k];
             if (sn_cross(n) && n->pos > have && n->pos <= c && n->pos <= np - 1 && n->pos <= o->pos && n->pos > bl) { bl = n->pos; bs = i; bi = k; }
         }
     }
     if (bs < 0 || bl - have < 256) return 0;
     eng_slot *o = &e->E.slots[bs];
     snap_inval(e, S, 0);
-    if (!eng_state_copy(&e->E, S, o, o->snaps[bi].d.dev, bl)) { note("xs_copy"); eng_slot_reset(&e->E, S); S->kvlen = 0; return 0; }
+    if (!eng_state_copy(&e->E, S, o, o->snapb[bi].d.dev, bl)) { note("xs_copy"); eng_slot_reset(&e->E, S); S->kvlen = 0; return 0; }
     S->exact = bl;
     S->kvlen = bl;
     snap_put(e, S);
@@ -1069,7 +1069,7 @@ int sm_engine_par_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
         if (o == S || !o->live || o->bad || o->nimg) continue;
         const int c = lcp(toks(o), toks_n(o), prompt, np);
         for (int k = 0; k < o->nsnap; k++) {
-            const eng_snap *n = &o->snaps[k];
+            const sm_snap_meta *n = &o->snaps[k];
             if (sn_cross(n) && n->pos > x && n->pos <= c && n->pos <= np - 1 && n->pos <= o->pos) x = n->pos;
         }
     }

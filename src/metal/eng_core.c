@@ -389,7 +389,7 @@ size_t sm_mslot_bytes(const sm_meng *E, int ctx) {
 size_t sm_mslot_used(const sm_mslot *S) {
     size_t n = S->st.size + S->hist.size;
     for (int l = 0; l < SM_M_NATT; l++) n += S->kv[l].size;
-    for (int i = 0; i < S->nsnap; i++) n += S->snap[i].st.size;
+    for (int i = 0; i < S->nsnap; i++) n += S->snapb[i].size;
     return n;
 }
 bool sm_mslot_alloc(sm_meng *E, sm_mslot *S) {
@@ -407,7 +407,7 @@ void sm_mslot_release(sm_mslot *S) {
     sm_buf_free(&S->st);
     sm_buf_free(&S->hist);
     for (int l = 0; l < SM_M_NATT; l++) sm_buf_free(&S->kv[l]);
-    for (int i = 0; i < S->nsnap; i++) sm_buf_free(&S->snap[i].st);
+    for (int i = 0; i < S->nsnap; i++) sm_buf_free(&S->snapb[i]);
     S->live = S->bad = false;
     S->nsnap = S->cap = S->pos = S->kvlen = S->exact = 0;
 }
