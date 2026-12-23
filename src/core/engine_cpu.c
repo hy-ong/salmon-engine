@@ -1,6 +1,7 @@
 // engine 裡與後端無關的純 CPU 函式，從 v1.8.0 的 src/engine.c 原樣搬過來
-// （取樣 rng / make_dist / dist_draw / argmax、sm_engine_sample、sm_engine_spec_accept、sm_engine_par_clip）。
+// （取樣 rng / make_dist / dist_draw、sm_engine_sample、sm_engine_spec_accept、sm_engine_par_clip）。
 // 取樣規則必須和 v1.8.0 相同：同一組 logits 與 seed 抽出同一個 token。
+#include "eng_util.h"
 #include "engine.h"
 #include <math.h>
 #include <stdint.h>
@@ -15,7 +16,7 @@ static uint64_t rng_next(uint64_t *x) { // splitmix64
 static double rng_unif(uint64_t *x) { return (double)(rng_next(x) >> 11) * (1.0 / 9007199254740992.0); }
 
 enum { DIST_MAX = 256 };
-_Static_assert(SM_VOCAB % 64 == 0, "argmax_cpu、make_dist 以 16、64 個一塊掃");
+_Static_assert(SM_VOCAB % 64 == 0, "make_dist 以 64 個一塊掃");
 typedef struct { int n; int32_t id[DIST_MAX]; float p[DIST_MAX]; } dist;
 
 // 候選分佈：前 k 個（k ≤ 256）→ softmax(logit / T) → top-p 截斷 → 重新正規化
@@ -71,27 +72,6 @@ static int32_t dist_draw(const dist *d, uint64_t *rng, int32_t exclude) {
     }
     for (int i = d->n - 1; i >= 0; i--) if (d->id[i] != exclude) return d->id[i];
     return d->id[0];
-}
-
-// 結果與「從 0 掃起、比目前最大的大才換」逐位元相同：同值取編號小的；NaN 不會被選（lg[0] 是 NaN 時是 0）。
-// 一個一個比的版本每個元素都等上一次比較的結果（248320 個約 0.7 ms）；這裡先 16 路分開求最大值，
-// 再以 16 個一塊找第一個等於最大值的位置，兩趟都能向量化
-static int32_t argmax_cpu(const float *lg) {
-    if (!(lg[0] == lg[0])) return 0;
-    float m[16];
-    for (int q = 0; q < 16; q++) m[q] = lg[0];
-    for (int v = 0; v < SM_VOCAB; v += 16)
-        for (int q = 0; q < 16; q++) m[q] = lg[v + q] > m[q] ? lg[v + q] : m[q];
-    float mx = m[0];
-    for (int q = 1; q < 16; q++) mx = m[q] > mx ? m[q] : mx;
-    int v = 0;
-    for (; v < SM_VOCAB; v += 16) {
-        int hit = 0;
-        for (int q = 0; q < 16; q++) hit |= lg[v + q] == mx;
-        if (hit) break;
-    }
-    while (lg[v] != mx) v++;
-    return v;
 }
 
 // 段尾停在第一個交接點：pts 裡的位置照 s0 起算對齊到 cc（GDN 分塊）的倍數 a，start < a < end 的最小的 a 當新的段尾

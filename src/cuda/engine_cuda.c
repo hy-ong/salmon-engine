@@ -3,6 +3,7 @@
 //   - 純 CPU 的函式（取樣、接受判定、par_clip）在 engine_cpu.c，與 v1.8.0 相同
 #include "eng_core.h"
 #include "eng_spec.h"
+#include "eng_util.h"
 #include "gguf.h"
 #include "eng_vr.h"
 #include "eng_vis.h"
@@ -106,10 +107,7 @@ static bool fp_model_gguf(sm_engine *e, char *err, size_t errlen) {
 
 sm_engine *sm_engine_open(const char *model_dir, int max_ctx, char *err, size_t errlen) {
     sm_engine *e = calloc(1, sizeof *e);
-    int slots = getenv("SALMON_SLOTS") ? atoi(getenv("SALMON_SLOTS")) : 3;
-    if (slots < 1) slots = 1;
-    if (slots > SM_PAR_MAX) slots = SM_PAR_MAX;
-    if (!eng_open(&e->E, model_dir, max_ctx, slots, err, errlen)) {
+    if (!eng_open(&e->E, model_dir, max_ctx, env_slots(), err, errlen)) {
         eng_close(&e->E);
         free(e);
         return NULL;
@@ -247,12 +245,6 @@ const float *sm_engine_step(sm_engine *e, int32_t token, float *dump_layers) {
     return e->E.lg_h;
 }
 
-static int32_t argmax_h(const float *lg) {
-    int best = 0;
-    for (int v = 1; v < SM_VOCAB; v++) if (lg[v] > lg[best]) best = v;
-    return best;
-}
-
 // greedy 生成 n 個：裝置端的 decode 迴圈（一個 graph、while 條件節點，host 不逐 token 同步）
 int sm_engine_generate(sm_engine *e, int n, int32_t *out, double *gpu_ms) {
     eng *E = &e->E;
@@ -260,7 +252,7 @@ int sm_engine_generate(sm_engine *e, int n, int32_t *out, double *gpu_ms) {
     if (gpu_ms) *gpu_ms = 0;
     if (S->pos + n + 1 > E->max_ctx) n = E->max_ctx - S->pos - 1;
     if (n <= 0) return 0;
-    const int32_t first = argmax_h(E->lg_h + 0); // 最後一次 step 的 logits（第 0 列）
+    const int32_t first = argmax_cpu(E->lg_h + 0); // 最後一次 step 的 logits（第 0 列）
     out[0] = first;
     if (n == 1) return 1;
     eng_ring *R = E->ring;
@@ -377,12 +369,6 @@ int sm_engine_par_slots(sm_engine *e) { return e ? e->E.nslots : 0; }
 // PF：單獨跑的長 prompt 每幾個 token 問一次讓不讓（新來的請求最壞約等一段，6144 約 1.8 秒；16K 分 3 段）。
 // PF_TAIL：讓出的分段之後剩這麼多以內的尾巴併進前一段（見 gen_run1 的 prefill）
 enum { CK = 64, PF = 6144, PF_TAIL = PF / 8 };
-static double env_f(const char *k, double d) { const char *v = getenv(k); return v && *v ? atof(v) : d; }
-static int lcp(const int32_t *a, int na, const int32_t *b, int nb) {
-    int n = na < nb ? na : nb, i = 0;
-    while (i < n && a[i] == b[i]) i++;
-    return i;
-}
 static bool sn_cross(const eng_snap *n) { return n->pos > 0 && n->exact && n->pos % CK == 0; }
 static bool sn_cont(const eng_snap *n, int np, int tag) { return tag >= 0 && n->tag == tag && n->pos == np - 1; }
 static bool sn_ok(const eng_snap *n, int np, int tag) { return n->pos > 0 && n->pos <= np - 1 && (sn_cross(n) || sn_cont(n, np, tag)); }
@@ -487,11 +473,6 @@ static int img_lcp(const sm_img *a, int na, const sm_img *b, int nb, int c) {
 // QWC4（狀態存 BF16 的試作，7701eb4）、QWC2（Qwen3.8）排列不同，都不讀）
 _Static_assert(sizeof(kops_gdn_st) == 4, "SSD 快取把整個遞迴狀態當 FP32 檢查有限值（kops.h 的 kops_gdn_st）");
 typedef struct { char magic[4]; uint32_t len, last_eos, fp; uint64_t hash; } qwc_hdr;
-static uint64_t tok_hash(const int32_t *t, int n) {
-    uint64_t h = 1469598103934665603ull;
-    for (int i = 0; i < n; i++) h = (h ^ (uint32_t)t[i]) * 1099511628211ull;
-    return h;
-}
 static uint32_t qwc_fp(const sm_engine *e) { // 狀態由模型與 prefill 的格式決定（逐位元），不同的檔不能混用
     char s[2048];
     // pf=tc：prefill 一律是 kpf（字串照舊，現有的檔還能讀；以前借 decode forward 算的 prefill 是 pf=dec，指紋不同、不會讀到）。
@@ -1094,10 +1075,6 @@ int sm_engine_par_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
 }
 
 // ---------------------------------------------------------------- 生成（generate_ex / par_solo）
-static bool is_stop(const sm_gen *g, int32_t t) {
-    for (int i = 0; i < g->nstop; i++) if (g->stop[i] == t) return true;
-    return false;
-}
 static void spin_wait(void) { struct timespec ts = {0, 20000}; nanosleep(&ts, NULL); }
 
 static int gen_run1(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, const sm_gen *g, sm_tok_cb cb, void *ctx, sm_gen_stats *st) {
@@ -1270,9 +1247,7 @@ int sm_engine_generate_ex(sm_engine *e, const int32_t *prompt, int np, const sm_
 }
 
 void sm_engine_set_cache_dir(sm_engine *e, const char *dir) {
-    if (!e) return;
-    snprintf(e->cache_dir, sizeof e->cache_dir, "%s", dir ? dir : "");
-    if (e->cache_dir[0]) mkdir(e->cache_dir, 0755);
+    if (e) cache_dir_set(e->cache_dir, sizeof e->cache_dir, dir);
 }
 
 // ================================================================ 並發

@@ -1,6 +1,7 @@
 // 前綴快取：快照、別的 slot、SSD，與 prefill 的分段（單一對話與並發共用）。規則照 CUDA 後端（src/cuda/engine_cuda.c 的 snap_* / dc_* / xs_copy /
 // restore / pf_plan / pf_range）。統一記憶體：狀態與 KV 直接用 CPU 指標讀寫。
 #include "eng_metal.h"
+#include "eng_util.h"
 #include "gguf.h"
 #include <dirent.h>
 #include <errno.h>
@@ -12,13 +13,6 @@
 #include <unistd.h>
 #include <utime.h>
 
-static double env_f(const char *k, double d) { const char *v = getenv(k); return v && *v ? atof(v) : d; }
-int sm_mc_lcp(const int32_t *a, int na, const int32_t *b, int nb) {
-    const int n = na < nb ? na : nb;
-    int i = 0;
-    while (i < n && a[i] == b[i]) i++;
-    return i;
-}
 bool sm_mc_cross(const sm_msnap *n) { return n->pos > 0 && n->exact && n->pos % SM_M_CK == 0; }
 static bool sn_cont(const sm_msnap *n, int np, int tag) { return tag >= 0 && n->tag == tag && n->pos == np - 1; }
 static bool sn_ok(const sm_msnap *n, int np, int tag) { return n->pos > 0 && n->pos <= np - 1 && (sm_mc_cross(n) || sn_cont(n, np, tag)); }
@@ -112,11 +106,6 @@ void sm_mc_poison(sm_engine *e, sm_mslot *S) {
 
 // ================================================================ SSD（<token 雜湊>_<指紋>_<長度>.smc：檔頭、token、遞迴狀態、每層的 K、V、rawk、kblk）
 typedef struct { char magic[4]; uint32_t len, fp, pad; uint64_t hash; } smc_hdr;
-static uint64_t tok_hash(const int32_t *t, int n) {
-    uint64_t h = 1469598103934665603ull;
-    for (int i = 0; i < n; i++) h = (h ^ (uint32_t)t[i]) * 1099511628211ull;
-    return h;
-}
 // 模型身分：主檔大小 + 檔頭（metadata 與 tensor 表）的 FNV-1a（同 CUDA 的 fp_model_gguf）
 bool sm_mc_open(sm_engine *e, char *err, size_t errlen) {
     const sm_gguf *g = e->E->m->gg;

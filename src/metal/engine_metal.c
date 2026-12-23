@@ -1,11 +1,11 @@
 // engine.h 的 Metal 實作：開關、狀態查詢與單一對話（step / prefill / generate / generate_ex）。
 // 其他函式：純 CPU 的在 src/core（engine_cpu.c、vis_img.c）、GPU 介面在 gpu_metal.m、並發（par_*）與 MTP / vision / 除錯在 src/metal 的其他檔。
 #include "eng_metal.h"
+#include "eng_util.h"
 #include "eng_vr.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 
 const char *sm_engine_backend_name(void) { return "metal"; }
 
@@ -14,9 +14,7 @@ sm_engine *sm_engine_open(const char *model_dir, int max_ctx, char *err, size_t 
     if (!e || !(e->E = calloc(1, sizeof *e->E))) { free(e); snprintf(err, errlen, "記憶體不夠"); return NULL; }
     if (!sm_meng_open(e->E, model_dir, max_ctx, err, errlen)) { free(e->E); free(e); return NULL; }
     e->max_ctx = max_ctx;
-    const char *v = getenv("SALMON_SLOTS");
-    int n = v ? atoi(v) : 3;
-    n = n < 1 ? 1 : n > SM_PAR_MAX ? SM_PAR_MAX : n;
+    const int n = env_slots();
     for (; e->nslots < n; e->nslots++) { // 記憶體用到才配
         sm_mslot *S = e->slots[e->nslots] = calloc(1, sizeof *S);
         if (!S) break;
@@ -48,9 +46,7 @@ void sm_engine_dc_stats(sm_engine *e, long long out[SM_DC_NSTAT]) {
     for (int k = 0; k < SM_DC_NSTAT; k++) out[k] = e ? __atomic_load_n(&e->dcs[k], __ATOMIC_RELAXED) : 0;
 }
 void sm_engine_set_cache_dir(sm_engine *e, const char *dir) {
-    if (!e) return;
-    snprintf(e->cache_dir, sizeof e->cache_dir, "%s", dir ? dir : "");
-    if (e->cache_dir[0]) mkdir(e->cache_dir, 0755);
+    if (e) cache_dir_set(e->cache_dir, sizeof e->cache_dir, dir);
 }
 static void note(const char *what) { fprintf(stderr, "[engine] %s：%s\n", what, sm_merr()); }
 
@@ -116,8 +112,7 @@ static int decode_loop(sm_engine *e, sm_mslot *S, int32_t t, const sm_gen *g, sm
         if (gpu_ms) *gpu_ms += E->last_ms;
         if (more && !grow && !nx) return SM_FIN_ERROR;
         t = sm_engine_sample(sm_meng_logits(E, 0), g, rng);
-        for (int i = 0; i < g->nstop; i++)
-            if (g->stop[i] == t) { sm_batch_cancel(nx); return SM_FIN_STOP; }
+        if (is_stop(g, t)) { sm_batch_cancel(nx); return SM_FIN_STOP; }
         if (grow && (!sm_mslot_reserve(E, S, S->pos + KV_AHEAD < E->max_ctx ? S->pos + KV_AHEAD : E->max_ctx) || !(nx = sm_meng_dec_enc(E, S, S->pos)))) return SM_FIN_ERROR;
         const bool yl = g->yield && *g->yield; // 已經要讓出：不餵 t，快照停在 prompt + 已生成的前一個位置，下一段才能從那裡接（sn_cont）
         if (yl) { sm_batch_cancel(nx); nx = NULL; }
@@ -214,7 +209,7 @@ int sm_mgen_run(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, const 
     const double t1 = sm_now();
     int got = 0, fin = -100;
     sm_mc_snap(e, S);
-    for (int i = 0; i < g->nstop; i++) if (g->stop[i] == t) fin = SM_FIN_STOP;
+    if (is_stop(g, t)) fin = SM_FIN_STOP;
     if (fin == -100) {
         got = 1;
         if (cb && !cb(ctx, t)) fin = SM_FIN_CALLBACK;

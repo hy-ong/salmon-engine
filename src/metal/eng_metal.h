@@ -194,7 +194,7 @@ void sm_mpar_free(struct sm_mpar *p); // sm_engine_close 在 par 不是 NULL 時
 
 // ---------------------------------------------------------------- eng_cache.c（規則同 CUDA：engine_cuda.c 的 snap_* / dc_* / xs_copy / restore / pf_plan）
 enum { SM_M_CK = 64 };
-int sm_mc_lcp(const int32_t *a, int na, const int32_t *b, int nb);
+#define sm_mc_lcp lcp // eng_util.h
 bool sm_mc_cross(const sm_msnap *n);                                  // 跨請求能用（exact、64 的倍數）
 void sm_mc_snap(sm_engine *e, sm_mslot *S);                           // 目前狀態存快照
 void sm_mc_drop_after(sm_mslot *S, int common);                       // 丟掉比 common 長的快照

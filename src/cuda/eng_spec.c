@@ -410,6 +410,7 @@ int eng_df_test(eng_df *D, eng *E, const float *feats, const int32_t *toks, int 
 // prose、zh、zhq 的輸出與不推測逐字相同。
 #include "eng_spec.h"
 #include "eng_mtp4.h"
+#include "eng_util.h"
 #include "plat.h"
 #include <math.h>
 #include <stdio.h>
@@ -568,11 +569,6 @@ void eng_df_end(eng_df *D, eng *E) {
     (void)E;
     D->prompt = NULL;
     D->np = 0;
-}
-
-static bool is_stop(const sm_gen *g, int32_t t) {
-    for (int i = 0; i < g->nstop; i++) if (g->stop[i] == t) return true;
-    return false;
 }
 
 // 待重放的步數改成 keep（< j + 1）：送出途中停下時，狀態停在送出的最後一個 token 之前（同 decode）

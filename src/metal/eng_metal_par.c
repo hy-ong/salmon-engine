@@ -4,6 +4,7 @@
 //   - logits 在統一記憶體，第一個 token 與 decode 都在 CPU 取樣（sm_engine_sample）
 //   - 沒有 drafter 與 vision：g->spec 走一般 decode，有虛擬 id（負的 token）的 prompt 失敗
 #include "eng_metal.h"
+#include "eng_util.h"
 #include "eng_vr.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,7 +26,6 @@ struct sm_mpar {
 };
 void sm_mpar_free(struct sm_mpar *p) { free(p); }
 
-static double env_f(const char *k, double d) { const char *v = getenv(k); return v && *v ? atof(v) : d; }
 static int imin(int a, int b) { return a < b ? a : b; }
 static int imax(int a, int b) { return a > b ? a : b; }
 static void perr(const char *what) { // 每種失敗第一次寫一行（不洗版）
