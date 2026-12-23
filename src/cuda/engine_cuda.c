@@ -24,6 +24,8 @@
 // 之後的 prompt 讀不到 SSD 時拿來對照，log 寫出那段狀態去了哪裡（只用在 log）
 typedef struct { uint64_t h; int len; char why; } dc_lost;
 enum { DC_LOST_N = 256 };
+// 一個 prompt 的 persist / snapat 對齊後的位置（pf_plan 算）：pin = 兩者（淘汰時最後才丟）、persist = 存完快照要寫 SSD 的
+typedef struct { int pin[16], npin, persist[8], npersist; } pf_pins;
 
 struct sm_engine {
     eng E;
@@ -34,8 +36,8 @@ struct sm_engine {
     // 前綴快取 / 並發
     bool par;           // 用過 par_* API（並發模式：存續接用的非 cross 快照）
     unsigned long long clk, nf_bad;
-    int pin[16], npin;  // persist / snapat 對齊後的位置
-    int persist[8], persist_a[8], npersist;
+    pf_pins pp;         // 正在算的 prompt 的
+    int persist[8], npersist;
     int snapat[SM_PAR_SNAPAT_MAX], npin_at;
     int xs_n;
     int pf0[SM_PAR_MAX];
@@ -57,6 +59,7 @@ struct sm_engine {
     int smr[E_BMAX];     // 各自的 logits 列（借用的位置）
     // 連續批次（sm_engine_par_pf_begin / sm_engine_par_pfstep）：各 slot 這次 prompt 的檢查點
     int cbck[SM_PAR_MAX][24], cbnck[SM_PAR_MAX];
+    pf_pins cbpp[SM_PAR_MAX]; // 同上的 pp：幾個 prompt 交錯算，pfstep 存檢查點前換成那個 prompt 的
     eng_slot vslot; // SALMON_VERIFY_REUSE（eng_vr.c）：從頭重算用的 slot（編號 = slot 數，不與並發的 slot 共用）
     char fp_model[96]; // SSD 快取指紋的模型身分（GGUF：「|pf=<q8tc5|dec>|gguf=<主檔大小>-<檔頭雜湊>」；Ultra：空字串，指紋與以前相同）
     bool pf_dec;       // GGUF 且 SALMON_GGUF_PF_DEC：prompt 逐 token 走 decode（測試用的參考路徑；指紋另記 pf=dec）
@@ -395,7 +398,7 @@ static int snap_cap(sm_engine *e) {
     return c < 4 ? 4 : c > E_SNAP_MAX ? E_SNAP_MAX : c;
 }
 static bool is_pin(sm_engine *e, int pos) {
-    for (int i = 0; i < e->npin; i++) if (e->pin[i] == pos) return true;
+    for (int i = 0; i < e->pp.npin; i++) if (e->pp.pin[i] == pos) return true;
     return false;
 }
 // 狀態 src（位置 pos；src = NULL 是目前狀態、pos = S->pos）存成快照（policy 同 v1.8.0 snap_save_k）。
@@ -875,8 +878,8 @@ static int xs_copy(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
 static void ck_save(sm_engine *e, eng_slot *S, const void *src, int pos, bool exact) {
     if (S->kvlen < pos) S->kvlen = pos;
     snap_put_at(e, S, src, pos, exact);
-    for (int p = 0; p < e->npersist; p++) // persist：對齊後的位置 = 這裡
-        if (e->persist_a[p] == pos)
+    for (int p = 0; p < e->pp.npersist; p++) // persist：對齊後的位置 = 這裡
+        if (e->pp.persist[p] == pos)
             for (int k = 0; k < S->nsnap; k++) if (S->snaps[k].pos == pos && sn_cross(&S->snaps[k])) dc_write(e, S, k, false);
 }
 static bool pf_range(sm_engine *e, eng_slot *S, const int32_t *prompt, int end, const int *ck, int nck, bool lg, unsigned lf, const sm_gen *sg,
@@ -932,9 +935,10 @@ static int pf_plan(sm_engine *e, int s0, int start, int np, int *out) {
     }
     for (int i = 1; i < m; i++) for (int k = i; k > 0 && out[k] < out[k - 1]; k--) { int t = out[k]; out[k] = out[k - 1]; out[k - 1] = t; }
     // persist / snapat 對齊後的位置記成 pin（淘汰時最後才丟）
-    e->npin = 0;
-    for (int i = 0; i < e->npersist && e->npin < 16; i++) e->pin[e->npin++] = e->persist_a[i] = s0 + (e->persist[i] - s0) / CK * CK;
-    for (int i = 0; i < e->npin_at && e->npin < 16; i++) e->pin[e->npin++] = s0 + (e->snapat[i] - s0) / CK * CK;
+    pf_pins *p = &e->pp;
+    p->npin = p->npersist = 0;
+    for (int i = 0; i < e->npersist && p->npin < 16; i++) p->pin[p->npin++] = p->persist[p->npersist++] = s0 + (e->persist[i] - s0) / CK * CK;
+    for (int i = 0; i < e->npin_at && p->npin < 16; i++) p->pin[p->npin++] = s0 + (e->snapat[i] - s0) / CK * CK;
     return m;
 }
 
@@ -1508,6 +1512,7 @@ int sm_engine_par_pf_begin(sm_engine *e, int sid, const int32_t *prompt, int np,
     }
     if (start >= np || !eng_kv_reserve(&e->E, S, np + 2 * E_TMAX + 8)) return -1;
     e->cbnck[sid] = pf_plan(e, start, start, np, e->cbck[sid]);
+    e->cbpp[sid] = e->pp;
     *done = start;
     return 0;
 }
@@ -1564,6 +1569,7 @@ int sm_engine_par_pfstep(sm_engine *e, sm_pfseg *pf, int P, int budget, double *
         sm_pfseg *g = &pf[pi[k]];
         eng_slot *S = q[k].s;
         if (E->bad_h[k]) { S->bad = true; poison(e, S); g->done = -1; continue; }
+        e->pp = e->cbpp[S->id];
         const bool ex = S->exact == S->pos; // 這段的起點 exact：段中檢查點也是
         const int d = S->pos - q[k].n;
         for (int c = 0; c < q[k].nmid; c++) ck_save(e, S, eng_pf_mid(E, m0[k] + c), d + q[k].mid[c], ex);
