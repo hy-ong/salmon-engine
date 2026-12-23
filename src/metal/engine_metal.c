@@ -3,6 +3,7 @@
 #include "eng_metal.h"
 #include "eng_util.h"
 #include "eng_vr.h"
+#include "ssd_index.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,9 +44,7 @@ const char *sm_engine_backend_error(const sm_engine *e) { return e ? NULL : "Met
 int sm_engine_pos(const sm_engine *e) { return e ? e->slots[e->cur]->pos : 0; }
 sm_gpu *sm_engine_gpu(sm_engine *e) { return e ? e->E->g : NULL; }
 double sm_engine_last_gpu_ms(const sm_engine *e) { return e ? e->E->last_ms : 0; }
-void sm_engine_dc_stats(sm_engine *e, long long out[SM_DC_NSTAT]) {
-    for (int k = 0; k < SM_DC_NSTAT; k++) out[k] = e ? __atomic_load_n(&e->dcs[k], __ATOMIC_RELAXED) : 0;
-}
+void sm_engine_dc_stats(sm_engine *e, long long out[SM_DC_NSTAT]) { sm_dc_read(e ? e->dcs : NULL, out); }
 void sm_engine_set_cache_dir(sm_engine *e, const char *dir) {
     if (e) cache_dir_set(e->cache_dir, sizeof e->cache_dir, dir);
 }

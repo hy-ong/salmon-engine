@@ -4,14 +4,12 @@
 #include "eng_util.h"
 #include "gguf.h"
 #include "sched_calc.h"
-#include <dirent.h>
+#include "ssd_index.h"
 #include <errno.h>
-#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #include <utime.h>
 
@@ -65,78 +63,27 @@ void sm_mc_poison(sm_engine *e, sm_mslot *S) {
 
 // ================================================================ SSD（<token 雜湊>_<指紋>_<長度>.smc：檔頭、token、遞迴狀態、每層的 K、V、rawk、kblk）
 typedef struct { char magic[4]; uint32_t len, fp, pad; uint64_t hash; } smc_hdr;
-static uint64_t tok_hash(const int32_t *t, int n) {
-    uint64_t h = 1469598103934665603ull;
-    for (int i = 0; i < n; i++) h = (h ^ (uint32_t)t[i]) * 1099511628211ull;
-    return h;
-}
-// 模型身分：主檔大小 + 檔頭（metadata 與 tensor 表）的 FNV-1a（同 CUDA 的 fp_model_gguf）
 bool sm_mc_open(sm_engine *e, char *err, size_t errlen) {
-    const sm_gguf *g = e->E->m->gg;
-    const int fd = open(g->path, O_RDONLY | O_CLOEXEC);
-    const size_t C = 1 << 20;
-    unsigned char *b = malloc(C);
-    uint64_t h = 1469598103934665603ull, done = 0;
-    bool ok = fd >= 0 && b;
-    while (ok && done < g->data0) {
-        const ssize_t r = pread(fd, b, g->data0 - done < C ? (size_t)(g->data0 - done) : C, (off_t)done);
-        if (r <= 0) { ok = false; break; }
-        for (ssize_t i = 0; i < r; i++) h = (h ^ b[i]) * 1099511628211ull;
-        done += (uint64_t)r;
-    }
-    free(b);
-    if (fd >= 0) close(fd);
-    if (!ok) { snprintf(err, errlen, "SSD 快取指紋：讀 GGUF 檔頭失敗"); return false; }
-    snprintf(e->fp_model, sizeof e->fp_model, "gguf=%llu-%016llx", (unsigned long long)g->fsize, (unsigned long long)h);
+    if (sm_dc_gguf_id(e->E->m->gg, e->fp_model, sizeof e->fp_model)) { snprintf(err, errlen, "SSD 快取指紋：讀 GGUF 檔頭失敗"); return false; }
     return true;
 }
 static uint32_t dc_fp(const sm_engine *e) { // 狀態由模型與 prefill 的算法決定；算法改了要換這個字串
     char s[256];
     snprintf(s, sizeof s, "salmon-metal-1|pf=mm|%s", e->fp_model);
-    uint64_t h = 1469598103934665603ull;
-    for (const char *c = s; *c; c++) h = (h ^ (uint8_t)*c) * 1099511628211ull;
-    return (uint32_t)(h ^ (h >> 32)) | 1u;
+    return sm_dc_fp(s);
 }
-static double dc_lim(void) { return env_f("SALMON_CACHE_GB", 20) * 1e9; }
-static double evict_min(void) { return env_f("SALMON_EVICT_PERSIST_MIN", 4096); }
-static void dc_add(sm_engine *e, int k, long long v) { __atomic_fetch_add(&e->dcs[k], v, __ATOMIC_RELAXED); }
+static void dc_add(sm_engine *e, int k, long long v) { sm_dc_add(e->dcs, k, v); }
 static void dc_path(const sm_engine *e, const int32_t *t, int len, char *p, size_t n) {
-    snprintf(p, n, "%s/%016llx_%08x_%d.smc", e->cache_dir, (unsigned long long)tok_hash(t, len), dc_fp(e), len);
+    sm_dc_path(e->cache_dir, tok_hash(t, len), dc_fp(e), len, ".smc", p, n);
 }
-static bool is_smc(const char *n) { const size_t l = strlen(n); return l > 4 && !strcmp(n + l - 4, ".smc"); }
 static void dc_trim(sm_engine *e) {
-    for (;;) {
-        DIR *d = opendir(e->cache_dir);
-        if (!d) return;
-        double tot = 0;
-        time_t old = 0;
-        char op[1400] = "";
-        for (struct dirent *de; (de = readdir(d));) {
-            if (!is_smc(de->d_name)) continue;
-            char p[1400];
-            struct stat sb;
-            snprintf(p, sizeof p, "%s/%s", e->cache_dir, de->d_name);
-            if (stat(p, &sb)) continue;
-            tot += (double)sb.st_size;
-            if (!op[0] || sb.st_mtime < old) { old = sb.st_mtime; snprintf(op, sizeof op, "%s", p); } // 讀回時 utime 會更新
-        }
-        closedir(d);
-        if (tot <= dc_lim() || !op[0] || unlink(op)) return;
+    const double lim = dc_lim();
+    char op[1400];
+    double osz;
+    while (sm_dc_trim1(e->cache_dir, ".smc", false, lim, op, sizeof op, &osz)) { // 讀回時 utime 會更新 mtime
         dc_add(e, SM_DC_DELETED, 1);
-        fprintf(stderr, "[ssd] SSD 快取超過 %.0f GB：刪掉 %s\n", dc_lim() / 1e9, op);
+        fprintf(stderr, "[ssd] SSD 快取超過 %.0f GB：刪掉 %s\n", lim / 1e9, op);
     }
-}
-static bool finite16(const void *p, size_t n, uint32_t m) { // 每個 16 位元值的指數不是全 1（m：FP16 0x7c00、BF16 0x7f80）
-    const uint16_t *w = p;
-    uint32_t bad = 0;
-    for (size_t i = 0; i < n / 2; i++) bad |= (w[i] & m) == m;
-    return !bad;
-}
-static bool finite32(const void *p, size_t n) {
-    const uint32_t *w = p;
-    uint32_t bad = 0;
-    for (size_t i = 0; i < n / 4; i++) bad |= (w[i] & 0x7f800000u) == 0x7f800000u;
-    return !bad;
 }
 // 第 k 段：0 = K、1 = V、2 = rawk、3 = kblk。len 是 64 的倍數
 static char *kv_part(const sm_mslot *S, int l, int k, int len, size_t *n, uint32_t *m) {
@@ -197,21 +144,8 @@ bool sm_mc_evict(sm_engine *e, sm_mslot *S) {
 }
 // 最長的檔（min_len < len ≤ np − 1、64 的倍數）：回傳長度，0 = 沒有
 static int dc_find(const sm_engine *e, const int32_t *prompt, int np, int min_len, char *bp, size_t nbp) {
-    DIR *d = opendir(e->cache_dir);
-    if (!d) return 0;
-    const uint32_t fp = dc_fp(e);
-    int best = 0;
-    for (struct dirent *de; (de = readdir(d));) {
-        unsigned long long h;
-        unsigned f;
-        int len;
-        if (!is_smc(de->d_name) || sscanf(de->d_name, "%16llx_%8x_%d.smc", &h, &f, &len) != 3) continue;
-        if (f != fp || len <= min_len || len <= best || len > np - 1 || len % SM_M_CK || tok_hash(prompt, len) != h) continue;
-        best = len;
-        if (bp) snprintf(bp, nbp, "%s/%s", e->cache_dir, de->d_name);
-    }
-    closedir(d);
-    return best;
+    const int best = sm_dc_find(e->cache_dir, ".smc", dc_fp(e), prompt, np, min_len, bp, nbp);
+    return best > 0 ? best : 0;
 }
 static int dc_load(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int have) {
     const double t0 = sm_now();
