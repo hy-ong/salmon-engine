@@ -1,0 +1,31 @@
+// 兩個後端共用的排程計算（sched_calc.h）
+#include "sched_calc.h"
+#include <stdbool.h>
+
+int sm_pf_plan(int s0, int start, int np, int cc, const int *persist, int npersist, const int *snapat, int nsnapat, int *out, int *persist_a, int *pin,
+               int *npin) {
+    int c[SM_PF_CKS], n = 0;
+    const int back[3] = {2048, 512, 128}, need[3] = {4096, 4096, 512};
+    int prev = -1000000;
+    for (int i = 0; i < 3; i++) {
+        const int p = np - back[i];
+        if (np - start > need[i] && p > start + 64 && p - prev > 32) { c[n++] = p; prev = p; }
+    }
+    if (np / cc * cc > start && np % cc) c[n++] = np / cc * cc;
+    for (int i = 0; i < npersist && n < 20; i++) c[n++] = persist[i];
+    for (int i = 0; i < nsnapat && n < SM_PF_CKS; i++) c[n++] = snapat[i];
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        const int a = s0 + (c[i] - s0) / cc * cc;
+        if (a <= start || a >= np) continue;
+        bool dup = false;
+        for (int k = 0; k < m; k++) dup |= out[k] == a;
+        if (!dup) out[m++] = a;
+    }
+    for (int i = 1; i < m; i++) for (int k = i; k > 0 && out[k] < out[k - 1]; k--) { int t = out[k]; out[k] = out[k - 1]; out[k - 1] = t; }
+    int p = 0;
+    for (int i = 0; i < npersist && p < SM_PF_PINS; i++) pin[p++] = persist_a[i] = s0 + (persist[i] - s0) / cc * cc;
+    for (int i = 0; i < nsnapat && p < SM_PF_PINS; i++) pin[p++] = s0 + (snapat[i] - s0) / cc * cc;
+    *npin = p;
+    return m;
+}

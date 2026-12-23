@@ -1,0 +1,10 @@
+// 兩個後端共用的排程計算（純 CPU、純函式，不碰後端的 engine / slot）：prefill 的檢查點規劃。
+#pragma once
+
+enum { SM_PF_CKS = 24, SM_PF_PINS = 16 }; // 一個 prompt 最多幾個檢查點、幾個 pin
+
+// 檢查點：np − 2048、np − 512、np − 128、⌊np / cc⌋·cc、persist / snapat，從 s0 起對齊到 cc（分段點的間隔），只留 (start, np) 裡的。
+// out[SM_PF_CKS]：升冪、不重複，回傳幾個。persist / snapat 對齊後的位置（不論在不在 (start, np) 裡）：
+// persist_a[i] 對應 persist[i]（npersist ≤ SM_PF_PINS）；pin[SM_PF_PINS] = persist 在前、snapat 在後，*npin 個
+int sm_pf_plan(int s0, int start, int np, int cc, const int *persist, int npersist, const int *snapat, int nsnapat, int *out, int *persist_a, int *pin,
+               int *npin);

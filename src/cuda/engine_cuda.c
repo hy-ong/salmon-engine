@@ -7,6 +7,7 @@
 #include "eng_vr.h"
 #include "eng_vis.h"
 #include "plat.h"
+#include "sched_calc.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -913,33 +914,11 @@ static bool pf_range(sm_engine *e, eng_slot *S, const int32_t *prompt, int end, 
     return true;
 }
 
-// 檢查點（同 v1.8.0 的 pf 規劃）：np − 2048、np − 512、np − 128、⌊np / 64⌋·64、persist / snapat，從 s0 起對齊到 64
+// 檢查點（sched_calc.h）；persist / snapat 對齊後的位置記成 pin（淘汰時最後才丟）
 static int pf_plan(sm_engine *e, int s0, int start, int np, int *out) {
-    int c[24], n = 0;
-    const int back[3] = {2048, 512, 128}, need[3] = {4096, 4096, 512};
-    int prev = -1000000;
-    for (int i = 0; i < 3; i++) {
-        const int p = np - back[i];
-        if (np - start > need[i] && p > start + 64 && p - prev > 32) { c[n++] = p; prev = p; }
-    }
-    if (np / CK * CK > start && np % CK) c[n++] = np / CK * CK;
-    for (int i = 0; i < e->npersist && n < 20; i++) c[n++] = e->persist[i];
-    for (int i = 0; i < e->npin_at && n < 24; i++) c[n++] = e->snapat[i];
-    int m = 0;
-    for (int i = 0; i < n; i++) {
-        const int a = s0 + (c[i] - s0) / CK * CK;
-        if (a <= start || a >= np) continue;
-        bool dup = false;
-        for (int k = 0; k < m; k++) dup |= out[k] == a;
-        if (!dup) out[m++] = a;
-    }
-    for (int i = 1; i < m; i++) for (int k = i; k > 0 && out[k] < out[k - 1]; k--) { int t = out[k]; out[k] = out[k - 1]; out[k - 1] = t; }
-    // persist / snapat 對齊後的位置記成 pin（淘汰時最後才丟）
     pf_pins *p = &e->pp;
-    p->npin = p->npersist = 0;
-    for (int i = 0; i < e->npersist && p->npin < 16; i++) p->pin[p->npin++] = p->persist[p->npersist++] = s0 + (e->persist[i] - s0) / CK * CK;
-    for (int i = 0; i < e->npin_at && p->npin < 16; i++) p->pin[p->npin++] = s0 + (e->snapat[i] - s0) / CK * CK;
-    return m;
+    p->npersist = e->npersist;
+    return sm_pf_plan(s0, start, np, CK, e->persist, e->npersist, e->snapat, e->npin_at, out, p->persist, p->pin, &p->npin);
 }
 
 // set_images 的表對 prompt 檢查：依 r0 遞增、不重疊、在 prompt 裡；表項範圍的 token 都是它的虛擬 id；表外沒有虛擬 id
