@@ -234,21 +234,11 @@ int sm_mgen_run(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, const 
     st->gen_ms = (sm_now() - t1) * 1e3;
     return fin;
 }
-// 非並發：共同前綴最長的 slot；太短就用沒配置過的 / 最久沒用的（同 CUDA 的 slot_pick1）
-static int slot_pick(const sm_engine *e, const int32_t *prompt, int np) {
-    int best = -1, bl = -1, o = 0;
-    for (int i = 0; i < e->nslots; i++) {
-        const sm_mslot *S = e->slots[i];
-        if (!S->live) continue;
-        const int c = sm_mc_lcp(sm_mslot_toks(S), S->kvlen, prompt, np);
-        if (c > bl) { bl = c; best = i; }
-    }
-    if (best >= 0 && (bl >= 1024 || bl >= np / 2)) return best;
-    for (int i = 0; i < e->nslots; i++) if (!e->slots[i]->live) return i;
-    for (int i = 1; i < e->nslots; i++) if (e->slots[i]->used < e->slots[o]->used) o = i;
-    return o;
-}
 int sm_engine_generate_ex(sm_engine *e, const int32_t *prompt, int np, const sm_gen *g, sm_tok_cb cb, void *ctx, sm_gen_stats *st) {
-    if (!e->par_on) e->cur = slot_pick(e, prompt, np);
+    if (!e->par_on) {
+        int c[SM_PAR_MAX];
+        sm_mc_commons(e, prompt, np, 0, c);
+        e->cur = sm_slot_pick(&e->host, c, np);
+    }
     return sm_mgen_run(e, e->slots[e->cur], prompt, np, g, cb, ctx, st);
 }

@@ -84,3 +84,12 @@ int sm_xs_find(const sm_host *h, const sm_slot_meta *S, const int *c, int np, in
     }
     return bl - have >= 256 ? bl : 0;
 }
+int sm_slot_pick(const sm_host *h, const int *c, int np) {
+    int best = -1, bl = -1, o = 0;
+    for (int i = 0; i < h->nslots; i++)
+        if (h->sv[i]->live && c[i] > bl) { bl = c[i]; best = i; }
+    if (best >= 0 && (bl >= 1024 || bl >= np / 2)) return best;
+    for (int i = 0; i < h->nslots; i++) if (!h->sv[i]->live) return i;
+    for (int i = 1; i < h->nslots; i++) if (h->sv[i]->used < h->sv[o]->used) o = i;
+    return o;
+}

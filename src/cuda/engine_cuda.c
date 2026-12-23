@@ -1189,24 +1189,12 @@ static int gen_run(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, con
     return fin;
 }
 
-// 非並發：選 slot（共同前綴最長的；太短就用新的 / 最久沒用的）
-static int slot_pick1(sm_engine *e, const int32_t *prompt, int np) {
-    int best = -1, bl = -1;
-    for (int i = 0; i < e->E.nslots; i++) {
-        eng_slot *S = &e->E.slots[i];
-        if (!S->live) continue;
-        const int c = lcp(toks(S), toks_n(S), prompt, np);
-        if (c > bl) { bl = c; best = i; }
-    }
-    if (best >= 0 && (bl >= 1024 || bl >= np / 2)) return best;
-    for (int i = 0; i < e->E.nslots; i++) if (!e->E.slots[i].live) return i;
-    int o = 0;
-    for (int i = 1; i < e->E.nslots; i++) if (e->E.slots[i].used < e->E.slots[o].used) o = i;
-    return o;
-}
-
 int sm_engine_generate_ex(sm_engine *e, const int32_t *prompt, int np, const sm_gen *g, sm_tok_cb cb, void *ctx, sm_gen_stats *st) {
-    if (!e->par) e->cur = slot_pick1(e, prompt, np);
+    if (!e->par) {
+        int c[SM_PAR_MAX];
+        commons(e, prompt, np, 0, c);
+        e->cur = sm_slot_pick(&e->host, c, np);
+    }
     if (e->pset[SM_PAR_MAX]) { // vision：單一對話模式的表給選到的 slot
         sm_img *t = e->pim[e->cur];
         e->pim[e->cur] = e->pim[SM_PAR_MAX];

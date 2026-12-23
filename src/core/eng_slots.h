@@ -65,3 +65,5 @@ int sm_snap_keep_pos(const sm_slot_meta *S, int lim);        // 同上，回傳�
 int sm_slots_live(const sm_host *h); // 在用的 slot 數
 // 別的 slot 裡能複製的最長快照：位置（0 = 沒有，或比 have 長不到 256），slot 與快照的編號寫到 *bs、*bk
 int sm_xs_find(const sm_host *h, const sm_slot_meta *S, const int *c, int np, int have, int *bs, int *bk);
+// 單一對話：共同前綴最長的；太短就用沒配置過的 / 最久沒用的
+int sm_slot_pick(const sm_host *h, const int *c, int np);

@@ -115,6 +115,18 @@ static void test_xs(void) {
     sl[2].bad = true;
     CHECK(sm_xs_find(&H, &sl[0], c, 1800, 0, &bs, &bk) == 0);
 }
+static void test_slot_pick(void) {
+    slots(3);
+    CHECK(sm_slot_pick(&H, (int[4]){0}, 100) == 0);
+    sl[0].live = sl[1].live = true;
+    sl[0].used = 5, sl[1].used = 3;
+    CHECK(sm_slot_pick(&H, (int[4]){10, 60}, 100) == 1);      // 共同前綴 ≥ 一半
+    CHECK(sm_slot_pick(&H, (int[4]){1024, 1000}, 9000) == 0); // 或 ≥ 1024
+    CHECK(sm_slot_pick(&H, (int[4]){10, 40}, 100) == 2);      // 太短：沒配置過的
+    sl[2].live = true;
+    sl[2].used = 4;
+    CHECK(sm_slot_pick(&H, (int[4]){10, 20, 40}, 100) == 1);  // 都配置了：最久沒用的
+}
 
 int main(void) {
     test_match();
@@ -124,6 +136,7 @@ int main(void) {
     test_invalidate();
     test_best();
     test_xs();
+    test_slot_pick();
     if (fails) { fprintf(stderr, "eng_slots_unit：%d 項失敗\n", fails); return 1; }
     printf("eng_slots_unit OK\n");
     return 0;
