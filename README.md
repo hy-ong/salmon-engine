@@ -3,7 +3,7 @@
 A hand-written C23 engine and Anthropic-compatible server for Qwen4-35B-A3B, with two backends:
 
 - **CUDA** (`src/cuda`): for one NVIDIA DGX Spark (GB10, `sm_121a`, aarch64 Linux). Works; everything below describes it.
-- **Metal** (`src/metal`): for Apple silicon. The Qwen4 engine is not written yet: on macOS `make` builds the shared code (needs Homebrew `zstd`, `jpeg-turbo` and `libomp`), the Metal backend, the hardware benches and the CPU-only tools, but no server.
+- **Metal** (`src/metal`): for Apple silicon. Works for text: `salmon-serve` runs a qwen4exp GGUF (see [GGUF model](#gguf-model-openuncensored-qwen4-35b-a3b-q8_0)), with concurrent requests (`--parallel`). Strata's Ultra files are not supported, MTP files are not used and images get HTTP 400. Building on macOS needs Homebrew `zstd`, `jpeg-turbo` and `libomp`.
 
 The backend is picked from the operating system (`BACKEND=metal|cuda` overrides it).
 
@@ -63,7 +63,7 @@ Images are sent inline as base64:
 
 ## Build and test (on the Spark)
 
-The code is built and tested only on the Spark, with CUDA 13.0 at `/usr/local/cuda-13.0`. GPU jobs take `flock` on the shared lock (`GPU_LOCK`, default `~/salmon-engine-gpu.lock`).
+The CUDA backend is built and tested only on the Spark, with CUDA 13.0 at `/usr/local/cuda-13.0`. GPU jobs take `flock` on the shared lock (`GPU_LOCK`, default `~/salmon-engine-gpu.lock`).
 
 ```
 make -j16                 # all binaries in build/
@@ -186,7 +186,7 @@ What Claude Code sends and how the server handles it (checked with Claude Code 2
 | `src/plat` | platform layer behind `plat.h`: `linux/`, `macos/` (memory, process and system statistics), and the parts both share (`plat_posix.c`, `diag.h`) |
 | `src/cuda` | CUDA engine: `engine_cuda.c` (slots, prefix cache, SSD cache), `eng_core.c`, `eng_pf.c`, `eng_kv.c` (decode, prefill, KV), `eng_spec.c`, `eng_mtp4.c` (MTP), `eng_vis.c`, `vis_dev.c` (vision), `gpu_cuda.cu`, `wload.c` (backend, O_DIRECT weight loader) |
 | `src/cuda/kops`, `kq`, `kpf`, `kvis` | decode ops, quantized matvec / GEMM / MoE kernels, prefill kernels, vision kernels |
-| `src/metal` | Metal backend (`gpu_metal.m`), `engine_metal.c` (the engine API, not implemented yet), `kernels/` |
+| `src/metal` | Metal backend (`gpu_metal.m`), `engine_metal.c` (the engine API), `kernels/` |
 | `mk/` | `cuda.mk`, `metal.mk` and the CUDA kernel libraries |
 | `tools/`, `tests/`, `bench/` | model checks and unit-test programs; tests; benches (`bench/spark` GB10, `bench/metal` Apple silicon) |
 
