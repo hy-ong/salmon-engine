@@ -20,7 +20,7 @@ METAL_O := $(O)/gpu_metal.o $(patsubst src/metal/%.c,$(O)/%.o,$(wildcard src/met
 HDRS    := $(wildcard src/core/*.h) $(wildcard src/metal/*.h) $(wildcard src/plat/*.h) $(wildcard src/plat/macos/*.h)
 
 .PHONY: all core clean ceiling test
-all: core $(METAL_O) $(addprefix $(BUILD)/,salmon-serve run ceiling ceiling2 dispatch mslc q4test stinspect tokcheck chatcheck chattest diagcheck sysstatcheck spec_policy_unit spec_suffix_unit pre_test)
+all: core $(METAL_O) $(addprefix $(BUILD)/,salmon-serve run ceiling ceiling2 dispatch mslc q4test stinspect tokcheck chatcheck chattest diagcheck sysstatcheck eng_slots_unit spec_policy_unit spec_suffix_unit pre_test)
 core: $(CORE_O) $(PLAT_O)
 
 $(BUILD) $(O):
@@ -72,6 +72,8 @@ $(BUILD)/diagcheck: tools/diagcheck.c $(PLAT_O) $(HDRS)
 	$(CC) $(CFLAGS) $< $(PLAT_O) -o $@ $(LDPLAT)
 $(BUILD)/sysstatcheck: tools/sysstatcheck.c $(PLAT_O) $(HDRS)
 	$(CC) $(CFLAGS) $< $(PLAT_O) -o $@ $(LDPLAT)
+$(BUILD)/eng_slots_unit: tests/eng_slots_unit.c $(O)/eng_slots.o $(HDRS)
+	$(CC) $(CFLAGS) $< $(O)/eng_slots.o -o $@
 $(BUILD)/spec_policy_unit: tests/spec_policy_unit.c $(O)/spec_policy.o $(HDRS)
 	$(CC) $(CFLAGS) $< $(O)/spec_policy.o -o $@
 $(BUILD)/spec_suffix_unit: tests/spec_suffix_unit.c $(O)/spec_suffix.o $(HDRS)
@@ -86,6 +88,7 @@ test: all
 	sh tests/chat_golden.sh $(BUILD)/chatcheck
 	./$(BUILD)/diagcheck
 	./$(BUILD)/sysstatcheck $(BUILD) 500
+	./$(BUILD)/eng_slots_unit
 	./$(BUILD)/spec_policy_unit
 	./$(BUILD)/spec_suffix_unit
 	PRE_TEST_NO_TIMING=1 ./$(BUILD)/pre_test tests/vis

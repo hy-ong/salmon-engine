@@ -8,6 +8,7 @@
 #include "eng.h"
 #include "eng_const.h"
 #include "eng_err.h"
+#include "eng_slots.h"
 #include "engine.h"
 #include "gpu.h"
 #include "kops/kops.h"
@@ -69,25 +70,18 @@ typedef struct {
 // KV：分頁（src/cuda/eng_kv.c；一頁 64 個 token × E_NATT 層，每層 KOPS_KV_LBYTES，排列見 kops.h 的 kops_kv）
 typedef struct eng_kvpool eng_kvpool;
 
-typedef struct eng_snap {
-    int pos;            // 狀態對應的位置（處理完 pos 個 token）
+typedef struct eng_snap { // 快照的 buffer（metadata 在 eng_slot 的 snaps 同一格）
     sm_dbuf d;          // E_STATE_BYTES
     double t;           // 最近一次用到
-    unsigned long long age;
-    bool exact;         // 與從 0 開始的 prefill 逐位元相同
-    bool pin;           // persist / snapat 的位置（淘汰時最後才丟）
-    int tag;            // 存的時候 slot 的請求 id（-1 = 無）
 } eng_snap;
 
 enum { E_SNAP_MAX = SM_SNAP_MAX };
 
 typedef struct eng_slot {
-    int id;
-    bool live;              // GPU 狀態已配置
+    SM_SLOT_META;           // id、live、pos、kvlen、exact、tag、快照的 metadata …（eng_slots.h）
     int32_t *pos_d;         // 裝置上的位置（kernel 讀）
     int32_t *hist_d;        // 裝置上的 token 歷史 [max_ctx + 2 + E_TMAX]（hist[0..1] = EOS）
     int32_t *hist;          // host 的 token 歷史（同上）
-    int pos;                // 已處理的 token 數（= KV 長度）
     int kvcap;              // 已配置頁的 token 數（= 64·npg）
     sm_dbuf st, small;      // 遞迴狀態（S、conv、PLE conv）、pos / hist
     // KV 的頁表（eng_kv.c）：第 i 頁（位置 64i …）的頁號 pg[i]（−1 = 沒有；前 npg 頁連續配置），位址的 pinned 鏡像 pt_h 與裝置的 pt_d
@@ -101,16 +95,9 @@ typedef struct eng_slot {
     float *conv, *plest;
     kops_kv kvl[E_NATT];
     unsigned gen;           // KV 重新配置過幾次（graph 快取的 key）
-    bool bad;               // NaN / inf：狀態作廢
-    double last;            // 最近一次用到（秒）
-    int tag;
     // 快照（遞迴狀態；KV 不必複製：位置 ≤ pos 的 KV 不會被改寫）
-    eng_snap snaps[E_SNAP_MAX];
-    int nsnap;
+    eng_snap snapb[E_SNAP_MAX];
     int vlen;               // 狀態有效的 token 數（hist 的前 vlen 個 token 與狀態一致；生成結束時最後一個 token 可能沒餵）
-    int kvlen;              // 前綴快取用：hist[2 …] 的前 kvlen 個 token 已確定（prompt + 確定餵進去的生成）
-    int exact;              // 狀態到這個位置為止與從 0 開始的 prefill 逐位元相同（-1 = 不是）
-    unsigned long long used;
     // 推測解碼的驗證（eng_verify）：sp、rng 在 small 的開頭 256 位元組裡（eng_slot_reset 歸零）
     kops_spec *sp;          // 待重放的步數 J 與這次讀哪一組（kops.h）
     uint64_t *rng_d;        // kops_spec_accept 取樣用的 splitmix64 狀態

@@ -1,0 +1,148 @@
+// slot 與快照的策略（兩個後端共用）：只看 host 端的 metadata，不碰 buffer
+#include "eng_slots.h"
+#include <stdlib.h>
+#include <string.h>
+
+// ================================================================ 快照
+bool sm_snap_cross(const sm_snap_meta *n) { return n->pos > 0 && n->exact && n->pos % SM_CK == 0; }
+bool sm_snap_cont(const sm_snap_meta *n, int np, int tag) { return tag >= 0 && n->tag == tag && n->pos == np - 1; }
+static bool snap_ok(const sm_snap_meta *n, int np, int tag) { return n->pos > 0 && n->pos <= np - 1 && (sm_snap_cross(n) || sm_snap_cont(n, np, tag)); }
+
+int sm_snap_cap(bool par, int nlive) {
+    if (!par) return SM_SNAP_MAX;
+    const char *v = getenv("SALMON_PAR_SNAPS");
+    const int c = v ? atoi(v) : 24 / (nlive > 0 ? nlive : 1), lo = v ? 1 : 4;
+    return c < lo ? lo : c > SM_SNAP_MAX ? SM_SNAP_MAX : c;
+}
+int sm_snap_place(const sm_slot_meta *S, int pos, bool exact, bool par, int cap) {
+    const sm_snap_meta *s = S->snaps;
+    const bool cross = exact && pos % SM_CK == 0;
+    if (pos <= 0 || S->bad || (!par && !cross)) return -1; // 非並發：只存跨請求能用的
+    int at = -1;
+    for (int i = 0; i < S->nsnap; i++)
+        if (s[i].pos == pos) {
+            if (sm_snap_cross(&s[i]) && !cross) return -1;
+            at = i;
+        }
+    if (at < 0 && !cross)
+        for (int i = 0; i < S->nsnap; i++) if (!sm_snap_cross(&s[i])) at = i;
+    if (at >= 0) return at;
+    if (S->nsnap < cap) return S->nsnap;
+    // 滿了：最舊的非 cross；否則最短、不是最長、沒 pin 的 cross（同長取最舊）；再不行就忽略 pin
+    int lon = 0;
+    for (int i = 1; i < S->nsnap; i++) if (s[i].pos > s[lon].pos) lon = i;
+    for (int i = 0; i < S->nsnap; i++)
+        if (!sm_snap_cross(&s[i]) && (at < 0 || s[i].age < s[at].age)) at = i;
+    for (int pass = 0; pass < 2 && at < 0; pass++)
+        for (int i = 0; i < S->nsnap; i++) {
+            if (i == lon || (!pass && s[i].pin)) continue;
+            if (at < 0 || s[i].pos < s[at].pos || (s[i].pos == s[at].pos && s[i].age < s[at].age)) at = i;
+        }
+    return at < 0 ? 0 : at;
+}
+
+void sm_snap_set(sm_host *h, sm_slot_meta *S, int i, int pos, bool exact, bool par, const int *pin, int npin) {
+    bool p = false;
+    for (int k = 0; k < npin; k++) p |= pin[k] == pos;
+    S->snaps[i] = (sm_snap_meta){.pos = pos, .tag = par ? S->tag : -1, .exact = exact, .pin = p, .age = ++h->clk};
+}
+void sm_snap_rm(sm_slot_meta *S, int i) {
+    memmove(&S->snaps[i], &S->snaps[i + 1], sizeof S->snaps[0] * (size_t)(S->nsnap - i - 1));
+    S->snaps[--S->nsnap] = (sm_snap_meta){0};
+}
+int sm_snap_after(const sm_slot_meta *S, int common) {
+    for (int i = S->nsnap - 1; i >= 0; i--) if (S->snaps[i].pos > common) return i;
+    return -1;
+}
+int sm_snap_best(const sm_slot_meta *S, int common, int np, int tag) {
+    int b = -1;
+    for (int i = 0; i < S->nsnap; i++)
+        if (S->snaps[i].pos <= common && snap_ok(&S->snaps[i], np, tag) && (b < 0 || S->snaps[i].pos > S->snaps[b].pos)) b = i;
+    return b;
+}
+int sm_snap_keep(const sm_slot_meta *S, int lim) {
+    int k = -1;
+    for (int i = 0; i < S->nsnap; i++)
+        if (sm_snap_cross(&S->snaps[i]) && S->snaps[i].pos <= lim && (k < 0 || S->snaps[i].pos > S->snaps[k].pos)) k = i;
+    return k;
+}
+int sm_snap_keep_pos(const sm_slot_meta *S, int lim) {
+    const int k = sm_snap_keep(S, lim);
+    return k < 0 ? 0 : S->snaps[k].pos;
+}
+int sm_snap_shrink(const sm_slot_meta *S, int keepn) {
+    const sm_snap_meta *s = S->snaps;
+    for (int i = S->nsnap - 1; i >= 0; i--) if (!sm_snap_cross(&s[i]) || s[i].pos > S->kvlen) return i;
+    keepn = keepn < 1 ? 1 : keepn > SM_SNAP_MAX ? SM_SNAP_MAX : keepn;
+    if (S->nsnap <= keepn) return -1;
+    int lp = -1, lon = 0, sh = -1; // 最長的 pin、最長的、要丟的
+    for (int i = 0; i < S->nsnap; i++) {
+        if (s[i].pin && (lp < 0 || s[i].pos > s[lp].pos)) lp = i;
+        if (s[i].pos > s[lon].pos) lon = i;
+    }
+    for (int i = 0; i < S->nsnap; i++) {
+        if (i == lp && i != lon && keepn > 1) continue;
+        if (sh < 0 || s[i].pos < s[sh].pos) sh = i;
+    }
+    return sh;
+}
+
+// ================================================================ slot
+int sm_slots_live(const sm_host *h) {
+    int n = 0;
+    for (int i = 0; i < h->nslots; i++) n += h->sv[i]->live;
+    return n;
+}
+int sm_xs_find(const sm_host *h, const sm_slot_meta *S, const int *c, int np, int have, int *bs, int *bk) {
+    int bl = 0;
+    for (int i = 0; i < h->nslots; i++) {
+        const sm_slot_meta *o = h->sv[i];
+        if (o == S || !o->live || o->bad) continue;
+        for (int k = 0; k < o->nsnap; k++) {
+            const int p = o->snaps[k].pos;
+            if (sm_snap_cross(&o->snaps[k]) && p > have && p <= c[i] && p <= np - 1 && p <= o->pos && p > bl) { bl = p; *bs = i; *bk = k; }
+        }
+    }
+    return bl - have >= 256 ? bl : 0;
+}
+int sm_slot_pick(const sm_host *h, const int *c, int np) {
+    int best = -1, bl = -1, o = 0;
+    for (int i = 0; i < h->nslots; i++)
+        if (h->sv[i]->live && c[i] > bl) { bl = c[i]; best = i; }
+    if (best >= 0 && (bl >= 1024 || bl >= np / 2)) return best;
+    for (int i = 0; i < h->nslots; i++) if (!h->sv[i]->live) return i;
+    for (int i = 1; i < h->nslots; i++) if (h->sv[i]->used < h->sv[o]->used) o = i;
+    return o;
+}
+int sm_par_pick(sm_host *h, const int *c, int np, unsigned long long busy, double now, double age, bool recip) {
+    int best = -1, bc = -1, bloss = 0;
+    for (int i = 0; i < h->nslots; i++) {
+        sm_slot_meta *S = h->sv[i];
+        if (busy >> i & 1) { S->last = now; continue; }
+        if (!S->live) continue;
+        const int k = c[i], keep = sm_snap_keep_pos(S, S->kvlen), loss = keep > k ? keep - sm_snap_keep_pos(S, k < np - 1 ? k : np - 1) : 0;
+        if ((k >= 1024 || k >= np / 2) && loss <= (16384 > k ? 16384 : k) && (k > bc || (k == bc && loss < bloss))) { best = i; bc = k; bloss = loss; }
+    }
+    if (best >= 0) return best;
+    for (int i = 0; i < h->nslots; i++) if (!(busy >> i & 1) && !h->sv[i]->live) return i;
+    double bs = 1e300;
+    for (int i = 0; i < h->nslots; i++) {
+        const sm_slot_meta *S = h->sv[i];
+        if (busy >> i & 1) continue;
+        const int keep = sm_snap_keep_pos(S, S->kvlen);
+        const double loss = keep > c[i] ? keep : 0, t = 1.0 + (now - S->last) / age, sc = recip ? loss * (1.0 / t) : loss / t;
+        if (sc < bs || (sc == bs && best >= 0 && S->used < h->sv[best]->used)) { bs = sc; best = i; }
+    }
+    return best;
+}
+int sm_slot_victim(const sm_host *h, unsigned long long busy, int keep, double now, double age) {
+    int v = -1;
+    double vs = 1e300;
+    for (int i = 0; i < h->nslots; i++) {
+        const sm_slot_meta *S = h->sv[i];
+        if ((busy >> i & 1) || !S->live || i == keep) continue;
+        const double sc = sm_snap_keep_pos(S, S->kvlen) / (1.0 + (now - S->last) / age);
+        if (sc < vs) { vs = sc; v = i; }
+    }
+    return v;
+}

@@ -8,8 +8,10 @@
 #pragma once
 #include "eng_const.h"
 #include "eng_err.h"
+#include "eng_slots.h"
 #include "engine.h"
 #include "gpu.h"
+#include <stddef.h>
 
 enum {
     SM_M_SBYTES = SM_LIN_VH * SM_LIN_DK * SM_LIN_DV * 4, // 一層 DeltaNet 的 S（FP32）
@@ -72,30 +74,13 @@ typedef struct sm_meng {
     double last_ms;                                // 最近一次 forward 的 GPU 時間
 } sm_meng;
 
-typedef struct {
-    int pos;
-    sm_buf st;                       // SM_M_STBYTES
-    unsigned long long age;
-    bool exact, pin;                 // exact：狀態全由 prefill kernel 從 0 算出（可以跨請求用）
-    int tag;
-} sm_msnap;
-
 typedef struct sm_mslot {
-    int id;
-    bool live;
-    int pos;                         // 處理過的 token 數
+    SM_SLOT_META;                    // id、live、pos、kvlen、exact、tag、快照的 metadata …（eng_slots.h）
     int cap;                         // KV 容量（token）
     sm_buf st;                       // 遞迴狀態（排列見 SM_M_STBYTES）
     sm_buf hist;                     // int32 [max_ctx + 2]：前兩格 EOS、位置 p 的 token 在 [p + 2]
     sm_buf kv[SM_M_NATT];            // 一層一塊：K [cap][2][256] | V [cap][2][256] | rawk [cap][128] | kblk [cap / 4][128]
-    int kvlen;                       // 前綴快取用：hist 的前 kvlen 個 token 已確定
-    int exact;                       // 到這個位置為止全由 prefill kernel 算出（−1 = 不是）
-    bool bad;                        // logits 有 NaN / inf：狀態作廢
-    int tag;
-    unsigned long long used;
-    double last;
-    sm_msnap snap[SM_M_SNAPS];
-    int nsnap;
+    sm_buf snapb[SM_M_SNAPS];        // 快照的狀態（SM_M_STBYTES；metadata 在 snaps 同一格）
 } sm_mslot;
 static inline int32_t *sm_mslot_toks(const sm_mslot *S) { return (int32_t *)S->hist.ptr + 2; }
 // 遞迴狀態各段的 CPU 指標（st = slot 或快照的 buffer，li = 第幾個 DeltaNet 層）；全是 FP32
@@ -178,26 +163,23 @@ void sm_me_attn(sm_menc *c, const sm_mlayer *L, int nq, const sm_buf *const *kv,
 // 沒有逐層 trace 結構（CUDA 的 eng_trace）：trace_buf / trace_bytes 維持 NULL / 0
 struct sm_mpar; // 並發層的私有狀態（並發層自己配置、定義 sm_mpar_free）
 struct sm_engine {
+    SM_HOST;                         // slot 的表、nslots、cur、clk、nf_bad、persist、snapat、xs_n（eng_slots.h）
     sm_meng *E;
     int max_ctx;
     sm_mslot *slots[SM_PAR_MAX];     // open 時全部建好（沒配置記憶體的 live = false，用到才 sm_mslot_alloc）
-    int nslots, cur;                 // cur：單一對話模式的 slot
     bool par_on;                     // 用過 par_* API（並發層設）
-    unsigned long long clk, nf_bad;  // nf_bad：位元 = slot 因 NaN / inf 丟掉過
-    int persist[8], persist_a[8], npersist;
-    int snapat[SM_PAR_SNAPAT_MAX], npin_at;
-    int pin[16], npin;
-    int xs_n;                        // 上一次 restore 從別的 slot 複製了幾個
+    int persist_a[8], pin[16], npin; // persist 對齊後的位置；pin = persist 與 snapat 的
     char cache_dir[1024], fp_model[96];
     long long dcs[SM_DC_NSTAT];
     struct sm_mpar *par;
 };
+_Static_assert(offsetof(struct sm_engine, host) == 0, "eng_par.c 把 sm_engine * 當成 sm_host *");
 void sm_mpar_free(struct sm_mpar *p); // sm_engine_close 在 par 不是 NULL 時呼叫
 
 // ---------------------------------------------------------------- eng_cache.c（規則同 CUDA：engine_cuda.c 的 snap_* / dc_* / xs_copy / restore / pf_plan）
 enum { SM_M_CK = SM_CK };
 #define sm_mc_lcp lcp // eng_util.h
-bool sm_mc_cross(const sm_msnap *n);                                  // 跨請求能用（exact、64 的倍數）
+void sm_mc_commons(const sm_engine *e, const int32_t *prompt, int np, unsigned long long skip, int *c); // 各 slot 的 token 與 prompt 的共同前綴（沒配置的、skip 裡的填 0）
 void sm_mc_snap(sm_engine *e, sm_mslot *S);                           // 目前狀態存快照
 void sm_mc_drop_after(sm_mslot *S, int common);                       // 丟掉比 common 長的快照
 int sm_mc_restore(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int tag, bool *cont); // 還原到最好的狀態；回傳起點、−1 = 失敗

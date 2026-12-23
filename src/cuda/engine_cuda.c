@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -29,18 +30,14 @@ enum { DC_LOST_N = 256 };
 typedef struct { int pin[16], npin, persist[8], npersist; } pf_pins;
 
 struct sm_engine {
+    SM_HOST;            // slot 的表、cur、clk、nf_bad、persist、snapat、xs_n（eng_slots.h）
     eng E;
-    int cur;            // 單一對話模式的 slot
     char cache_dir[1024];
     bool trace;         // SALMON_TRACE：sm_engine_step 時記 trace
     eng_trace *trace_h; // trace 的 host 複本
     // 前綴快取 / 並發
     bool par;           // 用過 par_* API（並發模式：存續接用的非 cross 快照）
-    unsigned long long clk, nf_bad;
     pf_pins pp;         // 正在算的 prompt 的
-    int persist[8], npersist;
-    int snapat[SM_PAR_SNAPAT_MAX], npin_at;
-    int xs_n;
     int pf0[SM_PAR_MAX];
     float *par_lg;      // [SM_PAR_MAX][V]
     double cost[E_BMAX + 1];
@@ -70,6 +67,7 @@ struct sm_engine {
     bool pset[SM_PAR_MAX + 1];
     eng_vis *vis; // 圖片 → embedding（eng_vis.c；第一次用到 sm_engine_vis_* 時建立）
 };
+_Static_assert(offsetof(struct sm_engine, host) == 0, "eng_par.c 把 sm_engine * 當成 sm_host *");
 
 static const char NOT_IMPL[] = "CUDA engine: not supported";
 static void note(const char *what) { // 每種呼叫第一次失敗時寫一行（不洗版）
@@ -112,6 +110,7 @@ sm_engine *sm_engine_open(const char *model_dir, int max_ctx, char *err, size_t 
         free(e);
         return NULL;
     }
+    for (e->nslots = 0; e->nslots < e->E.nslots; e->nslots++) e->sv[e->nslots] = &e->E.slots[e->nslots].meta;
     e->trace = getenv("SALMON_TRACE") != NULL;
     e->pf_dec = e->E.gguf && getenv("SALMON_GGUF_PF_DEC");
     if (e->pf_dec) fprintf(stderr, "[engine] SALMON_GGUF_PF_DEC：prompt 逐 token 走 decode（測試用）\n");
@@ -365,79 +364,34 @@ int sm_engine_par_slots(sm_engine *e) { return e ? e->E.nslots : 0; }
 // PF：單獨跑的長 prompt 每幾個 token 問一次讓不讓（新來的請求最壞約等一段，6144 約 1.8 秒；16K 分 3 段）。
 // PF_TAIL：讓出的分段之後剩這麼多以內的尾巴併進前一段（見 gen_run1 的 prefill）
 enum { CK = SM_CK, PF = SM_PF, PF_TAIL = SM_PF_TAIL };
-static bool sn_cross(const eng_snap *n) { return n->pos > 0 && n->exact && n->pos % CK == 0; }
-static bool sn_cont(const eng_snap *n, int np, int tag) { return tag >= 0 && n->tag == tag && n->pos == np - 1; }
-static bool sn_ok(const eng_snap *n, int np, int tag) { return n->pos > 0 && n->pos <= np - 1 && (sn_cross(n) || sn_cont(n, np, tag)); }
+// 快照的判定、份數、淘汰、挑選在 src/core/eng_slots.c（sm_snap_*）
+static bool sn_cross(const sm_snap_meta *n) { return sm_snap_cross(n); }
+static bool sn_cont(const sm_snap_meta *n, int np, int tag) { return sm_snap_cont(n, np, tag); }
 static int toks_n(const eng_slot *S) { return S->kvlen; }
 static const int32_t *toks(const eng_slot *S) { return S->hist + 2; }
 
-static int snap_cap(sm_engine *e) {
-    if (!e->par) return E_SNAP_MAX;
-    if (getenv("SALMON_PAR_SNAPS")) { int v = atoi(getenv("SALMON_PAR_SNAPS")); return v < 1 ? 1 : v > E_SNAP_MAX ? E_SNAP_MAX : v; }
-    int used = 0;
-    for (int i = 0; i < e->E.nslots; i++) used += e->E.slots[i].live;
-    int c = 24 / (used ? used : 1);
-    return c < 4 ? 4 : c > E_SNAP_MAX ? E_SNAP_MAX : c;
-}
-static bool is_pin(sm_engine *e, int pos) {
-    for (int i = 0; i < e->pp.npin; i++) if (e->pp.pin[i] == pos) return true;
-    return false;
+// 各 slot 的 token 與 prompt 的共同前綴（沒配置的、skip 裡的填 0）
+static void commons(const sm_engine *e, const int32_t *prompt, int np, unsigned long long skip, int *c) {
+    for (int i = 0; i < e->E.nslots; i++) {
+        const eng_slot *S = &e->E.slots[i];
+        c[i] = !S->live || (skip >> i & 1) ? 0 : lcp(toks(S), toks_n(S), prompt, np);
+    }
 }
 // 狀態 src（位置 pos；src = NULL 是目前狀態、pos = S->pos）存成快照（policy 同 v1.8.0 snap_save_k）。
 // exact：src 與從 0 開始的 prefill 逐位元相同
 static void snap_put_at(sm_engine *e, eng_slot *S, const void *src, int pos, bool exact) {
     eng *E = &e->E;
-    if (pos <= 0 || S->bad) return;
-    const bool cross = exact && pos % CK == 0;
-    if (!e->par && !cross) return; // 非並發：只存跨請求能用的
-    int at = -1;
-    for (int i = 0; i < S->nsnap; i++)
-        if (S->snaps[i].pos == pos) {
-            if (sn_cross(&S->snaps[i]) && !cross) return;
-            at = i;
-        }
-    if (at < 0 && !cross)
-        for (int i = 0; i < S->nsnap; i++) if (!sn_cross(&S->snaps[i])) at = i;
-    if (at < 0 && S->nsnap < snap_cap(e)) {
-        if (!eng_snap_save(E, S, src, pos)) { note("snapshot"); return; }
-        at = S->nsnap - 1;
-    } else {
-        if (at < 0) { // 滿了：最舊的非 cross；否則最短、不是最長、沒 pin 的 cross（同長取最舊）；再不行就忽略 pin
-            int lon = 0;
-            for (int i = 1; i < S->nsnap; i++) if (S->snaps[i].pos > S->snaps[lon].pos) lon = i;
-            for (int i = 0; i < S->nsnap; i++)
-                if (!sn_cross(&S->snaps[i]) && (at < 0 || S->snaps[i].age < S->snaps[at].age)) at = i;
-            for (int pass = 0; pass < 2 && at < 0; pass++)
-                for (int i = 0; i < S->nsnap; i++) {
-                    if (i == lon || (!pass && S->snaps[i].pin)) continue;
-                    if (at < 0 || S->snaps[i].pos < S->snaps[at].pos || (S->snaps[i].pos == S->snaps[at].pos && S->snaps[i].age < S->snaps[at].age)) at = i;
-                }
-            if (at < 0) at = 0;
-        }
-        if (!eng_snap_store(E, S, at, src, pos)) { note("snapshot"); return; }
-    }
-    eng_snap *n = &S->snaps[at];
-    n->exact = exact;
-    n->pin = is_pin(e, pos);
-    n->tag = e->par ? S->tag : -1;
-    n->age = ++e->clk;
+    const int at = sm_snap_place(&S->meta, pos, exact, e->par, sm_snap_cap(e->par, sm_slots_live(&e->host)));
+    if (at < 0) return;
+    if (!(at == S->nsnap ? eng_snap_save(E, S, src, pos) : eng_snap_store(E, S, at, src, pos))) { note("snapshot"); return; }
+    sm_snap_set(&e->host, &S->meta, at, pos, exact, e->par, e->pp.pin, e->pp.npin);
 }
 static void snap_put(sm_engine *e, eng_slot *S) { snap_put_at(e, S, NULL, S->pos, S->exact == S->pos); }
 static void snap_inval(sm_engine *e, eng_slot *S, int common) { // 比共同前綴長的快照都不能用
-    for (int i = S->nsnap - 1; i >= 0; i--)
-        if (S->snaps[i].pos > common) eng_snap_drop(&e->E, S, i);
+    for (int i; (i = sm_snap_after(&S->meta, common)) >= 0;) eng_snap_drop(&e->E, S, i);
 }
-static int snap_best(const eng_slot *S, int np, int tag) {
-    int b = -1;
-    for (int i = 0; i < S->nsnap; i++)
-        if (sn_ok(&S->snaps[i], np, tag) && (b < 0 || S->snaps[i].pos > S->snaps[b].pos)) b = i;
-    return b;
-}
-static int snap_keep(const eng_slot *S) { // 最長的 cross（≤ kvlen）
-    int k = 0;
-    for (int i = 0; i < S->nsnap; i++) if (sn_cross(&S->snaps[i]) && S->snaps[i].pos <= S->kvlen && S->snaps[i].pos > k) k = S->snaps[i].pos;
-    return k;
-}
+static int snap_best(const eng_slot *S, int np, int tag) { return sm_snap_best(&S->meta, INT_MAX, np, tag); }
+static int snap_keep(const eng_slot *S) { return sm_snap_keep_pos(&S->meta, S->kvlen); } // 最長的 cross（≤ kvlen）的位置
 
 // NaN / inf：狀態與快照全部作廢
 static void poison(sm_engine *e, eng_slot *S) {
@@ -670,7 +624,7 @@ static bool dc_get_img(FILE *fi, const eng_slot *S, int len) {
 // 快照 i 寫成 SSD 檔；回傳 true = SSD 現在有這個檔（剛寫的或本來就有）。ev：slot 釋放之前寫的（log 寫「釋放」、本來就有也寫一行；
 // 否則是 persist 點）。寫了、失敗、檔太大都在 stderr 寫一行 [ssd]
 static bool dc_write(sm_engine *e, eng_slot *S, int i, bool ev) {
-    const eng_snap *n = &S->snaps[i];
+    const sm_snap_meta *n = &S->snaps[i];
     const int len = n->pos;
     if (!e->cache_dir[0] || len < 256 || !sn_cross(n) || len > S->kvlen) return false;
     const char *src = ev ? "釋放" : "persist";
@@ -707,7 +661,7 @@ static bool dc_write(sm_engine *e, eng_slot *S, int i, bool ev) {
         bool ok = fwrite(&hd, sizeof hd, 1, fo) == 1 && fwrite(toks(S), 4, (size_t)len, fo) == (size_t)len &&
                   fwrite(S->hist, 4, (size_t)len + 2, fo) == (size_t)len + 2 && fwrite(S->hist, 4, (size_t)len + 2, fo) == (size_t)len + 2;
         if (ok && nim) ok = dc_put_img(fo, S->img, nim);
-        ok = ok && dc_put(e, fo, n->d.dev, E_STATE_BYTES, false, &nf) &&
+        ok = ok && dc_put(e, fo, S->snapb[i].d.dev, E_STATE_BYTES, false, &nf) &&
                   dc_put_kv(e, fo, S, len / KOPS_KV_PAGE, &nf);
         if (!ok) er = errno;
         if (nf) fprintf(stderr, "[nan] 要寫到 SSD 的狀態（%d 個 token）有非有限值：不寫\n", len);
@@ -830,21 +784,17 @@ static int dc_load(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
 
 // ---------------------------------------------------------------- 從別的 slot 複製前綴（xs_copy）
 static int xs_copy(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int have) {
-    int bl = 0, bs = -1, bi = -1;
-    for (int i = 0; i < e->E.nslots; i++) {
-        eng_slot *o = &e->E.slots[i];
-        if (o == S || !o->live || o->bad) continue;
-        int c = lcp(toks(o), toks_n(o), prompt, np);
-        if (o->nimg || S->nimg) c = img_lcp(o->img, o->nimg, S->img, S->nimg, c); // S 的表已是這個 prompt 的（restore）
-        for (int k = 0; k < o->nsnap; k++) {
-            const eng_snap *n = &o->snaps[k];
-            if (sn_cross(n) && n->pos > have && n->pos <= c && n->pos <= np - 1 && n->pos <= o->pos && n->pos > bl) { bl = n->pos; bs = i; bi = k; }
-        }
+    int bs, bi, c[SM_PAR_MAX];
+    commons(e, prompt, np, 1ull << S->id, c);
+    for (int i = 0; i < e->E.nslots; i++) { // vision：S 的表已是這個 prompt 的（restore）
+        const eng_slot *o = &e->E.slots[i];
+        if (o->nimg || S->nimg) c[i] = img_lcp(o->img, o->nimg, S->img, S->nimg, c[i]);
     }
-    if (bs < 0 || bl - have < 256) return 0;
+    const int bl = sm_xs_find(&e->host, &S->meta, c, np, have, &bs, &bi);
+    if (!bl) return 0;
     eng_slot *o = &e->E.slots[bs];
     snap_inval(e, S, 0);
-    if (!eng_state_copy(&e->E, S, o, o->snaps[bi].d.dev, bl)) { note("xs_copy"); eng_slot_reset(&e->E, S); S->kvlen = 0; return 0; }
+    if (!eng_state_copy(&e->E, S, o, o->snapb[bi].d.dev, bl)) { note("xs_copy"); eng_slot_reset(&e->E, S); S->kvlen = 0; return 0; }
     S->exact = bl;
     S->kvlen = bl;
     snap_put(e, S);
@@ -978,8 +928,7 @@ static int restore(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
     }
     if (e->cache_dir[0]) { // 這個 slot 原本的狀態超過共同前綴的部分下面就丟掉了：SSD 也沒有那個檔時寫一行、記進 dc_lost（只用在 log）
         const int k0 = snap_keep(S);
-        int g = 0;
-        for (int k = 0; k < S->nsnap; k++) if (sn_cross(&S->snaps[k]) && S->snaps[k].pos <= common && S->snaps[k].pos > g) g = S->snaps[k].pos;
+        const int g = sm_snap_keep_pos(&S->meta, common);
         if (k0 - g >= evict_min()) {
             const uint64_t h = tok_hash(toks(S), k0);
             char path[1400];
@@ -1045,21 +994,14 @@ int sm_engine_par_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
     if (S->nimg) return 0;
     int have = 0;
     if (S->live) {
-        const int c = lcp(toks(S), toks_n(S), prompt, np);
-        for (int k = 0; k < S->nsnap; k++)
-            if (S->snaps[k].pos <= c && sn_ok(&S->snaps[k], np, S->tag) && S->snaps[k].pos > have) have = S->snaps[k].pos;
+        const int b = sm_snap_best(&S->meta, lcp(toks(S), toks_n(S), prompt, np), np, S->tag);
+        if (b >= 0) have = S->snaps[b].pos;
     }
-    int x = 0;
-    for (int i = 0; i < e->E.nslots; i++) { // 同 xs_copy
-        const eng_slot *o = &e->E.slots[i];
-        if (o == S || !o->live || o->bad || o->nimg) continue;
-        const int c = lcp(toks(o), toks_n(o), prompt, np);
-        for (int k = 0; k < o->nsnap; k++) {
-            const eng_snap *n = &o->snaps[k];
-            if (sn_cross(n) && n->pos > x && n->pos <= c && n->pos <= np - 1 && n->pos <= o->pos) x = n->pos;
-        }
-    }
-    if (x - have >= 256) have = x;
+    int bs, bk, c[SM_PAR_MAX];
+    commons(e, prompt, np, 1ull << sid, c); // 同 xs_copy
+    for (int i = 0; i < e->E.nslots; i++) if (e->E.slots[i].nimg) c[i] = 0;
+    const int x = sm_xs_find(&e->host, &S->meta, c, np, have, &bs, &bk);
+    if (x) have = x;
     if (e->cache_dir[0] && have < np / 2) { // 同 dc_load 的選法（只看檔名與 token 的雜湊，不讀檔）
         DIR *d = opendir(e->cache_dir);
         if (d) {
@@ -1223,24 +1165,12 @@ static int gen_run(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, con
     return fin;
 }
 
-// 非並發：選 slot（共同前綴最長的；太短就用新的 / 最久沒用的）
-static int slot_pick1(sm_engine *e, const int32_t *prompt, int np) {
-    int best = -1, bl = -1;
-    for (int i = 0; i < e->E.nslots; i++) {
-        eng_slot *S = &e->E.slots[i];
-        if (!S->live) continue;
-        const int c = lcp(toks(S), toks_n(S), prompt, np);
-        if (c > bl) { bl = c; best = i; }
-    }
-    if (best >= 0 && (bl >= 1024 || bl >= np / 2)) return best;
-    for (int i = 0; i < e->E.nslots; i++) if (!e->E.slots[i].live) return i;
-    int o = 0;
-    for (int i = 1; i < e->E.nslots; i++) if (e->E.slots[i].used < e->E.slots[o].used) o = i;
-    return o;
-}
-
 int sm_engine_generate_ex(sm_engine *e, const int32_t *prompt, int np, const sm_gen *g, sm_tok_cb cb, void *ctx, sm_gen_stats *st) {
-    if (!e->par) e->cur = slot_pick1(e, prompt, np);
+    if (!e->par) {
+        int c[SM_PAR_MAX];
+        commons(e, prompt, np, 0, c);
+        e->cur = sm_slot_pick(&e->host, c, np);
+    }
     if (e->pset[SM_PAR_MAX]) { // vision：單一對話模式的表給選到的 slot
         sm_img *t = e->pim[e->cur];
         e->pim[e->cur] = e->pim[SM_PAR_MAX];
@@ -1262,45 +1192,17 @@ static eng_slot *par_slot(sm_engine *e, int sid) {
     e->par = true;
     return &e->E.slots[sid];
 }
+sm_slot_meta *sm_host_slot(sm_engine *e, int sid) { eng_slot *S = par_slot(e, sid); return S ? &S->meta : NULL; }
+const int32_t *sm_host_toks(sm_engine *e, int sid) { return toks(&e->E.slots[sid]); }
+void sm_host_snap(sm_engine *e, int sid) { snap_put(e, &e->E.slots[sid]); }
 
 int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, unsigned long long busy) {
     e->par = true;
     const double now = sm_now(), age = env_f("SALMON_SLOT_AGE", 900);
-    int best = -1, bc = -1, bloss = 0;
-    for (int i = 0; i < e->E.nslots; i++) {
-        eng_slot *S = &e->E.slots[i];
-        if (busy >> i & 1) { S->last = now; continue; }
-        if (!S->live) continue;
-        const int c = lcp(toks(S), toks_n(S), prompt, np);
-        int g = 0;
-        for (int k = 0; k < S->nsnap; k++) if (sn_cross(&S->snaps[k]) && S->snaps[k].pos <= c && S->snaps[k].pos <= np - 1 && S->snaps[k].pos > g) g = S->snaps[k].pos;
-        const int keep = snap_keep(S), loss = keep > c ? keep - g : 0;
-        if ((c >= 1024 || c >= np / 2) && loss <= (16384 > c ? 16384 : c) && (c > bc || (c == bc && loss < bloss))) { best = i; bc = c; bloss = loss; }
-    }
-    if (best >= 0) return best;
-    for (int i = 0; i < e->E.nslots; i++) if (!(busy >> i & 1) && !e->E.slots[i].live) return i;
-    double bs = 1e300;
-    for (int i = 0; i < e->E.nslots; i++) {
-        eng_slot *S = &e->E.slots[i];
-        if (busy >> i & 1) continue;
-        const int keep = snap_keep(S), c = lcp(toks(S), toks_n(S), prompt, np);
-        const double loss = keep > c ? keep : 0, rec = 1.0 / (1.0 + (now - S->last) / age), sc = loss * rec;
-        if (sc < bs || (sc == bs && best >= 0 && S->used < e->E.slots[best].used)) { bs = sc; best = i; }
-    }
-    return best;
+    int c[SM_PAR_MAX];
+    commons(e, prompt, np, busy, c);
+    return sm_par_pick(&e->host, c, np, busy, now, age, true);
 }
-
-void sm_engine_par_tag(sm_engine *e, int sid, int id) { eng_slot *S = par_slot(e, sid); if (S) S->tag = id; }
-void sm_engine_par_persist(sm_engine *e, const int *pos, int n) {
-    e->npersist = 0;
-    for (int i = 0; i < n && i < 8; i++) e->persist[e->npersist++] = pos[i];
-    e->npin_at = 0;
-}
-void sm_engine_par_snapat(sm_engine *e, const int *pos, int n) {
-    e->npin_at = 0;
-    for (int i = 0; i < n && i < SM_PAR_SNAPAT_MAX; i++) e->snapat[e->npin_at++] = pos[i];
-}
-int sm_engine_par_copied(sm_engine *e) { return e ? e->xs_n : 0; }
 
 // g = NULL：每段結尾的 logits 拿回 host（lg_h 第 0 列）；否則 prompt 算完時在裝置上取樣第一個 token（*g、*rng；pf_smp）寫到 *tok
 static bool par_prefill_to1(sm_engine *e, int sid, const int32_t *prompt, int np, int chunk, int *done, int *cached, const sm_gen *g,
@@ -1570,17 +1472,6 @@ int sm_engine_par_pfstep(sm_engine *e, sm_pfseg *pf, int P, int budget, double *
 
 int sm_engine_par_pf_max(sm_engine *e) { return eng_pf_tmax(&e->E); }
 
-void sm_engine_par_finish(sm_engine *e, int sid, const int32_t *gen, int ngen) {
-    eng_slot *S = par_slot(e, sid);
-    if (!S || !S->live || (e->nf_bad >> sid & 1)) return;
-    S->last = sm_now();
-    const int np = S->kvlen, fed = S->pos - np;
-    if (fed > 0 && fed <= ngen && !memcmp(toks(S) + np, gen, sizeof(int32_t) * (size_t)fed)) {
-        S->kvlen += fed;
-        snap_put(e, S);
-    }
-}
-
 int sm_engine_par_solo(sm_engine *e, int sid, const int32_t *prompt, int np, const sm_gen *g, sm_tok_cb cb, void *ctx, sm_gen_stats *st) {
     eng_slot *S = par_slot(e, sid);
     if (!S) return SM_FIN_ERROR;
@@ -1678,11 +1569,7 @@ size_t sm_engine_par_need(sm_engine *e, int ntok, int nlive) {
     if (!e) return 0;
     const size_t ch = 512; // eng_kv.c 的 chunk（E_KV_CHUNK 頁）
     const size_t pages = ((size_t)ntok + E_TMAX + ch - 1) / ch * ch / KOPS_KV_PAGE;
-    int ns = E_SNAP_MAX; // 快照的份數上限：同 snap_cap（並發時依同時在用的 slot 數）
-    if (e->par) {
-        if (getenv("SALMON_PAR_SNAPS")) ns = snap_cap(e);
-        else { ns = 24 / (nlive > 0 ? nlive : 1); ns = ns < 4 ? 4 : ns > E_SNAP_MAX ? E_SNAP_MAX : ns; }
-    }
+    const int ns = sm_snap_cap(e->par, nlive); // 快照的份數上限
     // 狀態 + 快照 + 待重放緩衝區（spb，小於一份狀態）
     return pages * eng_kv_page_bytes(&e->E) + eng_df_kv_bytes(e->df, (int)(pages * KOPS_KV_PAGE)) + (size_t)(2 + ns) * E_STATE_BYTES;
 }
@@ -1691,18 +1578,8 @@ size_t sm_engine_par_need(sm_engine *e, int ntok, int nlive) {
 static size_t shrink1(sm_engine *e, eng_slot *S) {
     if (!S->live) return 0;
     const size_t b0 = eng_slot_bytes(S);
-    int keepn = (int)env_f("SALMON_IDLE_SNAPS", 2);
-    keepn = keepn < 1 ? 1 : keepn > E_SNAP_MAX ? E_SNAP_MAX : keepn;
-    for (int i = S->nsnap - 1; i >= 0; i--) if (!sn_cross(&S->snaps[i]) || S->snaps[i].pos > S->kvlen) eng_snap_drop(&e->E, S, i);
-    while (S->nsnap > keepn) {
-        int lp = -1, sh = -1;
-        for (int i = 0; i < S->nsnap; i++) if (S->snaps[i].pin && (lp < 0 || S->snaps[i].pos > S->snaps[lp].pos)) lp = i;
-        for (int i = 0; i < S->nsnap; i++) {
-            if (i == lp && S->nsnap > keepn + 0) { bool longer = false; for (int k = 0; k < S->nsnap; k++) longer |= S->snaps[k].pos > S->snaps[i].pos; if (longer && keepn > 1) continue; }
-            if (sh < 0 || S->snaps[i].pos < S->snaps[sh].pos) sh = i;
-        }
-        eng_snap_drop(&e->E, S, sh);
-    }
+    const int keepn = (int)env_f("SALMON_IDLE_SNAPS", 2);
+    for (int i; (i = sm_snap_shrink(&S->meta, keepn)) >= 0;) eng_snap_drop(&e->E, S, i);
     eng_snap_spare_free(&e->E, S); // 丟掉的快照留下的備用 buffer
     eng_kv_drop(&e->E, S, (S->kvlen > S->pos ? S->kvlen : S->pos) + 24); // 後面沒用到的頁放回頁池
     const size_t b1 = eng_slot_bytes(S);
@@ -1724,14 +1601,7 @@ int sm_engine_par_trim(sm_engine *e, unsigned long long busy, size_t budget, boo
             if (!(busy >> i & 1) && e->E.slots[i].live && now - e->E.slots[i].last > idle) shrink1(e, &e->E.slots[i]);
     int freed = 0;
     while (one ? freed < 1 : sm_engine_par_mem(e) > budget) {
-        int v = -1;
-        double vs = 1e300;
-        for (int i = 0; i < e->E.nslots; i++) {
-            eng_slot *S = &e->E.slots[i];
-            if ((busy >> i & 1) || !S->live || (!e->par && i == e->cur)) continue;
-            const double sc = (double)snap_keep(S) / (1.0 + (now - S->last) / age);
-            if (sc < vs) { vs = sc; v = i; }
-        }
+        const int v = sm_slot_victim(&e->host, busy, e->par ? -1 : e->cur, now, age);
         if (v < 0) break;
         eng_slot *S = &e->E.slots[v];
         const int keep = snap_keep(S);
@@ -1785,21 +1655,6 @@ int sm_engine_par_verify(sm_engine *e) {
     eng_vr_check(&v, lg, sm_now() - t0);
     eng_slot_free(E, S);
     return eng_vr_pending();
-}
-
-bool sm_engine_par_snap(sm_engine *e, int sid) {
-    eng_slot *S = par_slot(e, sid);
-    if (!S || !S->live || (e->nf_bad >> sid & 1) || S->kvlen <= 0 || S->pos != S->kvlen) return false;
-    for (int i = 0; i < S->nsnap; i++) if (S->snaps[i].pos == S->kvlen && sn_cross(&S->snaps[i])) return true;
-    snap_put(e, S);
-    for (int i = 0; i < S->nsnap; i++) if (S->snaps[i].pos == S->kvlen && sn_cross(&S->snaps[i])) return true;
-    return false;
-}
-
-bool sm_engine_par_bad(sm_engine *e, int sid) {
-    if (!e) return false;
-    if (sid < 0) sid = e->cur;
-    return sid < 64 && (e->nf_bad >> sid & 1);
 }
 
 // ---------------------------------------------------------------- 各段的時間（SALMON_KBENCH）：見 eng_bench.c

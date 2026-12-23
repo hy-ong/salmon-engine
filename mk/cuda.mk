@@ -21,7 +21,7 @@ GPU_LOCK ?= $(HOME)/salmon-engine-gpu.lock
 
 .PHONY: all clean test test-model load-bench refcmp q4-verify
 all: $(BUILD)/salmon-serve $(BUILD)/run $(BUILD)/refcmp $(BUILD)/tokcheck $(BUILD)/chatcheck $(BUILD)/chattest $(BUILD)/serve_sched_unit \
-     $(BUILD)/diagcheck $(BUILD)/sysstatcheck $(BUILD)/gpu_smoke $(BUILD)/strataload $(BUILD)/nfcheck $(BUILD)/spec_policy_unit $(BUILD)/spec_suffix_unit
+     $(BUILD)/diagcheck $(BUILD)/sysstatcheck $(BUILD)/gpu_smoke $(BUILD)/strataload $(BUILD)/nfcheck $(BUILD)/eng_slots_unit $(BUILD)/spec_policy_unit $(BUILD)/spec_suffix_unit
 
 $(BUILD) $(BUILD)/obj:
 	mkdir -p $@
@@ -70,6 +70,8 @@ ENGINE := $(O)/engine_cuda.o $(O)/eng_core.o $(O)/eng_kv.o $(O)/eng_bench.o $(O)
 # dashboard.html → 位元組清單（gcc 13 沒有 #embed；serve.c 在有 #embed 的編譯器上直接 #embed）
 $(BUILD)/dashboard_html.inc: src/core/dashboard.html | $(BUILD)
 	od -An -v -tu1 $< | awk '{for (i = 1; i <= NF; i++) printf "%s,", $$i; print ""}' > $@
+# slot 與快照的 metadata、策略（兩個後端共用）
+ENGINE += $(O)/eng_slots.o $(O)/eng_par.o
 
 # ---- 執行檔
 $(BUILD)/salmon-serve: src/core/serve.c src/plat/diag.h src/plat/linux/sysstat.h $(BUILD)/dashboard_html.inc $(ENGINE) $(HDRS)
@@ -108,6 +110,10 @@ $(BUILD)/gpu_smoke: tests/gpu_smoke.c $(CORE) $(O)/gpu_cuda.o src/cuda/gpu.h
 $(BUILD)/nfcheck: tests/nfcheck.c $(O)/eng_nf.o $(KPF_LIB) $(HDRS)
 	$(CC) $(CFLAGS) tests/nfcheck.c $(O)/eng_nf.o $(KPF_LIB) -o $@ $(LDLIBS)
 
+# slot 與快照的策略（純 CPU）
+$(BUILD)/eng_slots_unit: tests/eng_slots_unit.c $(O)/eng_slots.o $(HDRS)
+	$(CC) $(CFLAGS) tests/eng_slots_unit.c $(O)/eng_slots.o -o $@ $(LDCPU)
+
 # 推測解碼的視窗策略、後綴猜測（純 CPU）
 $(BUILD)/spec_policy_unit: tests/spec_policy_unit.c $(O)/spec_policy.o $(HDRS)
 	$(CC) $(CFLAGS) tests/spec_policy_unit.c $(O)/spec_policy.o -o $@ $(LDCPU)
@@ -140,6 +146,7 @@ test: $(BUILD)/pre_test
 	./$(BUILD)/sysstatcheck $(BUILD) 500
 	./$(BUILD)/gpu_smoke
 	./$(BUILD)/nfcheck
+	./$(BUILD)/eng_slots_unit
 	./$(BUILD)/spec_policy_unit
 	./$(BUILD)/spec_suffix_unit
 	PRE_TEST_NO_TIMING=1 ./$(BUILD)/pre_test tests/vis

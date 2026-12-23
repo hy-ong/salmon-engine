@@ -405,7 +405,7 @@ static bool ws_alloc(eng *E) {
 // ---------------------------------------------------------------- slot
 size_t eng_slot_bytes(const eng_slot *s) {
     size_t b = eng_kv_bytes(s) + s->st.size + s->small.size + s->spb.size;
-    for (int i = 0; i < E_SNAP_MAX; i++) b += s->snaps[i].d.size; // 含備用的（eng_snap_drop 留下的）
+    for (int i = 0; i < E_SNAP_MAX; i++) b += s->snapb[i].d.size; // 含備用的（eng_snap_drop 留下的）
     return b;
 }
 
@@ -466,50 +466,48 @@ bool eng_slot_reset(eng *E, eng_slot *s) {
 // 留著 buffer 給下一份用，只有回收記憶體（eng_snap_spare_free：shrink、slot 釋放）時才真的放掉
 bool eng_snap_save(eng *E, eng_slot *s, const void *src, int pos) {
     if (!src && !eng_spec_commit(E, s)) return false; // 並發 MTP：上一輪接受的步數還沒寫回
-    eng_snap *n = &s->snaps[s->nsnap];
+    eng_snap *n = &s->snapb[s->nsnap];
     if (!n->d.dev) {
         if (!sm_dbuf_new(E->g, E_STATE_BYTES, &n->d)) return fail("快照：%s", sm_gpu_error());
         E->snap_bytes += n->d.size;
     }
     CU(cudaMemcpyAsync(n->d.dev, src ? src : s->st.dev, E_STATE_BYTES, cudaMemcpyDeviceToDevice, E->s));
-    n->pos = pos;
     n->t = sm_now();
-    s->nsnap++;
+    s->snaps[s->nsnap++].pos = pos;
     return true;
 }
 // 蓋過第 i 份
 bool eng_snap_store(eng *E, eng_slot *s, int i, const void *src, int pos) {
     if (!src && !eng_spec_commit(E, s)) return false;
-    CU(cudaMemcpyAsync(s->snaps[i].d.dev, src ? src : s->st.dev, E_STATE_BYTES, cudaMemcpyDeviceToDevice, E->s));
+    CU(cudaMemcpyAsync(s->snapb[i].d.dev, src ? src : s->st.dev, E_STATE_BYTES, cudaMemcpyDeviceToDevice, E->s));
     s->snaps[i].pos = pos;
-    s->snaps[i].t = sm_now();
+    s->snapb[i].t = sm_now();
     return true;
 }
 bool eng_snap_restore(eng *E, eng_slot *s, int i) {
-    eng_snap *n = &s->snaps[i];
+    const sm_snap_meta *n = &s->snaps[i];
     if (s->spJ) { KO(kops_spec_clear(E->s, s->sp)); s->spJ = 0; } // 狀態整個換掉：待重放的步數作廢
-    CU(cudaMemcpyAsync(s->st.dev, n->d.dev, E_STATE_BYTES, cudaMemcpyDeviceToDevice, E->s));
+    CU(cudaMemcpyAsync(s->st.dev, s->snapb[i].d.dev, E_STATE_BYTES, cudaMemcpyDeviceToDevice, E->s));
     s->pos = s->vlen = n->pos;
     s->exact = n->exact ? n->pos : -1;
     CU(cudaMemcpyAsync(s->pos_d, &s->pos, 4, cudaMemcpyHostToDevice, E->s));
     if (!eng_hist_upload(E, s, s->pos)) return false;
-    n->t = sm_now();
+    s->snapb[i].t = sm_now();
     return true;
 }
 // 丟掉第 i 份：buffer 移到第 nsnap 格當備用（之後的 eng_snap_save 直接用；第 nsnap 格以後只有 d 有意義）
 void eng_snap_drop(eng *E, eng_slot *s, int i) {
     (void)E;
-    const sm_dbuf d = s->snaps[i].d;
-    memmove(&s->snaps[i], &s->snaps[i + 1], sizeof(eng_snap) * (size_t)(s->nsnap - i - 1));
-    s->nsnap--;
-    memset(&s->snaps[s->nsnap], 0, sizeof(eng_snap));
-    s->snaps[s->nsnap].d = d;
+    const sm_dbuf d = s->snapb[i].d;
+    memmove(&s->snapb[i], &s->snapb[i + 1], sizeof(eng_snap) * (size_t)(s->nsnap - i - 1));
+    sm_snap_rm(&s->meta, i);
+    s->snapb[s->nsnap] = (eng_snap){.d = d};
 }
 // 放掉備用的快照 buffer（第 nsnap 格以後）
 void eng_snap_spare_free(eng *E, eng_slot *s) {
     for (int i = s->nsnap; i < E_SNAP_MAX; i++) {
-        E->snap_bytes -= s->snaps[i].d.size;
-        sm_dbuf_free(E->g, &s->snaps[i].d);
+        E->snap_bytes -= s->snapb[i].d.size;
+        sm_dbuf_free(E->g, &s->snapb[i].d);
     }
 }
 bool eng_state_copy(eng *E, eng_slot *d, const eng_slot *src, const void *state, int upto) {

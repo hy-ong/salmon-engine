@@ -1,0 +1,211 @@
+// eng_slots.c（兩個後端共用的 slot / 快照策略）的單元測試；純 CPU。
+// 編譯：cc -std=c23 -O2 -Wall -Wextra -D_GNU_SOURCE -Isrc -Isrc/core tests/eng_slots_unit.c src/core/eng_slots.c -o build/eng_slots_unit && build/eng_slots_unit
+#include "eng_slots.h"
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
+
+static unsigned long long clk;
+static void add(sm_slot_meta *S, int pos, bool exact, bool pin, int tag) { S->snaps[S->nsnap++] = (sm_snap_meta){pos, tag, exact, pin, ++clk}; }
+
+// ---------------------------------------------------------------- 快照
+static void test_match(void) {
+    const sm_snap_meta x = {.pos = 128, .tag = 7, .exact = true}, odd = {.pos = 130, .tag = 7, .exact = true}, gen = {.pos = 128, .tag = 7};
+    CHECK(sm_snap_cross(&x) && !sm_snap_cross(&odd) && !sm_snap_cross(&gen));
+    CHECK(sm_snap_cont(&odd, 131, 7) && !sm_snap_cont(&odd, 131, 8) && !sm_snap_cont(&odd, 132, 7));
+    const sm_snap_meta none = {.pos = 130, .tag = -1};
+    CHECK(!sm_snap_cont(&none, 131, -1)); // 沒有請求 id 的不算續接
+}
+static void test_cap(void) {
+    unsetenv("SALMON_PAR_SNAPS");
+    CHECK(sm_snap_cap(false, 6) == 8);
+    CHECK(sm_snap_cap(true, 0) == 8 && sm_snap_cap(true, 3) == 8 && sm_snap_cap(true, 4) == 6 && sm_snap_cap(true, 64) == 4);
+    setenv("SALMON_PAR_SNAPS", "2", 1);
+    CHECK(sm_snap_cap(true, 64) == 2 && sm_snap_cap(false, 64) == 8);
+    setenv("SALMON_PAR_SNAPS", "0", 1);
+    CHECK(sm_snap_cap(true, 1) == 1);
+    setenv("SALMON_PAR_SNAPS", "99", 1);
+    CHECK(sm_snap_cap(true, 1) == 8);
+    unsetenv("SALMON_PAR_SNAPS");
+}
+static void test_set(void) {
+    sm_host h = {.clk = 6};
+    sm_slot_meta S = {.live = true, .tag = 3, .nsnap = 2};
+    const int pin[2] = {64, 512};
+    sm_snap_set(&h, &S, 0, 512, true, true, pin, 2);
+    CHECK(S.snaps[0].pos == 512 && S.snaps[0].exact && S.snaps[0].pin && S.snaps[0].tag == 3 && S.snaps[0].age == 7);
+    sm_snap_set(&h, &S, 1, 128, false, false, pin, 2); // 非並發：不記請求 id
+    CHECK(S.snaps[1].pos == 128 && !S.snaps[1].exact && !S.snaps[1].pin && S.snaps[1].tag == -1 && S.snaps[1].age == 8);
+}
+static void test_place(void) {
+    sm_slot_meta S = {.live = true};
+    CHECK(sm_snap_place(&S, 0, true, true, 4) == -1);
+    CHECK(sm_snap_place(&S, 100, true, false, 8) == -1); // 非並發只存跨請求能用的
+    CHECK(sm_snap_place(&S, 100, true, true, 4) == 0 && sm_snap_place(&S, 128, true, false, 8) == 0);
+    add(&S, 64, true, false, 1);
+    add(&S, 128, true, false, 1);
+    CHECK(sm_snap_place(&S, 128, true, true, 4) == 1);   // 同位置：蓋過
+    CHECK(sm_snap_place(&S, 128, false, true, 4) == -1); // 不拿不能跨請求的蓋掉能跨請求的
+    CHECK(sm_snap_place(&S, 200, false, true, 4) == 2);
+    add(&S, 200, false, false, 1);
+    CHECK(sm_snap_place(&S, 300, false, true, 4) == 2);  // 續接用的只留一份
+    CHECK(sm_snap_place(&S, 192, true, true, 4) == 3);
+    CHECK(sm_snap_place(&S, 192, true, true, 3) == 2);   // 滿了：先丟續接用的
+    S.bad = true;
+    CHECK(sm_snap_place(&S, 192, true, true, 4) == -1);
+}
+static void test_evict(void) {
+    sm_slot_meta S = {.live = true};
+    add(&S, 4096, true, false, 1); // 最長的不丟
+    add(&S, 64, true, true, 1);    // pin
+    add(&S, 256, true, false, 1);
+    add(&S, 128, true, false, 1);  // 沒 pin 的裡面最短
+    CHECK(sm_snap_place(&S, 512, true, true, 4) == 3);
+    S.snaps[2].pin = S.snaps[3].pin = true;
+    CHECK(sm_snap_place(&S, 512, true, true, 4) == 1); // 全部 pin：忽略 pin，最短的
+    S.nsnap = 1;
+    CHECK(sm_snap_place(&S, 512, true, true, 1) == 0); // 只能留一份
+}
+static void test_invalidate(void) {
+    sm_slot_meta S = {.live = true, .kvlen = 300};
+    add(&S, 64, true, false, 1);
+    add(&S, 256, true, false, 1);
+    add(&S, 128, true, false, 1);
+    add(&S, 299, false, false, 5);
+    CHECK(sm_snap_after(&S, 128) == 3);
+    sm_snap_rm(&S, 3);
+    CHECK(S.nsnap == 3 && S.snaps[3].pos == 0 && sm_snap_after(&S, 128) == 1);
+    sm_snap_rm(&S, 1); // 後面的往前移
+    CHECK(S.nsnap == 2 && S.snaps[0].pos == 64 && S.snaps[1].pos == 128 && sm_snap_after(&S, 128) == -1);
+    while (sm_snap_after(&S, 0) >= 0) sm_snap_rm(&S, sm_snap_after(&S, 0));
+    CHECK(S.nsnap == 0);
+}
+static void test_best(void) {
+    sm_slot_meta S = {.live = true, .kvlen = 300};
+    CHECK(sm_snap_best(&S, INT_MAX, 400, 5) == -1 && sm_snap_keep(&S, 300) == -1 && sm_snap_keep_pos(&S, 300) == 0);
+    add(&S, 64, true, false, 5);
+    add(&S, 256, true, false, 5);
+    add(&S, 299, false, false, 5);
+    CHECK(sm_snap_best(&S, INT_MAX, 300, 5) == 2);  // 同一個請求的續接
+    CHECK(sm_snap_best(&S, INT_MAX, 300, 6) == 1);  // 別的請求：只能用跨請求的
+    CHECK(sm_snap_best(&S, 200, 300, 5) == 0);      // 共同前綴之後的不能用
+    CHECK(sm_snap_best(&S, INT_MAX, 256, 5) == 0);  // 至少留一個 token 要算
+    CHECK(sm_snap_keep(&S, 300) == 1 && sm_snap_keep_pos(&S, 255) == 64);
+}
+static void test_shrink(void) {
+    sm_slot_meta S = {.live = true, .kvlen = 5000};
+    add(&S, 64, true, true, 1);
+    add(&S, 4096, true, false, 1);
+    add(&S, 4999, false, false, 1);
+    add(&S, 512, true, true, 1);
+    add(&S, 2048, true, false, 1);
+    add(&S, 5120, true, false, 1);            // 比 kvlen 長：不能用
+    const int want[4] = {5, 2, 0, 2};         // 丟到剩最長的 4096 與最長的 pin 512（2048 比 512 長但沒 pin）
+    for (int k = 0; k < 4; k++) {
+        const int i = sm_snap_shrink(&S, 2);
+        CHECK(i == want[k]);
+        if (i < 0) return;
+        sm_snap_rm(&S, i);
+    }
+    CHECK(S.nsnap == 2 && S.snaps[0].pos == 4096 && S.snaps[1].pos == 512 && sm_snap_shrink(&S, 2) == -1);
+    CHECK(sm_snap_shrink(&S, 0) == 1);        // 至少留 1 份；只留 1 份時不管 pin，留最長的
+}
+
+// ---------------------------------------------------------------- slot
+static sm_slot_meta sl[4];
+static sm_host H;
+static void slots(int n) {
+    memset(sl, 0, sizeof sl);
+    H = (sm_host){.nslots = n};
+    for (int i = 0; i < n; i++) sl[i].id = i, H.sv[i] = &sl[i];
+}
+static void test_xs(void) {
+    slots(4);
+    for (int i = 0; i < 3; i++) sl[i].live = true, sl[i].pos = sl[i].kvlen = 2000;
+    CHECK(sm_slots_live(&H) == 3);
+    add(&sl[0], 1984, true, false, 1); // 自己的不算
+    add(&sl[1], 1024, true, false, 1);
+    add(&sl[1], 1536, true, false, 1);
+    add(&sl[2], 1500, false, false, 1);
+    add(&sl[2], 1024, true, false, 1);
+    int bs = -1, bk = -1, c[4] = {0, 1600, 1600, 0};
+    CHECK(sm_xs_find(&H, &sl[0], c, 1800, 0, &bs, &bk) == 1536 && bs == 1 && bk == 1);
+    CHECK(sm_xs_find(&H, &sl[0], c, 1536, 0, &bs, &bk) == 1024 && bs == 1 && bk == 0); // 至少留一個 token；同長取前面的 slot
+    CHECK(sm_xs_find(&H, &sl[0], c, 1800, 1280, &bs, &bk) == 1536); // 剛好多 256
+    CHECK(sm_xs_find(&H, &sl[0], c, 1800, 1344, &bs, &bk) == 0);
+    c[1] = 0; // 不能用（例如圖片表不同）
+    CHECK(sm_xs_find(&H, &sl[0], c, 1800, 0, &bs, &bk) == 1024 && bs == 2 && bk == 1);
+    sl[2].bad = true;
+    CHECK(sm_xs_find(&H, &sl[0], c, 1800, 0, &bs, &bk) == 0);
+}
+static void test_slot_pick(void) {
+    slots(3);
+    CHECK(sm_slot_pick(&H, (int[4]){0}, 100) == 0);
+    sl[0].live = sl[1].live = true;
+    sl[0].used = 5, sl[1].used = 3;
+    CHECK(sm_slot_pick(&H, (int[4]){10, 60}, 100) == 1);      // 共同前綴 ≥ 一半
+    CHECK(sm_slot_pick(&H, (int[4]){1024, 1000}, 9000) == 0); // 或 ≥ 1024
+    CHECK(sm_slot_pick(&H, (int[4]){10, 40}, 100) == 2);      // 太短：沒配置過的
+    sl[2].live = true;
+    sl[2].used = 4;
+    CHECK(sm_slot_pick(&H, (int[4]){10, 20, 40}, 100) == 1);  // 都配置了：最久沒用的
+}
+static void test_par_pick(void) {
+    for (int r = 0; r < 2; r++) {
+        slots(3);
+        CHECK(sm_par_pick(&H, (int[4]){0}, 100, 0, 1000, 900, r) == 0);
+        CHECK(sm_par_pick(&H, (int[4]){0}, 100, 7, 1000, 900, r) == -1 && sl[2].last == 1000); // 都在用
+        for (int i = 0; i < 2; i++) sl[i].live = true, sl[i].kvlen = sl[i].pos = 40000;
+        CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, 0, 1000, 900, r) == 1);
+        CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, 2, 1000, 900, r) == 0);
+        add(&sl[1], 32000, true, false, 1); // 接 700 個會丟掉 32000 個：不選它
+        CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, 0, 1000, 900, r) == 0);
+        add(&sl[1], 640, true, false, 1);
+        CHECK(sm_par_pick(&H, (int[4]){0, 700}, 1200, 0, 1000, 900, r) == 2); // 沒配置過的
+        sl[2].live = true;
+        sl[2].kvlen = 40000;
+        add(&sl[2], 16000, true, false, 1);
+        add(&sl[0], 19200, true, false, 1);
+        sl[0].last = sl[1].last = sl[2].last = 1000;
+        CHECK(sm_par_pick(&H, (int[4]){0}, 1200, 0, 1000, 900, r) == 2); // 丟掉的最少
+        sl[1].last = -2000;
+        CHECK(sm_par_pick(&H, (int[4]){0}, 1200, 0, 1000, 900, r) == 1); // 很久沒用的
+        for (int i = 0; i < 3; i++) sl[i].nsnap = 0, sl[i].used = 9 - (unsigned)i;
+        CHECK(sm_par_pick(&H, (int[4]){0}, 1200, 0, 1000, 900, r) == 2); // 都沒有可丟的：最久沒用的
+    }
+}
+static void test_victim(void) {
+    slots(4);
+    for (int i = 0; i < 3; i++) sl[i].live = true, sl[i].kvlen = 9000, sl[i].last = 1000;
+    add(&sl[0], 6400, true, false, 1);
+    add(&sl[1], 3200, true, false, 1);
+    add(&sl[2], 1280, true, false, 1);
+    CHECK(sm_slot_victim(&H, 0, -1, 1000, 900) == 2);
+    CHECK(sm_slot_victim(&H, 4, -1, 1000, 900) == 1); // 正在用的不放
+    CHECK(sm_slot_victim(&H, 0, 2, 1000, 900) == 1);  // 單一對話目前的不放
+    CHECK(sm_slot_victim(&H, 7, -1, 1000, 900) == -1);
+    sl[0].last = -8000; // 很久沒用：6400 / 11 < 1280
+    CHECK(sm_slot_victim(&H, 0, -1, 1000, 900) == 0);
+}
+
+int main(void) {
+    test_match();
+    test_cap();
+    test_set();
+    test_place();
+    test_evict();
+    test_invalidate();
+    test_best();
+    test_shrink();
+    test_xs();
+    test_slot_pick();
+    test_par_pick();
+    test_victim();
+    if (fails) { fprintf(stderr, "eng_slots_unit：%d 項失敗\n", fails); return 1; }
+    printf("eng_slots_unit OK\n");
+    return 0;
+}
