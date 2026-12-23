@@ -98,7 +98,7 @@ $(BUILD)/chattest: tools/chattest.c $(CHAT) $(TOK) $(HDRS)
 $(BUILD)/diagcheck: tools/diagcheck.c src/plat/diag.h $(CORE)
 	$(CC) $(CFLAGS) -rdynamic tools/diagcheck.c $(CORE) -o $@ $(LDCPU)
 
-$(BUILD)/sysstatcheck: tools/sysstatcheck.c src/plat/linux/sysstat.h $(CORE)
+$(BUILD)/sysstatcheck: tools/sysstatcheck.c src/plat/linux/sysstat.h src/plat/sysstat_common.h $(CORE)
 	$(CC) $(CFLAGS) tools/sysstatcheck.c $(CORE) -o $@ $(LDCPU)
 
 $(BUILD)/gpu_smoke: tests/gpu_smoke.c $(CORE) $(O)/gpu_cuda.o src/cuda/gpu.h
