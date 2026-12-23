@@ -1204,9 +1204,10 @@ static int gen_run1(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, co
             got++;
             if (cb && !cb(ctx, tk)) { fin = SM_FIN_CALLBACK; break; }
             if (got >= g->max_tokens) { fin = SM_FIN_LENGTH; break; }
-            if (g->yield && *g->yield) { fin = SM_FIN_YIELD; break; }
         }
-        if (fin != -100) R->cancel = 1;
+        // 要讓出：裝置這時多半已經餵了最後送出的 token。停下迴圈、把它已經算出的 token 也送完，狀態才會停在最後送出的 token 之前，
+        // 快照（prompt + 已生成 − 1）下一段接得上（sn_cont）；不送的話快照多一個位置，生成的部分要重新 prefill
+        if (fin != -100 || (g->yield && *g->yield)) R->cancel = 1;
         if (R->done && seen >= R->n) break;
         if (fin != -100 && R->done) break;
         spin_wait();
@@ -1222,7 +1223,7 @@ static int gen_run1(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, co
     S->vlen = S->pos;
     S->exact = -1;
     if (bad) { poison(e, S); fin = SM_FIN_ERROR; goto out; }
-    if (fin == -100) fin = S->pos + 2 >= E->max_ctx ? SM_FIN_CTX : SM_FIN_LENGTH;
+    if (fin == -100) fin = g->yield && *g->yield ? SM_FIN_YIELD : S->pos + 2 >= E->max_ctx ? SM_FIN_CTX : SM_FIN_LENGTH;
     rng = sp.rng;
 #undef EMIT
 done:
