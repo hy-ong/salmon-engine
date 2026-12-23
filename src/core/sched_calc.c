@@ -29,6 +29,18 @@ int sm_pf_plan(int s0, int start, int np, int cc, const int *persist, int npersi
     *npin = p;
     return m;
 }
+int sm_pf_seg(int s0, int done, int np, int room, int cc, const int *ck, int nck, int maxmid, int *mid, int *nmid) {
+    int end = done + (room < np - done ? room : np - done), m = 0;
+    if (end < np) end = s0 + (end - s0) / cc * cc;
+    for (int k = 0; k < nck; k++) {
+        const int c = ck[k];
+        if (c <= done || c >= end) continue;
+        if ((c - done) % cc || m == maxmid) { end = c; break; }
+        mid[m++] = c - done;
+    }
+    *nmid = m;
+    return end;
+}
 
 void sm_cost_note(double *cost, int *n, double wall) {
     if ((*n)++ == 1) *cost = wall;

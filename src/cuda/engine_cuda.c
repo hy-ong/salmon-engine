@@ -1507,18 +1507,11 @@ int sm_engine_par_pfstep(sm_engine *e, sm_pfseg *pf, int P, int budget, double *
         eng_slot *S = par_slot(e, pf[i].sid);
         const int d = pf[i].done;
         if (!S || !S->live || d < 0 || d >= pf[i].np || S->pos != d || S->kvlen != d) return -1;
-        const int s0 = e->pf0[S->id];
         for (int k = 0; k < nq; k++) if (q[k].s == S) return -1;
-        int end = d + (budget - T < pf[i].np - d ? budget - T : pf[i].np - d);
-        if (end < pf[i].np) end = s0 + (end - s0) / CK * CK; // 段尾（不是 prompt 結尾時）同檢查點對齊到 s0 起 64 的倍數
-        // 檢查點：段中的由 kpf 順便存（離段首 64 的倍數，每個序列 ≤ E_PF_MID、這段合計 ≤ E_PF_MIDS 個），放不下的在那裡切段
+        // 段中檢查點由 kpf 順便存：每個序列 ≤ E_PF_MID、這段合計 ≤ E_PF_MIDS 個，放不下的在那裡切段
         eng_pfseq sq = {S, pf[i].prompt + d, 0, false, 0, {0}};
-        for (int k = 0; k < e->cbnck[S->id]; k++) {
-            const int c = e->cbck[S->id][k];
-            if (c <= d || c >= end) continue;
-            if ((c - d) % CK || sq.nmid == E_PF_MID || nm + sq.nmid == E_PF_MIDS) { end = c; break; }
-            sq.mid[sq.nmid++] = c - d;
-        }
+        const int end = sm_pf_seg(e->pf0[S->id], d, pf[i].np, budget - T, CK, e->cbck[S->id], e->cbnck[S->id],
+                                  E_PF_MIDS - nm < E_PF_MID ? E_PF_MIDS - nm : E_PF_MID, sq.mid, &sq.nmid);
         if (end <= d) continue;
         sq.n = end - d;
         sq.lg = end == pf[i].np;

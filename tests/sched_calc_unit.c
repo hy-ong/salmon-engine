@@ -97,6 +97,60 @@ static void test_plan(void) {
     CHECK(most == 16); // 4 + persist 8 + snapat 4 都用到過
 }
 
+// ---------------------------------------------------------------- 連續批次的排段
+// engine_cuda.c 的 sm_engine_par_pfstep（E_PF_MID = 4、E_PF_MIDS = 12；nm = 前面的序列用掉幾個）
+static int seg_cuda(int s0, int d, int np, int budget, int T, const int *ck, int nck, int nm, int *mid, int *nmid) {
+    int end = d + (budget - T < np - d ? budget - T : np - d);
+    if (end < np) end = s0 + (end - s0) / CK * CK;
+    *nmid = 0;
+    for (int k = 0; k < nck; k++) {
+        const int c = ck[k];
+        if (c <= d || c >= end) continue;
+        if ((c - d) % CK || *nmid == 4 || nm + *nmid == 12) { end = c; break; }
+        mid[(*nmid)++] = c - d;
+    }
+    return end;
+}
+// eng_metal_par.c 的 sm_engine_par_pfstep（SM_M_MIDS = 4；nbuf = 第幾次配置會失敗）
+static int seg_metal(int s0, int d, int np, int budget, int T, const int *ck, int nck, int nbuf, int *mid, int *nmid) {
+    int end = np < d + budget - T ? np : d + budget - T;
+    if (end < np) end = s0 + (end - s0) / CK * CK;
+    *nmid = 0;
+    if (end <= d) return end;
+    for (int k = 0; k < nck; k++) {
+        if (ck[k] <= d || ck[k] >= end) continue;
+        if (*nmid == 4 || *nmid == nbuf) { end = ck[k]; break; }
+        mid[(*nmid)++] = ck[k] - d;
+    }
+    return end;
+}
+static void test_seg(void) {
+    int cut = 0, full = 0;
+    for (int t = 0; t < 50000; t++) { // 一個 prompt 從還原點一段一段算到完（段界照真的排段前進）
+        const int np = rnd(1, t & 1 ? 1500 : 20000), s0 = rnd(0, np - 1);
+        plan_in in = {.npersist = rnd(0, 8), .npin_at = rnd(0, 4)};
+        for (int i = 0; i < in.npersist; i++) in.persist[i] = rnd(1, np + 200);
+        for (int i = 0; i < in.npin_at; i++) in.snapat[i] = rnd(1, np + 200);
+        plan_out p;
+        p.m = sm_pf_plan(s0, s0, np, CK, in.persist, in.npersist, in.snapat, in.npin_at, p.out, p.persist_a, p.pin, &p.npin);
+        for (int d = s0; d < np;) {
+            const int budget = rnd(1, t & 2 ? 1024 : 8192), T = rnd(0, 3) ? 0 : rnd(0, budget - 1), nm = rnd(0, 12), nbuf = rnd(0, 6);
+            int a[4] = {0}, b[4] = {0}, na, nb;
+            int ea = sm_pf_seg(s0, d, np, budget - T, CK, p.out, p.m, 12 - nm < 4 ? 12 - nm : 4, a, &na);
+            int eb = seg_cuda(s0, d, np, budget, T, p.out, p.m, nm, b, &nb);
+            CHECK(ea == eb && na == nb && !memcmp(a, b, sizeof(int) * (size_t)na));
+            cut += na < 4 && nm + na == 12;
+            ea = sm_pf_seg(s0, d, np, budget - T, CK, p.out, p.m, 4, a, &na);
+            if (ea > d && nbuf < na) { ea = d + a[nbuf]; na = nbuf; } // Metal 的包裝：配置不到就停在那裡
+            eb = seg_metal(s0, d, np, budget, T, p.out, p.m, nbuf, b, &nb);
+            CHECK(ea == eb && (ea <= d || (na == nb && !memcmp(a, b, sizeof(int) * (size_t)na))));
+            full += na == 4;
+            if (ea > d) d = ea;
+        }
+    }
+    CHECK(cut > 0 && full > 0); // 合計上限、每段上限都碰到過
+}
+
 // ---------------------------------------------------------------- 一起 decode 的成本表
 enum { CMAX = 72 };
 static void note_old(double *cost, int *cost_n, double wall) { // 兩個後端相同
@@ -151,6 +205,7 @@ static void test_cost(void) {
 
 int main(void) {
     test_plan();
+    test_seg();
     test_cost();
     if (fails) { fprintf(stderr, "sched_calc_unit：%d 項失敗\n", fails); return 1; }
     printf("sched_calc_unit OK\n");

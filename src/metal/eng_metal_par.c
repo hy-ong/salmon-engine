@@ -256,18 +256,14 @@ int sm_engine_par_pfstep(sm_engine *e, sm_pfseg *pf, int P, int budget, double *
         sm_pfseg *g = &pf[i];
         sm_mslot *S = e->slots[g->sid];
         const par_plan *p = &e->par->plan[g->sid];
-        const int d = g->done, s0 = e->par->pf0[g->sid];
-        int end = imin(g->np, d + budget - T);
-        if (end < g->np) end = s0 + (end - s0) / SM_M_CK * SM_M_CK;
-        if (end <= d) continue;
+        const int d = g->done;
         sm_mseq *z = &q[nq];
         *z = (sm_mseq){.s = S, .tok = g->prompt + d};
-        for (int k = 0; k < p->nck; k++) { // 段中檢查點由 GPU 順便存；份數滿了或配置不到就停在那裡
-            if (p->ck[k] <= d || p->ck[k] >= end) continue;
-            if (z->nmid == SM_M_MIDS || !sm_buf_new(e->E->g, SM_M_STBYTES, &mb[nq][z->nmid])) { end = p->ck[k]; break; }
-            z->mid[z->nmid] = p->ck[k] - d;
-            z->midst[z->nmid] = &mb[nq][z->nmid];
-            z->nmid++;
+        int end = sm_pf_seg(e->par->pf0[g->sid], d, g->np, budget - T, SM_M_CK, p->ck, p->nck, SM_M_MIDS, z->mid, &z->nmid);
+        if (end <= d) continue;
+        for (int k = 0; k < z->nmid; k++) { // 段中檢查點由 GPU 順便存；配置不到就停在那裡
+            if (!sm_buf_new(e->E->g, SM_M_STBYTES, &mb[nq][k])) { end = d + z->mid[k]; z->nmid = k; break; }
+            z->midst[k] = &mb[nq][k];
         }
         z->n = end - d;
         ex[nq] = S->exact == d;
