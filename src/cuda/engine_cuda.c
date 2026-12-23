@@ -10,13 +10,11 @@
 #include "eng_vis.h"
 #include "plat.h"
 #include "sched_calc.h"
-#include <dirent.h>
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
-#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <utime.h>
@@ -847,7 +845,7 @@ static int restore(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
         if (k0 - g >= evict_min()) {
             const uint64_t h = tok_hash(toks(S), k0);
             char path[1400];
-            snprintf(path, sizeof path, "%s/%016llx_%08x_%d.qwc", e->cache_dir, (unsigned long long)h, qwc_fp(e), k0);
+            sm_dc_path(e->cache_dir, h, qwc_fp(e), k0, ".qwc", path, sizeof path);
             if (access(path, F_OK)) {
                 dc_add(e, SM_DC_TAKEOVER_LOST, 1);
                 dc_lost_put(e, h, k0, 't');
@@ -918,20 +916,8 @@ int sm_engine_par_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
     const int x = sm_xs_find(&e->host, &S->meta, c, np, have, &bs, &bk);
     if (x) have = x;
     if (e->cache_dir[0] && have < np / 2) { // 同 dc_load 的選法（只看檔名與 token 的雜湊，不讀檔）
-        DIR *d = opendir(e->cache_dir);
-        if (d) {
-            const uint32_t fp = qwc_fp(e);
-            for (struct dirent *de; (de = readdir(d));) {
-                unsigned long long h;
-                unsigned f;
-                int len;
-                if (sscanf(de->d_name, "%16llx_%8x_%d.qwc", &h, &f, &len) != 3 || f != fp || len <= have || len > np - 1 || len % CK) continue;
-                const size_t l = strlen(de->d_name);
-                if (l < 4 || strcmp(de->d_name + l - 4, ".qwc") || tok_hash(prompt, len) != h) continue;
-                have = len;
-            }
-            closedir(d);
-        }
+        const int f = dc_find(e, prompt, np, have, NULL, 0, false);
+        if (f) have = f;
     }
     return have;
 }
