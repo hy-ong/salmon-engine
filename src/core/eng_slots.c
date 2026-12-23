@@ -41,6 +41,11 @@ int sm_snap_place(const sm_slot_meta *S, int pos, bool exact, bool par, int cap)
     return at < 0 ? 0 : at;
 }
 
+void sm_snap_set(sm_host *h, sm_slot_meta *S, int i, int pos, bool exact, bool par, const int *pin, int npin) {
+    bool p = false;
+    for (int k = 0; k < npin; k++) p |= pin[k] == pos;
+    S->snaps[i] = (sm_snap_meta){.pos = pos, .tag = par ? S->tag : -1, .exact = exact, .pin = p, .age = ++h->clk};
+}
 void sm_snap_rm(sm_slot_meta *S, int i) {
     memmove(&S->snaps[i], &S->snaps[i + 1], sizeof S->snaps[0] * (size_t)(S->nsnap - i - 1));
     S->snaps[--S->nsnap] = (sm_snap_meta){0};

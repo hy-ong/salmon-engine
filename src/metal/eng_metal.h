@@ -9,6 +9,7 @@
 #include "eng_slots.h"
 #include "engine.h"
 #include "gpu.h"
+#include <stddef.h>
 
 enum {
     SM_M_SBYTES = SM_LIN_VH * SM_LIN_DK * SM_LIN_DV * 4, // 一層 DeltaNet 的 S（FP32）
@@ -170,6 +171,7 @@ struct sm_engine {
     long long dcs[SM_DC_NSTAT];
     struct sm_mpar *par;
 };
+_Static_assert(offsetof(struct sm_engine, host) == 0, "eng_par.c 把 sm_engine * 當成 sm_host *");
 void sm_mpar_free(struct sm_mpar *p); // sm_engine_close 在 par 不是 NULL 時呼叫
 
 // ---------------------------------------------------------------- eng_cache.c（規則同 CUDA：engine_cuda.c 的 snap_* / dc_* / xs_copy / restore / pf_plan）

@@ -29,10 +29,6 @@ void sm_mc_commons(const sm_engine *e, const int32_t *prompt, int np, unsigned l
 }
 
 // ================================================================ 快照（判定、份數、淘汰、挑選在 src/core/eng_slots.c 的 sm_snap_*）
-static bool is_pin(const sm_engine *e, int pos) {
-    for (int i = 0; i < e->npin; i++) if (e->pin[i] == pos) return true;
-    return false;
-}
 static void snap_drop(sm_mslot *S, int i) {
     sm_buf_free(&S->snapb[i]);
     S->snaps[i] = S->snaps[--S->nsnap];
@@ -56,17 +52,12 @@ static void snap_put(sm_engine *e, sm_mslot *S, sm_buf *own, int pos, bool exact
         if (!own && !sm_buf_new(e->E->g, SM_M_STBYTES, &S->snapb[at])) { fprintf(stderr, "[engine] 快照：配置失敗\n"); return; }
         S->nsnap++;
     }
-    sm_snap_meta *n = &S->snaps[at];
     if (own) {
         sm_buf_free(&S->snapb[at]);
         S->snapb[at] = *own;
         *own = (sm_buf){0};
     } else memcpy(S->snapb[at].ptr, S->st.ptr, SM_M_STBYTES);
-    n->pos = pos;
-    n->exact = exact;
-    n->pin = is_pin(e, pos);
-    n->tag = e->par_on ? S->tag : -1;
-    n->age = ++e->clk;
+    sm_snap_set(&e->host, &S->meta, at, pos, exact, e->par_on, e->pin, e->npin);
 }
 void sm_mc_snap(sm_engine *e, sm_mslot *S) { snap_put(e, S, NULL, S->pos, S->exact == S->pos); }
 static int snap_best(const sm_mslot *S, int np, int tag) { return sm_snap_best(&S->meta, INT_MAX, np, tag); }

@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -65,6 +66,7 @@ struct sm_engine {
     bool pset[SM_PAR_MAX + 1];
     eng_vis *vis; // 圖片 → embedding（eng_vis.c；第一次用到 sm_engine_vis_* 時建立）
 };
+_Static_assert(offsetof(struct sm_engine, host) == 0, "eng_par.c 把 sm_engine * 當成 sm_host *");
 
 static const char NOT_IMPL[] = "CUDA engine: not supported";
 static void note(const char *what) { // 每種呼叫第一次失敗時寫一行（不洗版）
@@ -393,10 +395,6 @@ static void commons(const sm_engine *e, const int32_t *prompt, int np, unsigned 
         c[i] = !S->live || (skip >> i & 1) ? 0 : lcp(toks(S), toks_n(S), prompt, np);
     }
 }
-static bool is_pin(sm_engine *e, int pos) {
-    for (int i = 0; i < e->pp.npin; i++) if (e->pp.pin[i] == pos) return true;
-    return false;
-}
 // 狀態 src（位置 pos；src = NULL 是目前狀態、pos = S->pos）存成快照（policy 同 v1.8.0 snap_save_k）。
 // exact：src 與從 0 開始的 prefill 逐位元相同
 static void snap_put_at(sm_engine *e, eng_slot *S, const void *src, int pos, bool exact) {
@@ -404,11 +402,7 @@ static void snap_put_at(sm_engine *e, eng_slot *S, const void *src, int pos, boo
     const int at = sm_snap_place(&S->meta, pos, exact, e->par, sm_snap_cap(e->par, sm_slots_live(&e->host)));
     if (at < 0) return;
     if (!(at == S->nsnap ? eng_snap_save(E, S, src, pos) : eng_snap_store(E, S, at, src, pos))) { note("snapshot"); return; }
-    sm_snap_meta *n = &S->snaps[at];
-    n->exact = exact;
-    n->pin = is_pin(e, pos);
-    n->tag = e->par ? S->tag : -1;
-    n->age = ++e->clk;
+    sm_snap_set(&e->host, &S->meta, at, pos, exact, e->par, e->pp.pin, e->pp.npin);
 }
 static void snap_put(sm_engine *e, eng_slot *S) { snap_put_at(e, S, NULL, S->pos, S->exact == S->pos); }
 static void snap_inval(sm_engine *e, eng_slot *S, int common) { // 比共同前綴長的快照都不能用
@@ -953,8 +947,7 @@ static int restore(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
     }
     if (e->cache_dir[0]) { // 這個 slot 原本的狀態超過共同前綴的部分下面就丟掉了：SSD 也沒有那個檔時寫一行、記進 dc_lost（只用在 log）
         const int k0 = snap_keep(S);
-        int g = 0;
-        for (int k = 0; k < S->nsnap; k++) if (sn_cross(&S->snaps[k]) && S->snaps[k].pos <= common && S->snaps[k].pos > g) g = S->snaps[k].pos;
+        const int g = sm_snap_keep_pos(&S->meta, common);
         if (k0 - g >= evict_min()) {
             const uint64_t h = tok_hash(toks(S), k0);
             char path[1400];
@@ -1218,6 +1211,7 @@ static eng_slot *par_slot(sm_engine *e, int sid) {
     e->par = true;
     return &e->E.slots[sid];
 }
+sm_slot_meta *sm_host_slot(sm_engine *e, int sid) { eng_slot *S = par_slot(e, sid); return S ? &S->meta : NULL; }
 
 int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, unsigned long long busy) {
     e->par = true;
@@ -1226,18 +1220,6 @@ int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, unsigned lon
     commons(e, prompt, np, busy, c);
     return sm_par_pick(&e->host, c, np, busy, now, age, true);
 }
-
-void sm_engine_par_tag(sm_engine *e, int sid, int id) { eng_slot *S = par_slot(e, sid); if (S) S->tag = id; }
-void sm_engine_par_persist(sm_engine *e, const int *pos, int n) {
-    e->npersist = 0;
-    for (int i = 0; i < n && i < 8; i++) e->persist[e->npersist++] = pos[i];
-    e->npin_at = 0;
-}
-void sm_engine_par_snapat(sm_engine *e, const int *pos, int n) {
-    e->npin_at = 0;
-    for (int i = 0; i < n && i < SM_PAR_SNAPAT_MAX; i++) e->snapat[e->npin_at++] = pos[i];
-}
-int sm_engine_par_copied(sm_engine *e) { return e ? e->xs_n : 0; }
 
 // g = NULL：每段結尾的 logits 拿回 host（lg_h 第 0 列）；否則 prompt 算完時在裝置上取樣第一個 token（*g、*rng；pf_smp）寫到 *tok
 static bool par_prefill_to1(sm_engine *e, int sid, const int32_t *prompt, int np, int chunk, int *done, int *cached, const sm_gen *g,

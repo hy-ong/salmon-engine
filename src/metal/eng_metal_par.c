@@ -41,6 +41,7 @@ static sm_mslot *par_slot(sm_engine *e, int sid) {
     e->par_on = true;
     return e->slots[sid];
 }
+sm_slot_meta *sm_host_slot(sm_engine *e, int sid) { sm_mslot *S = par_slot(e, sid); return S ? &S->meta : NULL; }
 static int keep_of(const sm_mslot *S) { return sm_snap_keep_pos(&S->meta, S->kvlen); }
 
 // ---------------------------------------------------------------- 選 slot 與設定
@@ -52,16 +53,6 @@ int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, unsigned lon
     sm_mc_commons(e, prompt, np, busy, c);
     return sm_par_pick(&e->host, c, np, busy, now, age, false);
 }
-void sm_engine_par_tag(sm_engine *e, int sid, int id) { sm_mslot *S = par_slot(e, sid); if (S) S->tag = id; }
-void sm_engine_par_persist(sm_engine *e, const int *pos, int n) {
-    e->npersist = e->npin_at = 0;
-    for (int i = 0; i < n && i < 8; i++) e->persist[e->npersist++] = pos[i];
-}
-void sm_engine_par_snapat(sm_engine *e, const int *pos, int n) {
-    e->npin_at = 0;
-    for (int i = 0; i < n && i < SM_PAR_SNAPAT_MAX; i++) e->snapat[e->npin_at++] = pos[i];
-}
-int sm_engine_par_copied(sm_engine *e) { return e ? e->xs_n : 0; }
 int sm_engine_par_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
     return e && sid >= 0 && sid < e->nslots && np > 1 ? sm_mc_have(e, sid, prompt, np) : 0;
 }

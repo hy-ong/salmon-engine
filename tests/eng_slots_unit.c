@@ -32,6 +32,15 @@ static void test_cap(void) {
     CHECK(sm_snap_cap(true, 1) == 8);
     unsetenv("SALMON_PAR_SNAPS");
 }
+static void test_set(void) {
+    sm_host h = {.clk = 6};
+    sm_slot_meta S = {.live = true, .tag = 3, .nsnap = 2};
+    const int pin[2] = {64, 512};
+    sm_snap_set(&h, &S, 0, 512, true, true, pin, 2);
+    CHECK(S.snaps[0].pos == 512 && S.snaps[0].exact && S.snaps[0].pin && S.snaps[0].tag == 3 && S.snaps[0].age == 7);
+    sm_snap_set(&h, &S, 1, 128, false, false, pin, 2); // 非並發：不記請求 id
+    CHECK(S.snaps[1].pos == 128 && !S.snaps[1].exact && !S.snaps[1].pin && S.snaps[1].tag == -1 && S.snaps[1].age == 8);
+}
 static void test_place(void) {
     sm_slot_meta S = {.live = true};
     CHECK(sm_snap_place(&S, 0, true, true, 4) == -1);
@@ -155,6 +164,7 @@ static void test_par_pick(void) {
 int main(void) {
     test_match();
     test_cap();
+    test_set();
     test_place();
     test_evict();
     test_invalidate();

@@ -54,6 +54,8 @@ bool sm_snap_cont(const sm_snap_meta *n, int np, int tag);   // 同一個請求�
 int sm_snap_cap(bool par, int nlive);
 // 位置 pos 的狀態要存到第幾份：−1 = 不存、S->nsnap = 新的一份、其他 = 蓋過那一份。cap：sm_snap_cap
 int sm_snap_place(const sm_slot_meta *S, int pos, bool exact, bool par, int cap);
+// 第 i 份存好了位置 pos 的狀態：寫 metadata。pin[0 … npin) = 這個 prompt 的 persist / snapat 位置
+void sm_snap_set(sm_host *h, sm_slot_meta *S, int i, int pos, bool exact, bool par, const int *pin, int npin);
 void sm_snap_rm(sm_slot_meta *S, int i);                     // 丟掉第 i 份的 metadata，後面的往前移（buffer 由後端照同樣的順序搬）
 int sm_snap_after(const sm_slot_meta *S, int common);        // 編號最大的、位置 > common 的（不能再用，後端一份份丟），−1 = 沒有
 int sm_snap_best(const sm_slot_meta *S, int common, int np, int tag); // 位置 ≤ common、這個 prompt 能接的最長的，−1 = 沒有
@@ -71,3 +73,6 @@ int sm_slot_pick(const sm_host *h, const int *c, int np);
 // 會丟掉的狀態 × 近期度最小的（age 秒為單位，同分取最久沒用的）。正在用的 slot 順便把 last 記成 now。
 // recip：近期度先取倒數再乘（CUDA）；否則直接除（Metal）。兩種只差最後一位的捨入，各自照原本的
 int sm_par_pick(sm_host *h, const int *c, int np, unsigned long long busy, double now, double age, bool recip);
+
+// ---------------------------------------------------------------- 後端提供給 eng_par.c 的（SM_HOST 必須是 struct sm_engine 的第一個成員）
+sm_slot_meta *sm_host_slot(sm_engine *e, int sid); // 進並發模式；NULL = 沒有這個 slot

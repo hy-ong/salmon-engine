@@ -71,7 +71,7 @@ ENGINE := $(O)/engine_cuda.o $(O)/eng_core.o $(O)/eng_kv.o $(O)/eng_bench.o $(O)
 $(BUILD)/dashboard_html.inc: src/core/dashboard.html | $(BUILD)
 	od -An -v -tu1 $< | awk '{for (i = 1; i <= NF; i++) printf "%s,", $$i; print ""}' > $@
 # slot 與快照的 metadata、策略（兩個後端共用）
-ENGINE += $(O)/eng_slots.o
+ENGINE += $(O)/eng_slots.o $(O)/eng_par.o
 
 # ---- 執行檔
 $(BUILD)/salmon-serve: src/core/serve.c src/plat/diag.h src/plat/linux/sysstat.h $(BUILD)/dashboard_html.inc $(ENGINE) $(HDRS)
