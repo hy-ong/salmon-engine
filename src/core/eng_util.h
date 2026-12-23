@@ -12,12 +12,6 @@ static inline int lcp(const int32_t *a, int na, const int32_t *b, int nb) {
     while (i < n && a[i] == b[i]) i++;
     return i;
 }
-// token 序列的 FNV-1a 64（一次一個 token；SSD 快取的檔名）
-static inline uint64_t tok_hash(const int32_t *t, int n) {
-    uint64_t h = 1469598103934665603ull;
-    for (int i = 0; i < n; i++) h = (h ^ (uint32_t)t[i]) * 1099511628211ull;
-    return h;
-}
 static inline bool is_stop(const sm_gen *g, int32_t t) {
     for (int i = 0; i < g->nstop; i++) if (g->stop[i] == t) return true;
     return false;

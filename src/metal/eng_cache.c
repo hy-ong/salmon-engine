@@ -106,6 +106,11 @@ void sm_mc_poison(sm_engine *e, sm_mslot *S) {
 
 // ================================================================ SSD（<token 雜湊>_<指紋>_<長度>.smc：檔頭、token、遞迴狀態、每層的 K、V、rawk、kblk）
 typedef struct { char magic[4]; uint32_t len, fp, pad; uint64_t hash; } smc_hdr;
+static uint64_t tok_hash(const int32_t *t, int n) {
+    uint64_t h = 1469598103934665603ull;
+    for (int i = 0; i < n; i++) h = (h ^ (uint32_t)t[i]) * 1099511628211ull;
+    return h;
+}
 // 模型身分：主檔大小 + 檔頭（metadata 與 tensor 表）的 FNV-1a（同 CUDA 的 fp_model_gguf）
 bool sm_mc_open(sm_engine *e, char *err, size_t errlen) {
     const sm_gguf *g = e->E->m->gg;

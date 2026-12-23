@@ -469,6 +469,11 @@ static int img_lcp(const sm_img *a, int na, const sm_img *b, int nb, int c) {
 // QWC4（狀態存 BF16 的試作，7701eb4）、QWC2（Qwen3.8）排列不同，都不讀）
 _Static_assert(sizeof(kops_gdn_st) == 4, "SSD 快取把整個遞迴狀態當 FP32 檢查有限值（kops.h 的 kops_gdn_st）");
 typedef struct { char magic[4]; uint32_t len, last_eos, fp; uint64_t hash; } qwc_hdr;
+static uint64_t tok_hash(const int32_t *t, int n) {
+    uint64_t h = 1469598103934665603ull;
+    for (int i = 0; i < n; i++) h = (h ^ (uint32_t)t[i]) * 1099511628211ull;
+    return h;
+}
 static uint32_t qwc_fp(const sm_engine *e) { // 狀態由模型與 prefill 的格式決定（逐位元），不同的檔不能混用
     char s[2048];
     // pf=tc：prefill 一律是 kpf（字串照舊，現有的檔還能讀；以前借 decode forward 算的 prefill 是 pf=dec，指紋不同、不會讀到）。
