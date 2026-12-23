@@ -1018,10 +1018,15 @@ static int restore(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
     bool ext = false; // 快照從別處換進來了（xs_copy、SSD）
     if (!no_reuse && e->par) {
         const int x = xs_copy(e, S, prompt, np, have);
-        if (x > 0) { ext = true; e->xs_n = x; b = snap_best(S, np, tag); have = b >= 0 ? S->snaps[b].pos : 0; eng_vr_note(S->id, "xs_copy %d; ", x); }
+        if (x > 0) { ext = true; e->xs_n = x; eng_vr_note(S->id, "xs_copy %d; ", x); }
+        b = snap_best(S, np, tag); // 複製失敗時快照也已經全部丟掉：之前選的編號不能再用
+        have = b >= 0 ? S->snaps[b].pos : 0;
     }
     if (!no_reuse && e->cache_dir[0] && have < np / 2) {
-        if (dc_load(e, S, prompt, np, have) > 0) { ext = true; b = snap_best(S, np, tag); have = b >= 0 ? S->snaps[b].pos : 0; eng_vr_note(S->id, "SSD %d; ", have); }
+        const bool ld = dc_load(e, S, prompt, np, have) > 0;
+        b = snap_best(S, np, tag); // 讀到一半失敗時快照也已經全部丟掉
+        have = b >= 0 ? S->snaps[b].pos : 0;
+        if (ld) { ext = true; eng_vr_note(S->id, "SSD %d; ", have); }
     } else if (!no_reuse && e->cache_dir[0] && have < np - 1) { // 已有的 ≥ prompt 的一半，不查 SSD：SSD 有更長的檔時寫一行（只用在 log）
         char bp[1400];
         const int f = dc_find(e, prompt, np, have, bp, sizeof bp, false);
