@@ -124,7 +124,8 @@ static int decode_loop(sm_engine *e, sm_mslot *S, int32_t t, const sm_gen *g, sm
         if (nx) sm_meng_dec_run(E, S, nx, t);
         if (out) out[*got] = t;
         ++*got;
-        int fin = cb && !cb(ctx, t) ? SM_FIN_CALLBACK : *got >= g->max_tokens ? SM_FIN_LENGTH : yl || (g->yield && *g->yield) ? SM_FIN_YIELD : -100;
+        // cb 裡才要求讓出（serve 的 solo_cb）：t 已經餵了，這時停下快照會多一個位置、接不上；再走一輪，由上面的 yl 停
+        int fin = cb && !cb(ctx, t) ? SM_FIN_CALLBACK : *got >= g->max_tokens ? SM_FIN_LENGTH : yl ? SM_FIN_YIELD : -100;
         if (fin == -100 && !nx) fin = SM_FIN_CTX;
         if (fin != -100) {
             if (nx && !sm_meng_dec_wait(E, S, nx)) return SM_FIN_ERROR;
