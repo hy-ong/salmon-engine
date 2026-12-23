@@ -347,17 +347,13 @@ int sm_engine_df_test(sm_engine *e, const float *feats, const int32_t *toks, int
     if (!D) { fprintf(stderr, "沒有載入 DFlash2\n"); return 1; }
     return eng_df_test(D, &e->E, feats, toks, n, npr);
 }
-const void *sm_engine_trace_vb(sm_engine *e, const int32_t *toks, int k) { (void)e; (void)toks; (void)k; return NULL; }
 const void *sm_engine_trace_buf(sm_engine *e, int tok) { (void)tok; return e ? e->trace_h : NULL; } // eng_trace（eng_core.h）的 host 複本
 const float *sm_engine_par_vstep(sm_engine *e, const int *sids, const int *n, const int32_t *toks, int B, double *gpu_ms) {
     (void)e; (void)sids; (void)n; (void)toks; (void)B;
     if (gpu_ms) *gpu_ms = 0;
     return NULL;
 }
-int sm_engine_par_vaccept(sm_engine *e, const int *acc, const int32_t *nx) { (void)e; (void)acc; (void)nx; return -1; }
 int sm_engine_par_vdraft(sm_engine *e, const int *sids, const int32_t *anchors, int B) { (void)e; (void)sids; (void)anchors; (void)B; return -1; }
-void sm_engine_par_keepdf(sm_engine *e, bool on) { (void)e; (void)on; }
-int sm_engine_par_draft(sm_engine *e, int sid, int32_t *dr, float *pr) { (void)e; (void)sid; (void)dr; (void)pr; return 0; }
 
 void sm_engine_reset(sm_engine *e) { if (e) eng_slot_reset(&e->E, cur(e)); }
 int sm_engine_pos(const sm_engine *e) { return e ? e->E.slots[e->cur].pos : 0; }

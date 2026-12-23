@@ -88,7 +88,6 @@ int sm_engine_par_copied(sm_engine *e) { return e ? e->xs_n : 0; }
 int sm_engine_par_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
     return e && sid >= 0 && sid < e->nslots && np > 1 ? sm_mc_have(e, sid, prompt, np) : 0;
 }
-void sm_engine_par_keepdf(sm_engine *e, bool on) { (void)e; (void)on; } // DFlash2 的上下文：沒有 drafter
 
 // ---------------------------------------------------------------- 一個 prompt
 static void drop(sm_mslot *S) { // forward 失敗（不是 NaN）：遞迴狀態可能只更新了一半，整個 slot 從頭來
