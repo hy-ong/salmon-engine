@@ -42,12 +42,7 @@ static sm_mslot *par_slot(sm_engine *e, int sid) {
     return e->slots[sid];
 }
 static int common(const sm_mslot *S, const int32_t *prompt, int np) { return S->live ? sm_mc_lcp(sm_mslot_toks(S), S->kvlen, prompt, np) : 0; }
-static int cross_max(const sm_mslot *S, int lim) { // 最長的跨請求快照（≤ lim；0 = 沒有）
-    int k = 0;
-    for (int i = 0; i < S->nsnap; i++) if (sm_mc_cross(&S->snaps[i]) && S->snaps[i].pos <= lim) k = imax(k, S->snaps[i].pos);
-    return k;
-}
-static int keep_of(const sm_mslot *S) { return cross_max(S, S->kvlen); }
+static int keep_of(const sm_mslot *S) { return sm_snap_keep_pos(&S->meta, S->kvlen); }
 
 // ---------------------------------------------------------------- 選 slot 與設定
 int sm_engine_par_slots(sm_engine *e) { return e ? e->nslots : 0; }
@@ -60,7 +55,7 @@ int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, unsigned lon
         if (busy >> i & 1) { S->last = now; continue; }
         if (!S->live) continue;
         const int c = common(S, prompt, np), keep = keep_of(S);
-        const int loss = keep > c ? keep - cross_max(S, imin(c, np - 1)) : 0;
+        const int loss = keep > c ? keep - sm_snap_keep_pos(&S->meta, imin(c, np - 1)) : 0;
         if ((c >= 1024 || c >= np / 2) && loss <= imax(16384, c) && (c > bc || (c == bc && loss < bloss))) { best = i; bc = c; bloss = loss; }
     }
     if (best >= 0) return best;
@@ -401,7 +396,7 @@ static size_t shrink1(sm_engine *e, sm_mslot *S) { // 快照只留最長的幾�
     if (!S->live) return 0;
     const size_t b0 = sm_mslot_used(S);
     const int keepn = imax(1, imin((int)env_f("SALMON_IDLE_SNAPS", 2), SM_M_SNAPS));
-    for (int i = S->nsnap - 1; i >= 0; i--) if (!sm_mc_cross(&S->snaps[i]) || S->snaps[i].pos > S->kvlen) snap_free(S, i);
+    for (int i = S->nsnap - 1; i >= 0; i--) if (!sm_snap_cross(&S->snaps[i]) || S->snaps[i].pos > S->kvlen) snap_free(S, i);
     while (S->nsnap > keepn) {
         int lp = -1, lon = 0, sh = -1; // 最長的 pin、最長的、要丟的
         for (int i = 0; i < S->nsnap; i++) {

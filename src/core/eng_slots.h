@@ -34,5 +34,15 @@ typedef struct sm_snap_meta {
 typedef struct sm_slot_meta { SM_SLOT_META_FIELDS } sm_slot_meta;
 #define SM_SLOT_META union { sm_slot_meta meta; struct { SM_SLOT_META_FIELDS }; }
 
-// 丟掉第 i 份的 metadata，後面的往前移（buffer 由後端照同樣的順序搬）
-void sm_snap_rm(sm_slot_meta *S, int i);
+// ---------------------------------------------------------------- 快照（只看 metadata；buffer 的複製、配置、釋放由後端做）
+bool sm_snap_cross(const sm_snap_meta *n);                   // 跨請求能用（exact、SM_META_CK 的倍數）
+bool sm_snap_cont(const sm_snap_meta *n, int np, int tag);   // 同一個請求的續接：停在 prompt 的最後一個 token 之前
+// 一個 slot 最多留幾份：非並發是 SM_META_SNAPS；並發依在用的 slot 數 nlive（SALMON_PAR_SNAPS 可以指定）
+int sm_snap_cap(bool par, int nlive);
+// 位置 pos 的狀態要存到第幾份：−1 = 不存、S->nsnap = 新的一份、其他 = 蓋過那一份。cap：sm_snap_cap
+int sm_snap_place(const sm_slot_meta *S, int pos, bool exact, bool par, int cap);
+void sm_snap_rm(sm_slot_meta *S, int i);                     // 丟掉第 i 份的 metadata，後面的往前移（buffer 由後端照同樣的順序搬）
+int sm_snap_after(const sm_slot_meta *S, int common);        // 編號最大的、位置 > common 的（不能再用，後端一份份丟），−1 = 沒有
+int sm_snap_best(const sm_slot_meta *S, int common, int np, int tag); // 位置 ≤ common、這個 prompt 能接的最長的，−1 = 沒有
+int sm_snap_keep(const sm_slot_meta *S, int lim);            // 位置 ≤ lim 最長的跨請求快照，−1 = 沒有
+int sm_snap_keep_pos(const sm_slot_meta *S, int lim);        // 同上，回傳位置（0 = 沒有）

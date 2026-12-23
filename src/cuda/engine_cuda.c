@@ -383,19 +383,16 @@ static int lcp(const int32_t *a, int na, const int32_t *b, int nb) {
     while (i < n && a[i] == b[i]) i++;
     return i;
 }
-static bool sn_cross(const sm_snap_meta *n) { return n->pos > 0 && n->exact && n->pos % CK == 0; }
-static bool sn_cont(const sm_snap_meta *n, int np, int tag) { return tag >= 0 && n->tag == tag && n->pos == np - 1; }
-static bool sn_ok(const sm_snap_meta *n, int np, int tag) { return n->pos > 0 && n->pos <= np - 1 && (sn_cross(n) || sn_cont(n, np, tag)); }
+// 快照的判定、份數、淘汰、挑選在 src/core/eng_slots.c（sm_snap_*）
+static bool sn_cross(const sm_snap_meta *n) { return sm_snap_cross(n); }
+static bool sn_cont(const sm_snap_meta *n, int np, int tag) { return sm_snap_cont(n, np, tag); }
 static int toks_n(const eng_slot *S) { return S->kvlen; }
 static const int32_t *toks(const eng_slot *S) { return S->hist + 2; }
 
 static int snap_cap(sm_engine *e) {
-    if (!e->par) return E_SNAP_MAX;
-    if (getenv("SALMON_PAR_SNAPS")) { int v = atoi(getenv("SALMON_PAR_SNAPS")); return v < 1 ? 1 : v > E_SNAP_MAX ? E_SNAP_MAX : v; }
     int used = 0;
     for (int i = 0; i < e->E.nslots; i++) used += e->E.slots[i].live;
-    int c = 24 / (used ? used : 1);
-    return c < 4 ? 4 : c > E_SNAP_MAX ? E_SNAP_MAX : c;
+    return sm_snap_cap(e->par, used);
 }
 static bool is_pin(sm_engine *e, int pos) {
     for (int i = 0; i < e->pp.npin; i++) if (e->pp.pin[i] == pos) return true;
@@ -405,35 +402,9 @@ static bool is_pin(sm_engine *e, int pos) {
 // exact：src 與從 0 開始的 prefill 逐位元相同
 static void snap_put_at(sm_engine *e, eng_slot *S, const void *src, int pos, bool exact) {
     eng *E = &e->E;
-    if (pos <= 0 || S->bad) return;
-    const bool cross = exact && pos % CK == 0;
-    if (!e->par && !cross) return; // 非並發：只存跨請求能用的
-    int at = -1;
-    for (int i = 0; i < S->nsnap; i++)
-        if (S->snaps[i].pos == pos) {
-            if (sn_cross(&S->snaps[i]) && !cross) return;
-            at = i;
-        }
-    if (at < 0 && !cross)
-        for (int i = 0; i < S->nsnap; i++) if (!sn_cross(&S->snaps[i])) at = i;
-    if (at < 0 && S->nsnap < snap_cap(e)) {
-        if (!eng_snap_save(E, S, src, pos)) { note("snapshot"); return; }
-        at = S->nsnap - 1;
-    } else {
-        if (at < 0) { // 滿了：最舊的非 cross；否則最短、不是最長、沒 pin 的 cross（同長取最舊）；再不行就忽略 pin
-            int lon = 0;
-            for (int i = 1; i < S->nsnap; i++) if (S->snaps[i].pos > S->snaps[lon].pos) lon = i;
-            for (int i = 0; i < S->nsnap; i++)
-                if (!sn_cross(&S->snaps[i]) && (at < 0 || S->snaps[i].age < S->snaps[at].age)) at = i;
-            for (int pass = 0; pass < 2 && at < 0; pass++)
-                for (int i = 0; i < S->nsnap; i++) {
-                    if (i == lon || (!pass && S->snaps[i].pin)) continue;
-                    if (at < 0 || S->snaps[i].pos < S->snaps[at].pos || (S->snaps[i].pos == S->snaps[at].pos && S->snaps[i].age < S->snaps[at].age)) at = i;
-                }
-            if (at < 0) at = 0;
-        }
-        if (!eng_snap_store(E, S, at, src, pos)) { note("snapshot"); return; }
-    }
+    const int at = sm_snap_place(&S->meta, pos, exact, e->par, snap_cap(e));
+    if (at < 0) return;
+    if (!(at == S->nsnap ? eng_snap_save(E, S, src, pos) : eng_snap_store(E, S, at, src, pos))) { note("snapshot"); return; }
     sm_snap_meta *n = &S->snaps[at];
     n->exact = exact;
     n->pin = is_pin(e, pos);
@@ -442,20 +413,10 @@ static void snap_put_at(sm_engine *e, eng_slot *S, const void *src, int pos, boo
 }
 static void snap_put(sm_engine *e, eng_slot *S) { snap_put_at(e, S, NULL, S->pos, S->exact == S->pos); }
 static void snap_inval(sm_engine *e, eng_slot *S, int common) { // 比共同前綴長的快照都不能用
-    for (int i = S->nsnap - 1; i >= 0; i--)
-        if (S->snaps[i].pos > common) eng_snap_drop(&e->E, S, i);
+    for (int i; (i = sm_snap_after(&S->meta, common)) >= 0;) eng_snap_drop(&e->E, S, i);
 }
-static int snap_best(const eng_slot *S, int np, int tag) {
-    int b = -1;
-    for (int i = 0; i < S->nsnap; i++)
-        if (sn_ok(&S->snaps[i], np, tag) && (b < 0 || S->snaps[i].pos > S->snaps[b].pos)) b = i;
-    return b;
-}
-static int snap_keep(const eng_slot *S) { // 最長的 cross（≤ kvlen）
-    int k = 0;
-    for (int i = 0; i < S->nsnap; i++) if (sn_cross(&S->snaps[i]) && S->snaps[i].pos <= S->kvlen && S->snaps[i].pos > k) k = S->snaps[i].pos;
-    return k;
-}
+static int snap_best(const eng_slot *S, int np, int tag) { return sm_snap_best(&S->meta, INT_MAX, np, tag); }
+static int snap_keep(const eng_slot *S) { return sm_snap_keep_pos(&S->meta, S->kvlen); } // 最長的 cross（≤ kvlen）的位置
 
 // NaN / inf：狀態與快照全部作廢
 static void poison(sm_engine *e, eng_slot *S) {
@@ -1059,9 +1020,8 @@ int sm_engine_par_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
     if (S->nimg) return 0;
     int have = 0;
     if (S->live) {
-        const int c = lcp(toks(S), toks_n(S), prompt, np);
-        for (int k = 0; k < S->nsnap; k++)
-            if (S->snaps[k].pos <= c && sn_ok(&S->snaps[k], np, S->tag) && S->snaps[k].pos > have) have = S->snaps[k].pos;
+        const int b = sm_snap_best(&S->meta, lcp(toks(S), toks_n(S), prompt, np), np, S->tag);
+        if (b >= 0) have = S->snaps[b].pos;
     }
     int x = 0;
     for (int i = 0; i < e->E.nslots; i++) { // 同 xs_copy

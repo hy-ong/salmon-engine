@@ -1,7 +1,67 @@
+// slot 與快照的策略（兩個後端共用）：只看 host 端的 metadata，不碰 buffer
 #include "eng_slots.h"
+#include <stdlib.h>
 #include <string.h>
+
+// ================================================================ 快照
+bool sm_snap_cross(const sm_snap_meta *n) { return n->pos > 0 && n->exact && n->pos % SM_META_CK == 0; }
+bool sm_snap_cont(const sm_snap_meta *n, int np, int tag) { return tag >= 0 && n->tag == tag && n->pos == np - 1; }
+static bool snap_ok(const sm_snap_meta *n, int np, int tag) { return n->pos > 0 && n->pos <= np - 1 && (sm_snap_cross(n) || sm_snap_cont(n, np, tag)); }
+
+int sm_snap_cap(bool par, int nlive) {
+    if (!par) return SM_META_SNAPS;
+    const char *v = getenv("SALMON_PAR_SNAPS");
+    const int c = v ? atoi(v) : 24 / (nlive > 0 ? nlive : 1), lo = v ? 1 : 4;
+    return c < lo ? lo : c > SM_META_SNAPS ? SM_META_SNAPS : c;
+}
+int sm_snap_place(const sm_slot_meta *S, int pos, bool exact, bool par, int cap) {
+    const sm_snap_meta *s = S->snaps;
+    const bool cross = exact && pos % SM_META_CK == 0;
+    if (pos <= 0 || S->bad || (!par && !cross)) return -1; // 非並發：只存跨請求能用的
+    int at = -1;
+    for (int i = 0; i < S->nsnap; i++)
+        if (s[i].pos == pos) {
+            if (sm_snap_cross(&s[i]) && !cross) return -1;
+            at = i;
+        }
+    if (at < 0 && !cross)
+        for (int i = 0; i < S->nsnap; i++) if (!sm_snap_cross(&s[i])) at = i;
+    if (at >= 0) return at;
+    if (S->nsnap < cap) return S->nsnap;
+    // 滿了：最舊的非 cross；否則最短、不是最長、沒 pin 的 cross（同長取最舊）；再不行就忽略 pin
+    int lon = 0;
+    for (int i = 1; i < S->nsnap; i++) if (s[i].pos > s[lon].pos) lon = i;
+    for (int i = 0; i < S->nsnap; i++)
+        if (!sm_snap_cross(&s[i]) && (at < 0 || s[i].age < s[at].age)) at = i;
+    for (int pass = 0; pass < 2 && at < 0; pass++)
+        for (int i = 0; i < S->nsnap; i++) {
+            if (i == lon || (!pass && s[i].pin)) continue;
+            if (at < 0 || s[i].pos < s[at].pos || (s[i].pos == s[at].pos && s[i].age < s[at].age)) at = i;
+        }
+    return at < 0 ? 0 : at;
+}
 
 void sm_snap_rm(sm_slot_meta *S, int i) {
     memmove(&S->snaps[i], &S->snaps[i + 1], sizeof S->snaps[0] * (size_t)(S->nsnap - i - 1));
     S->snaps[--S->nsnap] = (sm_snap_meta){0};
+}
+int sm_snap_after(const sm_slot_meta *S, int common) {
+    for (int i = S->nsnap - 1; i >= 0; i--) if (S->snaps[i].pos > common) return i;
+    return -1;
+}
+int sm_snap_best(const sm_slot_meta *S, int common, int np, int tag) {
+    int b = -1;
+    for (int i = 0; i < S->nsnap; i++)
+        if (S->snaps[i].pos <= common && snap_ok(&S->snaps[i], np, tag) && (b < 0 || S->snaps[i].pos > S->snaps[b].pos)) b = i;
+    return b;
+}
+int sm_snap_keep(const sm_slot_meta *S, int lim) {
+    int k = -1;
+    for (int i = 0; i < S->nsnap; i++)
+        if (sm_snap_cross(&S->snaps[i]) && S->snaps[i].pos <= lim && (k < 0 || S->snaps[i].pos > S->snaps[k].pos)) k = i;
+    return k;
+}
+int sm_snap_keep_pos(const sm_slot_meta *S, int lim) {
+    const int k = sm_snap_keep(S, lim);
+    return k < 0 ? 0 : S->snaps[k].pos;
 }

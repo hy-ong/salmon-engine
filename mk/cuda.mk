@@ -21,7 +21,7 @@ GPU_LOCK ?= $(HOME)/salmon-engine-gpu.lock
 
 .PHONY: all clean test test-model load-bench refcmp q4-verify
 all: $(BUILD)/salmon-serve $(BUILD)/run $(BUILD)/refcmp $(BUILD)/tokcheck $(BUILD)/chatcheck $(BUILD)/chattest $(BUILD)/serve_sched_unit \
-     $(BUILD)/diagcheck $(BUILD)/sysstatcheck $(BUILD)/gpu_smoke $(BUILD)/strataload $(BUILD)/nfcheck $(BUILD)/spec_policy_unit $(BUILD)/spec_suffix_unit
+     $(BUILD)/diagcheck $(BUILD)/sysstatcheck $(BUILD)/gpu_smoke $(BUILD)/strataload $(BUILD)/nfcheck $(BUILD)/eng_slots_unit $(BUILD)/spec_policy_unit $(BUILD)/spec_suffix_unit
 
 $(BUILD) $(BUILD)/obj:
 	mkdir -p $@
@@ -110,6 +110,10 @@ $(BUILD)/gpu_smoke: tests/gpu_smoke.c $(CORE) $(O)/gpu_cuda.o src/cuda/gpu.h
 $(BUILD)/nfcheck: tests/nfcheck.c $(O)/eng_nf.o $(KPF_LIB) $(HDRS)
 	$(CC) $(CFLAGS) tests/nfcheck.c $(O)/eng_nf.o $(KPF_LIB) -o $@ $(LDLIBS)
 
+# slot 與快照的策略（純 CPU）
+$(BUILD)/eng_slots_unit: tests/eng_slots_unit.c $(O)/eng_slots.o $(HDRS)
+	$(CC) $(CFLAGS) tests/eng_slots_unit.c $(O)/eng_slots.o -o $@ $(LDCPU)
+
 # 推測解碼的視窗策略、後綴猜測（純 CPU）
 $(BUILD)/spec_policy_unit: tests/spec_policy_unit.c $(O)/spec_policy.o $(HDRS)
 	$(CC) $(CFLAGS) tests/spec_policy_unit.c $(O)/spec_policy.o -o $@ $(LDCPU)
@@ -142,6 +146,7 @@ test: $(BUILD)/pre_test
 	./$(BUILD)/sysstatcheck $(BUILD) 500
 	./$(BUILD)/gpu_smoke
 	./$(BUILD)/nfcheck
+	./$(BUILD)/eng_slots_unit
 	./$(BUILD)/spec_policy_unit
 	./$(BUILD)/spec_suffix_unit
 	PRE_TEST_NO_TIMING=1 ./$(BUILD)/pre_test tests/vis
