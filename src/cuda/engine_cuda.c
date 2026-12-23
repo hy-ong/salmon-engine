@@ -551,8 +551,7 @@ static void dc_trim_dir(sm_engine *e) {
             if (!op[0] || sb.st_atime < oldest) { oldest = sb.st_atime; osz = (double)sb.st_size; snprintf(op, sizeof op, "%s", p); }
         }
         closedir(d);
-        if (tot <= lim || !op[0]) return;
-        unlink(op);
+        if (tot <= lim || !op[0] || unlink(op)) return; // 刪不掉：再掃一次還是同一個檔，停
         dc_add(e, SM_DC_DELETED, 1);
         const char *b = strrchr(op, '/');
         b = b ? b + 1 : op;
