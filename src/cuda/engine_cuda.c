@@ -1212,6 +1212,8 @@ static eng_slot *par_slot(sm_engine *e, int sid) {
     return &e->E.slots[sid];
 }
 sm_slot_meta *sm_host_slot(sm_engine *e, int sid) { eng_slot *S = par_slot(e, sid); return S ? &S->meta : NULL; }
+const int32_t *sm_host_toks(sm_engine *e, int sid) { return toks(&e->E.slots[sid]); }
+void sm_host_snap(sm_engine *e, int sid) { snap_put(e, &e->E.slots[sid]); }
 
 int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, unsigned long long busy) {
     e->par = true;
@@ -1489,17 +1491,6 @@ int sm_engine_par_pfstep(sm_engine *e, sm_pfseg *pf, int P, int budget, double *
 
 int sm_engine_par_pf_max(sm_engine *e) { return eng_pf_tmax(&e->E); }
 
-void sm_engine_par_finish(sm_engine *e, int sid, const int32_t *gen, int ngen) {
-    eng_slot *S = par_slot(e, sid);
-    if (!S || !S->live || (e->nf_bad >> sid & 1)) return;
-    S->last = sm_now();
-    const int np = S->kvlen, fed = S->pos - np;
-    if (fed > 0 && fed <= ngen && !memcmp(toks(S) + np, gen, sizeof(int32_t) * (size_t)fed)) {
-        S->kvlen += fed;
-        snap_put(e, S);
-    }
-}
-
 int sm_engine_par_solo(sm_engine *e, int sid, const int32_t *prompt, int np, const sm_gen *g, sm_tok_cb cb, void *ctx, sm_gen_stats *st) {
     eng_slot *S = par_slot(e, sid);
     if (!S) return SM_FIN_ERROR;
@@ -1704,21 +1695,6 @@ int sm_engine_par_verify(sm_engine *e) {
     eng_vr_check(&v, lg, sm_now() - t0);
     eng_slot_free(E, S);
     return eng_vr_pending();
-}
-
-bool sm_engine_par_snap(sm_engine *e, int sid) {
-    eng_slot *S = par_slot(e, sid);
-    if (!S || !S->live || (e->nf_bad >> sid & 1) || S->kvlen <= 0 || S->pos != S->kvlen) return false;
-    for (int i = 0; i < S->nsnap; i++) if (S->snaps[i].pos == S->kvlen && sn_cross(&S->snaps[i])) return true;
-    snap_put(e, S);
-    for (int i = 0; i < S->nsnap; i++) if (S->snaps[i].pos == S->kvlen && sn_cross(&S->snaps[i])) return true;
-    return false;
-}
-
-bool sm_engine_par_bad(sm_engine *e, int sid) {
-    if (!e) return false;
-    if (sid < 0) sid = e->cur;
-    return sid < 64 && (e->nf_bad >> sid & 1);
 }
 
 // ---------------------------------------------------------------- 各段的時間（SALMON_KBENCH）：見 eng_bench.c

@@ -76,3 +76,5 @@ int sm_par_pick(sm_host *h, const int *c, int np, unsigned long long busy, doubl
 
 // ---------------------------------------------------------------- 後端提供給 eng_par.c 的（SM_HOST 必須是 struct sm_engine 的第一個成員）
 sm_slot_meta *sm_host_slot(sm_engine *e, int sid); // 進並發模式；NULL = 沒有這個 slot
+const int32_t *sm_host_toks(sm_engine *e, int sid);  // slot 的 token 歷史（位置 0 起）
+void sm_host_snap(sm_engine *e, int sid);           // 目前的狀態存快照

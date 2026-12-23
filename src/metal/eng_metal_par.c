@@ -42,6 +42,8 @@ static sm_mslot *par_slot(sm_engine *e, int sid) {
     return e->slots[sid];
 }
 sm_slot_meta *sm_host_slot(sm_engine *e, int sid) { sm_mslot *S = par_slot(e, sid); return S ? &S->meta : NULL; }
+const int32_t *sm_host_toks(sm_engine *e, int sid) { return sm_mslot_toks(e->slots[sid]); }
+void sm_host_snap(sm_engine *e, int sid) { sm_mc_snap(e, e->slots[sid]); }
 static int keep_of(const sm_mslot *S) { return sm_snap_keep_pos(&S->meta, S->kvlen); }
 
 // ---------------------------------------------------------------- 選 slot 與設定
@@ -322,29 +324,6 @@ int sm_engine_par_solo(sm_engine *e, int sid, const int32_t *prompt, int np, con
     if (st) *st = (sm_gen_stats){.prompt = np};
     sm_mslot *S = par_slot(e, sid);
     return S ? sm_mgen_run(e, S, prompt, np, g, cb, ctx, st) : SM_FIN_ERROR;
-}
-
-// ---------------------------------------------------------------- 結束、快照、NaN
-void sm_engine_par_finish(sm_engine *e, int sid, const int32_t *gen, int ngen) {
-    sm_mslot *S = par_slot(e, sid);
-    if (!S || !S->live || is_bad(e, S)) return;
-    S->last = sm_now();
-    const int np = S->kvlen, fed = S->pos - np;
-    if (fed > 0 && fed <= ngen && !memcmp(sm_mslot_toks(S) + np, gen, sizeof(int32_t) * (size_t)fed)) {
-        S->kvlen += fed;
-        sm_mc_snap(e, S);
-    }
-}
-bool sm_engine_par_snap(sm_engine *e, int sid) {
-    sm_mslot *S = par_slot(e, sid);
-    if (!S || !S->live || is_bad(e, S) || S->kvlen <= 0 || S->pos != S->kvlen) return false;
-    if (keep_of(S) != S->kvlen) sm_mc_snap(e, S);
-    return keep_of(S) == S->kvlen;
-}
-bool sm_engine_par_bad(sm_engine *e, int sid) {
-    if (!e) return false;
-    if (sid < 0) sid = e->cur;
-    return sid < 64 && (e->nf_bad >> sid & 1);
 }
 
 // ---------------------------------------------------------------- 記憶體
