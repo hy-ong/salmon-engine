@@ -551,8 +551,7 @@ static void dc_trim_dir(sm_engine *e) {
             if (!op[0] || sb.st_atime < oldest) { oldest = sb.st_atime; osz = (double)sb.st_size; snprintf(op, sizeof op, "%s", p); }
         }
         closedir(d);
-        if (tot <= lim || !op[0]) return;
-        unlink(op);
+        if (tot <= lim || !op[0] || unlink(op)) return; // 刪不掉：再掃一次還是同一個檔，停
         dc_add(e, SM_DC_DELETED, 1);
         const char *b = strrchr(op, '/');
         b = b ? b + 1 : op;
@@ -1018,10 +1017,15 @@ static int restore(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
     bool ext = false; // 快照從別處換進來了（xs_copy、SSD）
     if (!no_reuse && e->par) {
         const int x = xs_copy(e, S, prompt, np, have);
-        if (x > 0) { ext = true; e->xs_n = x; b = snap_best(S, np, tag); have = b >= 0 ? S->snaps[b].pos : 0; eng_vr_note(S->id, "xs_copy %d; ", x); }
+        if (x > 0) { ext = true; e->xs_n = x; eng_vr_note(S->id, "xs_copy %d; ", x); }
+        b = snap_best(S, np, tag); // 複製失敗時快照也已經全部丟掉：之前選的編號不能再用
+        have = b >= 0 ? S->snaps[b].pos : 0;
     }
     if (!no_reuse && e->cache_dir[0] && have < np / 2) {
-        if (dc_load(e, S, prompt, np, have) > 0) { ext = true; b = snap_best(S, np, tag); have = b >= 0 ? S->snaps[b].pos : 0; eng_vr_note(S->id, "SSD %d; ", have); }
+        const bool ld = dc_load(e, S, prompt, np, have) > 0;
+        b = snap_best(S, np, tag); // 讀到一半失敗時快照也已經全部丟掉
+        have = b >= 0 ? S->snaps[b].pos : 0;
+        if (ld) { ext = true; eng_vr_note(S->id, "SSD %d; ", have); }
     } else if (!no_reuse && e->cache_dir[0] && have < np - 1) { // 已有的 ≥ prompt 的一半，不查 SSD：SSD 有更長的檔時寫一行（只用在 log）
         char bp[1400];
         const int f = dc_find(e, prompt, np, have, bp, sizeof bp, false);
@@ -1199,9 +1203,10 @@ static int gen_run1(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, co
             got++;
             if (cb && !cb(ctx, tk)) { fin = SM_FIN_CALLBACK; break; }
             if (got >= g->max_tokens) { fin = SM_FIN_LENGTH; break; }
-            if (g->yield && *g->yield) { fin = SM_FIN_YIELD; break; }
         }
-        if (fin != -100) R->cancel = 1;
+        // 要讓出：裝置這時多半已經餵了最後送出的 token。停下迴圈、把它已經算出的 token 也送完，狀態才會停在最後送出的 token 之前，
+        // 快照（prompt + 已生成 − 1）下一段接得上（sn_cont）；不送的話快照多一個位置，生成的部分要重新 prefill
+        if (fin != -100 || (g->yield && *g->yield)) R->cancel = 1;
         if (R->done && seen >= R->n) break;
         if (fin != -100 && R->done) break;
         spin_wait();
@@ -1217,7 +1222,7 @@ static int gen_run1(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, co
     S->vlen = S->pos;
     S->exact = -1;
     if (bad) { poison(e, S); fin = SM_FIN_ERROR; goto out; }
-    if (fin == -100) fin = S->pos + 2 >= E->max_ctx ? SM_FIN_CTX : SM_FIN_LENGTH;
+    if (fin == -100) fin = g->yield && *g->yield ? SM_FIN_YIELD : S->pos + 2 >= E->max_ctx ? SM_FIN_CTX : SM_FIN_LENGTH;
     rng = sp.rng;
 #undef EMIT
 done:
