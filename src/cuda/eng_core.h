@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "eng.h"
+#include "eng_err.h"
 #include "engine.h"
 #include "gpu.h"
 #include "kops/kops.h"
@@ -327,8 +328,6 @@ bool eng_verify_accept(eng *E, eng_slot *S, int nb, kops_gen g, int *j, int32_t 
 // 把待重放的步數寫回狀態（狀態與逐 token 跑那幾步逐位元相同）。eng_fwd / decode 迴圈會自己先做；
 // 直接讀寫狀態的（eng_pf_fwd_ms、快照、SSD）要先呼叫
 bool eng_spec_commit(eng *E, eng_slot *S);
-const char *eng_err(void);
-bool eng_fail(const char *fmt, ...); // 記錯誤訊息（eng_err），回傳 false
 // vision：換掉 slot 的圖片表（n = 0：純文字），算 rope 起點、上傳 vt_d。表已檢查過（engine_cuda.c 的 img_check）
 bool eng_img_set(eng *E, eng_slot *S, const sm_img *im, int n);
 // host 的 hist 前 n + 2 項（位置 0 … n − 1 + 前面 2 個 EOS）上傳到 hist_d：圖片位置換成 ple（純文字時就是原本的一次複製）。同步執行完才回傳

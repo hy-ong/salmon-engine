@@ -25,21 +25,11 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-static __thread char g_err[512];
-const char *eng_err(void) { return g_err; }
-bool eng_fail(const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(g_err, sizeof g_err, fmt, ap);
-    va_end(ap);
-    return false;
-}
 #define fail eng_fail
 #define CU(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) return fail("%s:%d %s：%s", __FILE__, __LINE__, #x, cudaGetErrorString(e_)); } while (0)
 #define KO(x) do { int e_ = (x); if (e_) return fail("%s:%d %s：%s", __FILE__, __LINE__, #x, kops_err_str(e_)); } while (0)
@@ -1359,9 +1349,9 @@ bool eng_open(eng *E, const char *model_dir, int max_ctx, int nslots, char *err,
         snprintf(err, errlen, "cudaStreamCreate 失敗");
         return false;
     }
-    if (!(E->gguf ? bind_gguf(E) : bind(E)) || !ple_load(E)) { snprintf(err, errlen, "%s", g_err); return false; }
-    if (!ws_alloc(E) || !eng_kv_open(E)) { snprintf(err, errlen, "%s", g_err); return false; }
-    if (!eng_pf_open(E)) { snprintf(err, errlen, "%s", g_err); return false; }
+    if (!(E->gguf ? bind_gguf(E) : bind(E)) || !ple_load(E)) { snprintf(err, errlen, "%s", eng_err()); return false; }
+    if (!ws_alloc(E) || !eng_kv_open(E)) { snprintf(err, errlen, "%s", eng_err()); return false; }
+    if (!eng_pf_open(E)) { snprintf(err, errlen, "%s", eng_err()); return false; }
     E->nslots = nslots;
     E->slots = calloc((size_t)nslots, sizeof(eng_slot));
     for (int i = 0; i < nslots; i++) E->slots[i].id = i;

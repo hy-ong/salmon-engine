@@ -6,6 +6,7 @@
 // 數值照 CUDA 後端（src/cuda/eng_core.c 的 encode，GGUF 分支）；kernel 在 kernels/q4_*.metal。只支援 GGUF Q8_0（SM_SRC_GGUF）。
 // 所有函式都在引擎執行緒呼叫，同步執行完才回傳（回傳後 CPU 可以直接讀寫 buffer）
 #pragma once
+#include "eng_err.h"
 #include "engine.h"
 #include "gpu.h"
 
@@ -107,8 +108,8 @@ static inline size_t sm_mkv_rawk(int cap) { return (size_t)cap * 2048; }
 static inline size_t sm_mkv_kblk(int cap) { return (size_t)cap * 2304; }
 
 // ---------------------------------------------------------------- eng_core.c
-const char *sm_merr(void);
-bool sm_mfail(const char *fmt, ...) __attribute__((format(printf, 1, 2))); // 記錯誤訊息，回傳 false
+#define sm_merr eng_err   // eng_err.h
+#define sm_mfail eng_fail
 bool sm_meng_open(sm_meng *E, const char *dir, int max_ctx, char *err, size_t errlen);
 void sm_meng_close(sm_meng *E);
 bool sm_mbind_mat(sm_meng *E, const sm_mat *m, sm_mmat *o); // 模型的矩陣 / 小 tensor → buffer
