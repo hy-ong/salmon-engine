@@ -97,8 +97,61 @@ static void test_plan(void) {
     CHECK(most == 16); // 4 + persist 8 + snapat 4 都用到過
 }
 
+// ---------------------------------------------------------------- 一起 decode 的成本表
+enum { CMAX = 72 };
+static void note_old(double *cost, int *cost_n, double wall) { // 兩個後端相同
+    if (cost_n[0]++ == 1) cost[0] = wall;
+    else if (cost_n[0] > 1) cost[0] = 0.9 * cost[0] + 0.1 * wall;
+}
+static bool fill_cuda(const double *cost, const int *cost_n, int G, double *c) { // engine_cuda.c 的 sm_engine_par_cost（分組之前）
+    bool any = false;
+    for (int b = 1; b <= G; b++) { c[b] = cost_n[b] > 1 ? cost[b] : 0; any |= c[b] > 0; }
+    if (!any) return false;
+    for (int b = 1; b <= G; b++)
+        if (c[b] <= 0) {
+            int lo = 0, hi = 0;
+            for (int k = b - 1; k >= 1 && !lo; k--) if (c[k] > 0) lo = k;
+            for (int k = b + 1; k <= G && !hi; k++) if (c[k] > 0) hi = k;
+            c[b] = lo && hi ? c[lo] + (c[hi] - c[lo]) * (b - lo) / (hi - lo) : lo ? c[lo] * b / lo : c[hi] * b / hi;
+        }
+    return true;
+}
+static double at_metal(const double *cost, const int *cost_n, int max, int B) { // eng_metal_par.c 的 sm_engine_par_cost
+    int lo = B, hi = B;
+    while (lo > 0 && cost_n[lo] < 2) lo--;
+    while (hi <= max && cost_n[hi] < 2) hi++;
+    if (lo == B) return cost[B];
+    if (lo && hi <= max) return cost[lo] + (cost[hi] - cost[lo]) * (B - lo) / (hi - lo);
+    return lo ? cost[lo] * B / lo : hi <= max ? cost[hi] * B / hi : 0;
+}
+static bool same(double a, double b) { return !memcmp(&a, &b, sizeof a); } // 逐位元
+static void test_cost(void) {
+    for (int t = 0; t < 20000; t++) {
+        const int max = rnd(1, CMAX), runs = rnd(0, t & 1 ? 6 : 300);
+        double a[CMAX + 1] = {0}, b[CMAX + 1] = {0};
+        int an[CMAX + 1] = {0}, bn[CMAX + 1] = {0};
+        for (int i = 0; i < runs; i++) {
+            const int k = rnd(1, max);
+            const double wall = rnd(1, 1 << 30) / 7e6;
+            sm_cost_note(&a[k], &an[k], wall);
+            note_old(&b[k], &bn[k], wall);
+        }
+        CHECK(!memcmp(a, b, sizeof a) && !memcmp(an, bn, sizeof an));
+        for (int k = 1; k <= max; k++) CHECK(same(sm_cost_at(a, an, max, k), at_metal(b, bn, max, k)));
+        double c[CMAX + 1], o[CMAX + 1]; // CUDA 的用法：依序補，補過的格當下一格的鄰點
+        int cn[CMAX + 1];
+        bool any = false;
+        for (int k = 1; k <= max; k++) { c[k] = a[k]; cn[k] = an[k]; any |= cn[k] > 1; }
+        CHECK(any == fill_cuda(b, bn, max, o));
+        if (!any) continue;
+        for (int k = 1; k <= max; k++) { c[k] = sm_cost_at(c, cn, max, k); cn[k] = 2; }
+        for (int k = 1; k <= max; k++) CHECK(same(c[k], o[k]));
+    }
+}
+
 int main(void) {
     test_plan();
+    test_cost();
     if (fails) { fprintf(stderr, "sched_calc_unit：%d 項失敗\n", fails); return 1; }
     printf("sched_calc_unit OK\n");
     return 0;

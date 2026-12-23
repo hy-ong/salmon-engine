@@ -5,6 +5,7 @@
 //   - 沒有 drafter 與 vision：g->spec 走一般 decode，有虛擬 id（負的 token）的 prompt 失敗
 #include "eng_metal.h"
 #include "eng_vr.h"
+#include "sched_calc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -322,8 +323,7 @@ static bool step(sm_engine *e, const int *sids, const int32_t *toks, int B, doub
     if (!decode(e, sv, toks, B)) return false;
     const double wall = (sm_now() - t0) * 1e3;
     struct sm_mpar *P = e->par;
-    if (P->cost_n[B]++ == 1) P->cost[B] = wall; // 第一次不算（可能含 pipeline 建立）
-    else if (P->cost_n[B] > 1) P->cost[B] = 0.9 * P->cost[B] + 0.1 * wall;
+    sm_cost_note(&P->cost[B], &P->cost_n[B], wall);
     if (gpu_ms) *gpu_ms = e->E->last_ms;
     return true;
 }
@@ -340,13 +340,7 @@ int sm_engine_par_decode(sm_engine *e, const int *sids, const int32_t *toks, int
 }
 double sm_engine_par_cost(sm_engine *e, int B) { // 沒量過的對話數：線性內插 / 照比例外插
     if (!e || !e->par || B < 1 || B > SM_PAR_MAX) return 0;
-    const struct sm_mpar *P = e->par;
-    int lo = B, hi = B;
-    while (lo > 0 && P->cost_n[lo] < 2) lo--;
-    while (hi <= SM_PAR_MAX && P->cost_n[hi] < 2) hi++;
-    if (lo == B) return P->cost[B];
-    if (lo && hi <= SM_PAR_MAX) return P->cost[lo] + (P->cost[hi] - P->cost[lo]) * (B - lo) / (hi - lo);
-    return lo ? P->cost[lo] * B / lo : hi <= SM_PAR_MAX ? P->cost[hi] * B / hi : 0;
+    return sm_cost_at(e->par->cost, e->par->cost_n, SM_PAR_MAX, B);
 }
 
 // ---------------------------------------------------------------- 單獨跑（與 generate_ex 同一份；沒有 drafter：g->spec 也走一般 decode）

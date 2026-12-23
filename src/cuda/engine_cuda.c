@@ -1444,10 +1444,7 @@ static bool par_step_(sm_engine *e, const int *sids, const int32_t *toks_in, int
         }
     }
     const double wall = (sm_now() - w0) * 1e3;
-    if (B <= G) { // 成本表（牆鐘 ms 的 EMA；第一次不算：可能含 graph capture）
-        if (e->cost_n[B]++ == 1) e->cost[B] = wall;
-        else if (e->cost_n[B] > 1) e->cost[B] = 0.9 * e->cost[B] + 0.1 * wall;
-    }
+    if (B <= G) sm_cost_note(&e->cost[B], &e->cost_n[B], wall);
     if (gpu_ms) *gpu_ms = gt;
     if (lg) *lg = B <= G ? E->lg_h : e->par_lg;
     return true;
@@ -1642,16 +1639,11 @@ double sm_engine_par_cost(sm_engine *e, int B) {
     // 最佳分組：每組 ≤ par_group()（量過的組大小；沒量過的用線性外插）
     const int G = par_group();
     double c[E_BMAX + 1];
+    int cn[E_BMAX + 1];
     bool any = false;
-    for (int b = 1; b <= G; b++) { c[b] = e->cost_n[b] > 1 ? e->cost[b] : 0; any |= c[b] > 0; }
+    for (int b = 1; b <= G; b++) { c[b] = e->cost[b]; cn[b] = e->cost_n[b]; any |= cn[b] > 1; }
     if (!any) return 0;
-    for (int b = 1; b <= G; b++)
-        if (c[b] <= 0) {
-            int lo = 0, hi = 0;
-            for (int k = b - 1; k >= 1 && !lo; k--) if (c[k] > 0) lo = k;
-            for (int k = b + 1; k <= G && !hi; k++) if (c[k] > 0) hi = k;
-            c[b] = lo && hi ? c[lo] + (c[hi] - c[lo]) * (b - lo) / (hi - lo) : lo ? c[lo] * b / lo : c[hi] * b / hi;
-        }
+    for (int b = 1; b <= G; b++) { c[b] = sm_cost_at(c, cn, G, b); cn[b] = 2; } // 補過的格也當下一格的鄰點
     double *dp = calloc((size_t)B + 1, sizeof(double));
     for (int n = 1; n <= B; n++) {
         dp[n] = 1e300;

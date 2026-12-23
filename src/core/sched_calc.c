@@ -29,3 +29,16 @@ int sm_pf_plan(int s0, int start, int np, int cc, const int *persist, int npersi
     *npin = p;
     return m;
 }
+
+void sm_cost_note(double *cost, int *n, double wall) {
+    if ((*n)++ == 1) *cost = wall;
+    else if (*n > 1) *cost = 0.9 * *cost + 0.1 * wall;
+}
+double sm_cost_at(const double *cost, const int *n, int max, int b) {
+    int lo = b, hi = b;
+    while (lo > 0 && n[lo] < 2) lo--;
+    while (hi <= max && n[hi] < 2) hi++;
+    if (lo == b) return cost[b];
+    if (lo && hi <= max) return cost[lo] + (cost[hi] - cost[lo]) * (b - lo) / (hi - lo);
+    return lo ? cost[lo] * b / lo : hi <= max ? cost[hi] * b / hi : 0;
+}
