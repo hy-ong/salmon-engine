@@ -34,6 +34,19 @@ typedef struct sm_snap_meta {
 typedef struct sm_slot_meta { SM_SLOT_META_FIELDS } sm_slot_meta;
 #define SM_SLOT_META union { sm_slot_meta meta; struct { SM_SLOT_META_FIELDS }; }
 
+// sm_engine 裡兩個後端相同的 host 端狀態，嵌法同上（SM_HOST）
+#define SM_HOST_FIELDS                                                                                  \
+    sm_slot_meta *sv[SM_PAR_MAX]; /* 各 slot 的 metadata（指進後端的 slot，開引擎時填好） */            \
+    int nslots;                                                                                         \
+    int cur;                      /* 單一對話模式的 slot */                                             \
+    unsigned long long clk;       /* used、快照的 age 用的計數 */                                       \
+    unsigned long long nf_bad;    /* 位元 = slot 因 NaN / inf 丟掉過 */                                 \
+    int persist[8], npersist;     /* 接下來的 prompt 要寫 SSD 的位置 */                                 \
+    int snapat[SM_PAR_SNAPAT_MAX], npin_at; /* 同上，只存快照的位置 */                                  \
+    int xs_n;                     /* 上一次還原從別的 slot 複製了幾個 token */
+typedef struct sm_host { SM_HOST_FIELDS } sm_host;
+#define SM_HOST union { sm_host host; struct { SM_HOST_FIELDS }; }
+
 // ---------------------------------------------------------------- 快照（只看 metadata；buffer 的複製、配置、釋放由後端做）
 bool sm_snap_cross(const sm_snap_meta *n);                   // 跨請求能用（exact、SM_META_CK 的倍數）
 bool sm_snap_cont(const sm_snap_meta *n, int np, int tag);   // 同一個請求的續接：停在 prompt 的最後一個 token 之前
@@ -46,3 +59,9 @@ int sm_snap_after(const sm_slot_meta *S, int common);        // 編號最大的�
 int sm_snap_best(const sm_slot_meta *S, int common, int np, int tag); // 位置 ≤ common、這個 prompt 能接的最長的，−1 = 沒有
 int sm_snap_keep(const sm_slot_meta *S, int lim);            // 位置 ≤ lim 最長的跨請求快照，−1 = 沒有
 int sm_snap_keep_pos(const sm_slot_meta *S, int lim);        // 同上，回傳位置（0 = 沒有）
+
+// ---------------------------------------------------------------- slot
+// c[i] = slot i 的 token 與 prompt 的共同前綴（後端算；不能用的填 0，例如圖片表不同）
+int sm_slots_live(const sm_host *h); // 在用的 slot 數
+// 別的 slot 裡能複製的最長快照：位置（0 = 沒有，或比 have 長不到 256），slot 與快照的編號寫到 *bs、*bk
+int sm_xs_find(const sm_host *h, const sm_slot_meta *S, const int *c, int np, int have, int *bs, int *bk);

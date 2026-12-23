@@ -65,3 +65,22 @@ int sm_snap_keep_pos(const sm_slot_meta *S, int lim) {
     const int k = sm_snap_keep(S, lim);
     return k < 0 ? 0 : S->snaps[k].pos;
 }
+
+// ================================================================ slot
+int sm_slots_live(const sm_host *h) {
+    int n = 0;
+    for (int i = 0; i < h->nslots; i++) n += h->sv[i]->live;
+    return n;
+}
+int sm_xs_find(const sm_host *h, const sm_slot_meta *S, const int *c, int np, int have, int *bs, int *bk) {
+    int bl = 0;
+    for (int i = 0; i < h->nslots; i++) {
+        const sm_slot_meta *o = h->sv[i];
+        if (o == S || !o->live || o->bad) continue;
+        for (int k = 0; k < o->nsnap; k++) {
+            const int p = o->snaps[k].pos;
+            if (sm_snap_cross(&o->snaps[k]) && p > have && p <= c[i] && p <= np - 1 && p <= o->pos && p > bl) { bl = p; *bs = i; *bk = k; }
+        }
+    }
+    return bl - have >= 256 ? bl : 0;
+}

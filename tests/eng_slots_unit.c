@@ -88,6 +88,34 @@ static void test_best(void) {
     CHECK(sm_snap_keep(&S, 300) == 1 && sm_snap_keep_pos(&S, 255) == 64);
 }
 
+// ---------------------------------------------------------------- slot
+static sm_slot_meta sl[4];
+static sm_host H;
+static void slots(int n) {
+    memset(sl, 0, sizeof sl);
+    H = (sm_host){.nslots = n};
+    for (int i = 0; i < n; i++) sl[i].id = i, H.sv[i] = &sl[i];
+}
+static void test_xs(void) {
+    slots(4);
+    for (int i = 0; i < 3; i++) sl[i].live = true, sl[i].pos = sl[i].kvlen = 2000;
+    CHECK(sm_slots_live(&H) == 3);
+    add(&sl[0], 1984, true, false, 1); // 自己的不算
+    add(&sl[1], 1024, true, false, 1);
+    add(&sl[1], 1536, true, false, 1);
+    add(&sl[2], 1500, false, false, 1);
+    add(&sl[2], 1024, true, false, 1);
+    int bs = -1, bk = -1, c[4] = {0, 1600, 1600, 0};
+    CHECK(sm_xs_find(&H, &sl[0], c, 1800, 0, &bs, &bk) == 1536 && bs == 1 && bk == 1);
+    CHECK(sm_xs_find(&H, &sl[0], c, 1536, 0, &bs, &bk) == 1024 && bs == 1 && bk == 0); // 至少留一個 token；同長取前面的 slot
+    CHECK(sm_xs_find(&H, &sl[0], c, 1800, 1280, &bs, &bk) == 1536); // 剛好多 256
+    CHECK(sm_xs_find(&H, &sl[0], c, 1800, 1344, &bs, &bk) == 0);
+    c[1] = 0; // 不能用（例如圖片表不同）
+    CHECK(sm_xs_find(&H, &sl[0], c, 1800, 0, &bs, &bk) == 1024 && bs == 2 && bk == 1);
+    sl[2].bad = true;
+    CHECK(sm_xs_find(&H, &sl[0], c, 1800, 0, &bs, &bk) == 0);
+}
+
 int main(void) {
     test_match();
     test_cap();
@@ -95,6 +123,7 @@ int main(void) {
     test_evict();
     test_invalidate();
     test_best();
+    test_xs();
     if (fails) { fprintf(stderr, "eng_slots_unit：%d 項失敗\n", fails); return 1; }
     printf("eng_slots_unit OK\n");
     return 0;

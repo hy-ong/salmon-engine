@@ -21,12 +21,14 @@ int sm_mc_lcp(const int32_t *a, int na, const int32_t *b, int nb) {
     return i;
 }
 
-// ================================================================ 快照（判定、份數、淘汰、挑選在 src/core/eng_slots.c 的 sm_snap_*）
-static int snap_cap(const sm_engine *e) {
-    int used = 0;
-    for (int i = 0; i < e->nslots; i++) used += e->slots[i]->live;
-    return sm_snap_cap(e->par_on, used);
+void sm_mc_commons(const sm_engine *e, const int32_t *prompt, int np, unsigned long long skip, int *c) {
+    for (int i = 0; i < e->nslots; i++) {
+        const sm_mslot *S = e->slots[i];
+        c[i] = !S->live || (skip >> i & 1) ? 0 : sm_mc_lcp(sm_mslot_toks(S), S->kvlen, prompt, np);
+    }
 }
+
+// ================================================================ 快照（判定、份數、淘汰、挑選在 src/core/eng_slots.c 的 sm_snap_*）
 static bool is_pin(const sm_engine *e, int pos) {
     for (int i = 0; i < e->npin; i++) if (e->pin[i] == pos) return true;
     return false;
@@ -43,7 +45,7 @@ void sm_mc_drop_after(sm_mslot *S, int common) {
 }
 // own 不是 NULL：狀態已在 own 裡（取得所有權，成敗都不留給呼叫端）；NULL：複製目前的狀態
 static void snap_put(sm_engine *e, sm_mslot *S, sm_buf *own, int pos, bool exact) {
-    const int at = sm_snap_place(&S->meta, pos, exact, e->par_on, snap_cap(e));
+    const int at = sm_snap_place(&S->meta, pos, exact, e->par_on, sm_snap_cap(e->par_on, sm_slots_live(&e->host)));
     if (at < 0) {
         if (own) sm_buf_free(own);
         return;
@@ -276,17 +278,9 @@ static int dc_load(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int
 // ================================================================ 還原
 // 別的 slot 裡能用的最長快照（位置 > have）
 static int xs_find(const sm_engine *e, const sm_mslot *S, const int32_t *prompt, int np, int have, int *bs, int *bk) {
-    int bl = 0;
-    for (int i = 0; i < e->nslots; i++) {
-        const sm_mslot *o = e->slots[i];
-        if (o == S || !o->live || o->bad) continue;
-        const int c = sm_mc_lcp(sm_mslot_toks(o), o->kvlen, prompt, np);
-        for (int k = 0; k < o->nsnap; k++) {
-            const int p = o->snaps[k].pos;
-            if (sm_snap_cross(&o->snaps[k]) && p > have && p <= c && p <= np - 1 && p <= o->pos && p > bl) { bl = p; *bs = i; *bk = k; }
-        }
-    }
-    return bl - have >= 256 ? bl : 0;
+    int c[SM_PAR_MAX];
+    sm_mc_commons(e, prompt, np, 1ull << S->id, c);
+    return sm_xs_find(&e->host, &S->meta, c, np, have, bs, bk);
 }
 static bool no_reuse(void) { return getenv("SALMON_NO_REUSE") || getenv("SALMON_NO_CACHE"); }
 int sm_mc_restore(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int tag, bool *cont) {

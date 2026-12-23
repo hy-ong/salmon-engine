@@ -28,18 +28,14 @@ enum { DC_LOST_N = 256 };
 typedef struct { int pin[16], npin, persist[8], npersist; } pf_pins;
 
 struct sm_engine {
+    SM_HOST;            // slot 的表、cur、clk、nf_bad、persist、snapat、xs_n（eng_slots.h）
     eng E;
-    int cur;            // 單一對話模式的 slot
     char cache_dir[1024];
     bool trace;         // SALMON_TRACE：sm_engine_step 時記 trace
     eng_trace *trace_h; // trace 的 host 複本
     // 前綴快取 / 並發
     bool par;           // 用過 par_* API（並發模式：存續接用的非 cross 快照）
-    unsigned long long clk, nf_bad;
     pf_pins pp;         // 正在算的 prompt 的
-    int persist[8], npersist;
-    int snapat[SM_PAR_SNAPAT_MAX], npin_at;
-    int xs_n;
     int pf0[SM_PAR_MAX];
     float *par_lg;      // [SM_PAR_MAX][V]
     double cost[E_BMAX + 1];
@@ -114,6 +110,7 @@ sm_engine *sm_engine_open(const char *model_dir, int max_ctx, char *err, size_t 
         free(e);
         return NULL;
     }
+    for (e->nslots = 0; e->nslots < e->E.nslots; e->nslots++) e->sv[e->nslots] = &e->E.slots[e->nslots].meta;
     e->trace = getenv("SALMON_TRACE") != NULL;
     e->pf_dec = e->E.gguf && getenv("SALMON_GGUF_PF_DEC");
     if (e->pf_dec) fprintf(stderr, "[engine] SALMON_GGUF_PF_DEC：prompt 逐 token 走 decode（測試用）\n");
@@ -389,10 +386,12 @@ static bool sn_cont(const sm_snap_meta *n, int np, int tag) { return sm_snap_con
 static int toks_n(const eng_slot *S) { return S->kvlen; }
 static const int32_t *toks(const eng_slot *S) { return S->hist + 2; }
 
-static int snap_cap(sm_engine *e) {
-    int used = 0;
-    for (int i = 0; i < e->E.nslots; i++) used += e->E.slots[i].live;
-    return sm_snap_cap(e->par, used);
+// 各 slot 的 token 與 prompt 的共同前綴（沒配置的、skip 裡的填 0）
+static void commons(const sm_engine *e, const int32_t *prompt, int np, unsigned long long skip, int *c) {
+    for (int i = 0; i < e->E.nslots; i++) {
+        const eng_slot *S = &e->E.slots[i];
+        c[i] = !S->live || (skip >> i & 1) ? 0 : lcp(toks(S), toks_n(S), prompt, np);
+    }
 }
 static bool is_pin(sm_engine *e, int pos) {
     for (int i = 0; i < e->pp.npin; i++) if (e->pp.pin[i] == pos) return true;
@@ -402,7 +401,7 @@ static bool is_pin(sm_engine *e, int pos) {
 // exact：src 與從 0 開始的 prefill 逐位元相同
 static void snap_put_at(sm_engine *e, eng_slot *S, const void *src, int pos, bool exact) {
     eng *E = &e->E;
-    const int at = sm_snap_place(&S->meta, pos, exact, e->par, snap_cap(e));
+    const int at = sm_snap_place(&S->meta, pos, exact, e->par, sm_snap_cap(e->par, sm_slots_live(&e->host)));
     if (at < 0) return;
     if (!(at == S->nsnap ? eng_snap_save(E, S, src, pos) : eng_snap_store(E, S, at, src, pos))) { note("snapshot"); return; }
     sm_snap_meta *n = &S->snaps[at];
@@ -810,18 +809,14 @@ static int dc_load(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
 
 // ---------------------------------------------------------------- 從別的 slot 複製前綴（xs_copy）
 static int xs_copy(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int have) {
-    int bl = 0, bs = -1, bi = -1;
-    for (int i = 0; i < e->E.nslots; i++) {
-        eng_slot *o = &e->E.slots[i];
-        if (o == S || !o->live || o->bad) continue;
-        int c = lcp(toks(o), toks_n(o), prompt, np);
-        if (o->nimg || S->nimg) c = img_lcp(o->img, o->nimg, S->img, S->nimg, c); // S 的表已是這個 prompt 的（restore）
-        for (int k = 0; k < o->nsnap; k++) {
-            const sm_snap_meta *n = &o->snaps[k];
-            if (sn_cross(n) && n->pos > have && n->pos <= c && n->pos <= np - 1 && n->pos <= o->pos && n->pos > bl) { bl = n->pos; bs = i; bi = k; }
-        }
+    int bs, bi, c[SM_PAR_MAX];
+    commons(e, prompt, np, 1ull << S->id, c);
+    for (int i = 0; i < e->E.nslots; i++) { // vision：S 的表已是這個 prompt 的（restore）
+        const eng_slot *o = &e->E.slots[i];
+        if (o->nimg || S->nimg) c[i] = img_lcp(o->img, o->nimg, S->img, S->nimg, c[i]);
     }
-    if (bs < 0 || bl - have < 256) return 0;
+    const int bl = sm_xs_find(&e->host, &S->meta, c, np, have, &bs, &bi);
+    if (!bl) return 0;
     eng_slot *o = &e->E.slots[bs];
     snap_inval(e, S, 0);
     if (!eng_state_copy(&e->E, S, o, o->snapb[bi].d.dev, bl)) { note("xs_copy"); eng_slot_reset(&e->E, S); S->kvlen = 0; return 0; }
@@ -1023,17 +1018,11 @@ int sm_engine_par_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
         const int b = sm_snap_best(&S->meta, lcp(toks(S), toks_n(S), prompt, np), np, S->tag);
         if (b >= 0) have = S->snaps[b].pos;
     }
-    int x = 0;
-    for (int i = 0; i < e->E.nslots; i++) { // 同 xs_copy
-        const eng_slot *o = &e->E.slots[i];
-        if (o == S || !o->live || o->bad || o->nimg) continue;
-        const int c = lcp(toks(o), toks_n(o), prompt, np);
-        for (int k = 0; k < o->nsnap; k++) {
-            const sm_snap_meta *n = &o->snaps[k];
-            if (sn_cross(n) && n->pos > x && n->pos <= c && n->pos <= np - 1 && n->pos <= o->pos) x = n->pos;
-        }
-    }
-    if (x - have >= 256) have = x;
+    int bs, bk, c[SM_PAR_MAX];
+    commons(e, prompt, np, 1ull << sid, c); // 同 xs_copy
+    for (int i = 0; i < e->E.nslots; i++) if (e->E.slots[i].nimg) c[i] = 0;
+    const int x = sm_xs_find(&e->host, &S->meta, c, np, have, &bs, &bk);
+    if (x) have = x;
     if (e->cache_dir[0] && have < np / 2) { // 同 dc_load 的選法（只看檔名與 token 的雜湊，不讀檔）
         DIR *d = opendir(e->cache_dir);
         if (d) {
@@ -1659,7 +1648,7 @@ size_t sm_engine_par_need(sm_engine *e, int ntok, int nlive) {
     const size_t pages = ((size_t)ntok + E_TMAX + ch - 1) / ch * ch / KOPS_KV_PAGE;
     int ns = E_SNAP_MAX; // 快照的份數上限：同 snap_cap（並發時依同時在用的 slot 數）
     if (e->par) {
-        if (getenv("SALMON_PAR_SNAPS")) ns = snap_cap(e);
+        if (getenv("SALMON_PAR_SNAPS")) ns = sm_snap_cap(true, nlive);
         else { ns = 24 / (nlive > 0 ? nlive : 1); ns = ns < 4 ? 4 : ns > E_SNAP_MAX ? E_SNAP_MAX : ns; }
     }
     // 狀態 + 快照 + 待重放緩衝區（spb，小於一份狀態）

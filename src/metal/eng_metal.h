@@ -160,16 +160,12 @@ void sm_me_attn(sm_menc *c, const sm_mlayer *L, int nq, const sm_buf *const *kv,
 // 沒有逐層 trace 結構（CUDA 的 eng_trace）：trace_buf / trace_bytes 維持 NULL / 0
 struct sm_mpar; // 並發層的私有狀態（並發層自己配置、定義 sm_mpar_free）
 struct sm_engine {
+    SM_HOST;                         // slot 的表、nslots、cur、clk、nf_bad、persist、snapat、xs_n（eng_slots.h）
     sm_meng *E;
     int max_ctx;
     sm_mslot *slots[SM_PAR_MAX];     // open 時全部建好（沒配置記憶體的 live = false，用到才 sm_mslot_alloc）
-    int nslots, cur;                 // cur：單一對話模式的 slot
     bool par_on;                     // 用過 par_* API（並發層設）
-    unsigned long long clk, nf_bad;  // nf_bad：位元 = slot 因 NaN / inf 丟掉過
-    int persist[8], persist_a[8], npersist;
-    int snapat[SM_PAR_SNAPAT_MAX], npin_at;
-    int pin[16], npin;
-    int xs_n;                        // 上一次 restore 從別的 slot 複製了幾個
+    int persist_a[8], pin[16], npin; // persist 對齊後的位置；pin = persist 與 snapat 的
     char cache_dir[1024], fp_model[96];
     long long dcs[SM_DC_NSTAT];
     struct sm_mpar *par;
@@ -179,6 +175,7 @@ void sm_mpar_free(struct sm_mpar *p); // sm_engine_close 在 par 不是 NULL 時
 // ---------------------------------------------------------------- eng_cache.c（規則同 CUDA：engine_cuda.c 的 snap_* / dc_* / xs_copy / restore / pf_plan）
 enum { SM_M_CK = 64 };
 int sm_mc_lcp(const int32_t *a, int na, const int32_t *b, int nb);
+void sm_mc_commons(const sm_engine *e, const int32_t *prompt, int np, unsigned long long skip, int *c); // 各 slot 的 token 與 prompt 的共同前綴（沒配置的、skip 裡的填 0）
 void sm_mc_snap(sm_engine *e, sm_mslot *S);                           // 目前狀態存快照
 void sm_mc_drop_after(sm_mslot *S, int common);                       // 丟掉比 common 長的快照
 int sm_mc_restore(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int tag, bool *cont); // 還原到最好的狀態；回傳起點、−1 = 失敗

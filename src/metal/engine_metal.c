@@ -21,6 +21,7 @@ sm_engine *sm_engine_open(const char *model_dir, int max_ctx, char *err, size_t 
         sm_mslot *S = e->slots[e->nslots] = calloc(1, sizeof *S);
         if (!S) break;
         S->id = e->nslots;
+        e->sv[e->nslots] = &S->meta;
         S->tag = -1;
     }
     bool ok = sm_mc_open(e, err, errlen);
