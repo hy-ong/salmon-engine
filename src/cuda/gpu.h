@@ -17,20 +17,14 @@
 extern "C" {
 #endif
 
-double sm_now(void); // 單調時鐘（秒；plat.c）
-
 typedef struct sm_stream sm_stream;
 typedef struct sm_event sm_event;
 typedef struct sm_graph sm_graph;
-typedef struct sm_kernel sm_kernel;
 
 // 最近一次失敗的原因（每個執行緒各一份）
 const char *sm_gpu_error(void);
 
-// ---- 裝置
-sm_gpu *sm_gpu_open(void); // 失敗回傳 NULL（sm_gpu_error 說原因）
-void sm_gpu_close(sm_gpu *g);
-const char *sm_gpu_name(const sm_gpu *g);
+// ---- 裝置（開、關、名稱在 gpu_api.h）
 int sm_gpu_sm_count(const sm_gpu *g);
 void sm_gpu_mem_info(size_t *free_b, size_t *total_b); // cudaMemGetInfo
 size_t sm_gpu_allocated(const sm_gpu *g);              // 這個程序經由 sm_dbuf_new 配置的合計（bytes）
@@ -78,8 +72,7 @@ bool sm_graph_launch(sm_graph *g, sm_stream *s);
 void sm_graph_free(sm_graph *g);
 int sm_graph_nodes(const sm_graph *g);
 
-// ---- kernel：依名稱找編進執行檔的 kernel（gpu_cuda.cu 的表）
-sm_kernel *sm_kernel_get(sm_gpu *g, const char *name); // 找不到回傳 NULL
+// ---- kernel（sm_kernel_get 在 gpu_api.h）
 const char *sm_kernel_name(const sm_kernel *k);
 // args：每個參數的位址（同 cudaLaunchKernel）。pdl = true：加 programmatic stream serialization（PDL）
 bool sm_kernel_launch(sm_stream *s, const sm_kernel *k, const unsigned grid[3], const unsigned block[3], size_t smem, void **args, bool pdl);

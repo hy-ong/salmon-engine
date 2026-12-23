@@ -5,7 +5,6 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-typedef struct sm_kernel sm_kernel;
 typedef struct sm_batch sm_batch;
 
 typedef struct {
@@ -14,18 +13,13 @@ typedef struct {
     size_t size;
 } sm_buf;
 
-// 裝置
-sm_gpu *sm_gpu_open(void);
-void sm_gpu_close(sm_gpu *g);
-const char *sm_gpu_name(const sm_gpu *g);
+// 裝置（開、關、名稱與 sm_kernel_get 在 gpu_api.h）
 size_t sm_gpu_max_working_set(const sm_gpu *g);
 
 // 在執行期編譯 MSL。成功回傳 true；失敗時把錯誤訊息寫進 err。
 // 可以多次呼叫，每次編譯的 library 都會加入搜尋範圍。
 bool sm_gpu_compile(sm_gpu *g, const char *src, size_t len, char *err, size_t errlen);
 
-// 依名稱取得 kernel（第一次會建立 pipeline）。找不到回傳 NULL。
-sm_kernel *sm_kernel_get(sm_gpu *g, const char *name);
 unsigned sm_kernel_max_threads(const sm_kernel *k);
 unsigned sm_kernel_simd_width(const sm_kernel *k);
 
@@ -77,6 +71,3 @@ double sm_gpu_empty_commit_latency(sm_gpu *g, sm_kernel *k, int n);
 // 例如「電源：電池（58%）、低耗電模式：關、散熱：正常」
 void sm_power_desc(char *out, size_t len);
 bool sm_on_battery(void);
-
-// 單調時鐘（秒；plat.c）
-double sm_now(void);

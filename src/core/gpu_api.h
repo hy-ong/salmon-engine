@@ -8,6 +8,14 @@ extern "C" {
 #endif
 
 typedef struct sm_gpu sm_gpu;
+typedef struct sm_kernel sm_kernel;
+
+double sm_now(void); // 單調時鐘（秒；plat.c）
+
+sm_gpu *sm_gpu_open(void); // 失敗回傳 NULL（CUDA：sm_gpu_error 說原因）
+void sm_gpu_close(sm_gpu *g);
+const char *sm_gpu_name(const sm_gpu *g);
+sm_kernel *sm_kernel_get(sm_gpu *g, const char *name); // 依名稱取得 kernel，找不到回傳 NULL（Metal：第一次會建立 pipeline；CUDA：編進執行檔的表）
 
 // autorelease pool（Metal）：長壽執行緒（serve.c 的 par_loop）每輪 push / pop 一次，否則 command buffer、encoder 永遠不會釋放，
 // 綁過它們的 MTLBuffer 被 sm_buf_free 之後記憶體也還不回系統（1.7.0 實測 footprint 每分鐘 +10–15 GB 直到被 SIGKILL）。CUDA：不做事
