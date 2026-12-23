@@ -1,8 +1,9 @@
-// SSD 前綴快取的索引（兩個後端共用，純 CPU）：檔名 <token 雜湊>_<指紋>_<長度>.<副檔名>、找最長的檔、超過上限時的淘汰、有限值檢查。
+// SSD 前綴快取的索引與指紋（兩個後端共用，純 CPU）：檔名 <token 雜湊>_<指紋>_<長度>.<副檔名>、找最長的檔、超過上限時的淘汰、有限值檢查。
 // 檔案內容的格式與讀寫在各後端（src/cuda/engine_cuda.c 的 .qwc、src/metal/eng_cache.c 的 .smc）。
 // 雜湊與檔名改了，已經寫在 SSD 的檔就讀不到（tests/ssd_index_unit.c 比對固定值）
 #pragma once
 #include "engine.h"
+#include "gguf.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -46,3 +47,9 @@ int sm_dc_find(const char *dir, const char *ext, uint32_t fp, const int32_t *pro
 // 目錄裡的檔合計超過 lim 時刪掉最舊的一個（atime：依最後讀取時間，否則依修改時間）。
 // true = 刪了，路徑寫到 op、大小寫到 *osz，呼叫端再叫一次；false = 沒超過，或刪不掉
 bool sm_dc_trim1(const char *dir, const char *ext, bool atime, double lim, char *op, size_t nop, double *osz);
+
+// GGUF 模型的身分「gguf=<主檔大小>-<檔頭雜湊>」寫到 out：檔頭 = metadata 與 tensor 表 [0, data0) 的 FNV-1a 64。
+// 回傳 0 = 好了、1 = 開不了檔、2 = 讀檔頭失敗
+int sm_dc_gguf_id(const sm_gguf *g, char *out, size_t n);
+// 指紋：s 是各後端自己的字串（後端與 prefill 的算法、模型身分）的雜湊。字串改了，舊的檔就不讀
+uint32_t sm_dc_fp(const char *s);

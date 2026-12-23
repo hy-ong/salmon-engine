@@ -4,7 +4,6 @@
 #include "gguf.h"
 #include "ssd_index.h"
 #include <errno.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -110,32 +109,14 @@ void sm_mc_poison(sm_engine *e, sm_mslot *S) {
 
 // ================================================================ SSD（<token 雜湊>_<指紋>_<長度>.smc：檔頭、token、遞迴狀態、每層的 K、V、rawk、kblk）
 typedef struct { char magic[4]; uint32_t len, fp, pad; uint64_t hash; } smc_hdr;
-// 模型身分：主檔大小 + 檔頭（metadata 與 tensor 表）的 FNV-1a（同 CUDA 的 fp_model_gguf）
 bool sm_mc_open(sm_engine *e, char *err, size_t errlen) {
-    const sm_gguf *g = e->E->m->gg;
-    const int fd = open(g->path, O_RDONLY | O_CLOEXEC);
-    const size_t C = 1 << 20;
-    unsigned char *b = malloc(C);
-    uint64_t h = 1469598103934665603ull, done = 0;
-    bool ok = fd >= 0 && b;
-    while (ok && done < g->data0) {
-        const ssize_t r = pread(fd, b, g->data0 - done < C ? (size_t)(g->data0 - done) : C, (off_t)done);
-        if (r <= 0) { ok = false; break; }
-        for (ssize_t i = 0; i < r; i++) h = (h ^ b[i]) * 1099511628211ull;
-        done += (uint64_t)r;
-    }
-    free(b);
-    if (fd >= 0) close(fd);
-    if (!ok) { snprintf(err, errlen, "SSD 快取指紋：讀 GGUF 檔頭失敗"); return false; }
-    snprintf(e->fp_model, sizeof e->fp_model, "gguf=%llu-%016llx", (unsigned long long)g->fsize, (unsigned long long)h);
+    if (sm_dc_gguf_id(e->E->m->gg, e->fp_model, sizeof e->fp_model)) { snprintf(err, errlen, "SSD 快取指紋：讀 GGUF 檔頭失敗"); return false; }
     return true;
 }
 static uint32_t dc_fp(const sm_engine *e) { // 狀態由模型與 prefill 的算法決定；算法改了要換這個字串
     char s[256];
     snprintf(s, sizeof s, "salmon-metal-1|pf=mm|%s", e->fp_model);
-    uint64_t h = 1469598103934665603ull;
-    for (const char *c = s; *c; c++) h = (h ^ (uint8_t)*c) * 1099511628211ull;
-    return (uint32_t)(h ^ (h >> 32)) | 1u;
+    return sm_dc_fp(s);
 }
 static void dc_add(sm_engine *e, int k, long long v) { sm_dc_add(e->dcs, k, v); }
 static void dc_path(const sm_engine *e, const int32_t *t, int len, char *p, size_t n) {

@@ -1,6 +1,7 @@
-// SSD 前綴快取的索引（見 ssd_index.h）
+// SSD 前綴快取的索引與指紋（見 ssd_index.h）
 #include "ssd_index.h"
 #include <dirent.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -46,4 +47,29 @@ bool sm_dc_trim1(const char *dir, const char *ext, bool atime, double lim, char 
     }
     closedir(d);
     return tot > lim && op[0] && !unlink(op);
+}
+
+int sm_dc_gguf_id(const sm_gguf *g, char *out, size_t n) {
+    const int fd = open(g->path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 1;
+    const size_t C = 1 << 20;
+    unsigned char *b = malloc(C);
+    uint64_t h = 1469598103934665603ull, done = 0;
+    bool ok = b;
+    while (ok && done < g->data0) {
+        const ssize_t r = pread(fd, b, g->data0 - done < C ? (size_t)(g->data0 - done) : C, (off_t)done);
+        if (r <= 0) { ok = false; break; }
+        for (ssize_t i = 0; i < r; i++) h = (h ^ b[i]) * 1099511628211ull;
+        done += (uint64_t)r;
+    }
+    free(b);
+    close(fd);
+    if (!ok) return 2;
+    snprintf(out, n, "gguf=%llu-%016llx", (unsigned long long)g->fsize, (unsigned long long)h);
+    return 0;
+}
+uint32_t sm_dc_fp(const char *s) {
+    uint64_t h = 1469598103934665603ull;
+    for (const char *c = s; *c; c++) h = (h ^ (uint8_t)*c) * 1099511628211ull;
+    return (uint32_t)(h ^ (h >> 32)) | 1u;
 }

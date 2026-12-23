@@ -1,4 +1,4 @@
-// ssd_index.c（SSD 前綴快取的索引）的單元測試；純 CPU。期望值由兩個後端原本各自的程式（57d3af3）算出：變了 = 既有的快取檔讀不到。
+// ssd_index.c（SSD 前綴快取的索引與指紋）的單元測試；純 CPU。期望值由兩個後端原本各自的程式（57d3af3）算出：變了 = 既有的快取檔讀不到。
 // 用法：build/ssd_index_unit <暫存用的目錄>
 #include "ssd_index.h"
 #include <fcntl.h>
@@ -26,6 +26,29 @@ static void test_names(void) {
     CHECK(!strcmp(p, "/c/d31e0efe3f376383_01270443_4096.qwc"));
     sm_dc_path("/c", tok_hash(T, 4096), 0x34d3d143, 4096, ".smc", p, sizeof p);
     CHECK(!strcmp(p, "/c/d31e0efe3f376383_34d3d143_4096.smc"));
+}
+
+// 指紋：字串是兩個後端各自的（engine_cuda.c 的 qwc_fp、eng_cache.c 的 dc_fp）
+static void test_fp(void) {
+    char p[1400], id[64], s[256];
+    snprintf(p, sizeof p, "%s/hdr.gguf", D);
+    FILE *f = fopen(p, "wb");
+    if (!f) { perror(p); exit(1); }
+    for (int i = 0; i < 2 << 20; i++) fputc((i * 31 + (i >> 8) * 7) & 255, f);
+    fclose(f);
+    sm_gguf g = {.path = p, .fsize = 123456789012, .data0 = (3u << 20) / 2 + 7}; // 檔頭比一次讀的 1 MB 長
+    CHECK(sm_dc_gguf_id(&g, id, sizeof id) == 0 && !strcmp(id, "gguf=123456789012-3317543aba340980"));
+    g.data0 = (2 << 20) + 1; // 檔比檔頭短
+    CHECK(sm_dc_gguf_id(&g, s, sizeof s) == 2);
+    unlink(p);
+    CHECK(sm_dc_gguf_id(&g, s, sizeof s) == 1);
+    CHECK(sm_dc_fp("qwenark-cuda-1|||pf=tc") == 0x2e6719ed);
+    snprintf(s, sizeof s, "qwenark-cuda-1|||pf=tc|pf=q8tc5|%s", id);
+    CHECK(sm_dc_fp(s) == 0xea39b2a3);
+    snprintf(s, sizeof s, "qwenark-cuda-1|||pf=tc|pf=dec|%s", id);
+    CHECK(sm_dc_fp(s) == 0x01270443);
+    snprintf(s, sizeof s, "salmon-metal-1|pf=mm|%s", id);
+    CHECK(sm_dc_fp(s) == 0x34d3d143);
 }
 
 static void mk(const char *path, int bytes, time_t at, time_t mt) {
@@ -106,6 +129,7 @@ int main(int argc, char **argv) {
     snprintf(D, sizeof D, "%s/ssd_index.%d", argv[1], (int)getpid());
     if (mkdir(D, 0755)) { perror(D); return 1; }
     test_names();
+    test_fp();
     test_find();
     test_trim();
     test_finite();

@@ -10,7 +10,6 @@
 #include "plat.h"
 #include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -88,20 +87,10 @@ static void note(const char *what) { // 每種呼叫第一次失敗時寫一行�
 // 數值與 q8tc 不同，舊的 pf=q8tc 檔不讀（q8tc2、q8tc3 是沒上線的測試版，也不讀）
 static bool fp_model_gguf(sm_engine *e, char *err, size_t errlen) {
     const sm_gguf *g = e->E.m->gg;
-    const int fd = g ? open(g->path, O_RDONLY | O_CLOEXEC) : -1;
-    if (fd < 0) { snprintf(err, errlen, "SSD 快取指紋：開不了 GGUF 主檔"); return false; }
-    uint64_t h = 1469598103934665603ull, done = 0;
-    static unsigned char b[1 << 20];
-    while (done < g->data0) {
-        const size_t want = g->data0 - done < sizeof b ? (size_t)(g->data0 - done) : sizeof b;
-        const ssize_t r = pread(fd, b, want, (off_t)done);
-        if (r <= 0) { close(fd); snprintf(err, errlen, "SSD 快取指紋：讀 GGUF 檔頭失敗"); return false; }
-        for (ssize_t i = 0; i < r; i++) h = (h ^ b[i]) * 1099511628211ull;
-        done += (uint64_t)r;
-    }
-    close(fd);
-    snprintf(e->fp_model, sizeof e->fp_model, "|pf=%s|gguf=%llu-%016llx", e->pf_dec ? "dec" : "q8tc5", (unsigned long long)g->fsize,
-             (unsigned long long)h);
+    char id[64];
+    const int r = g ? sm_dc_gguf_id(g, id, sizeof id) : 1;
+    if (r) { snprintf(err, errlen, r == 1 ? "SSD 快取指紋：開不了 GGUF 主檔" : "SSD 快取指紋：讀 GGUF 檔頭失敗"); return false; }
+    snprintf(e->fp_model, sizeof e->fp_model, "|pf=%s|%s", e->pf_dec ? "dec" : "q8tc5", id);
     return true;
 }
 
@@ -494,9 +483,7 @@ static uint32_t qwc_fp(const sm_engine *e) { // 狀態由模型與 prefill 的�
     // Ultra 的字串不變（e->fp_model 是空字串）；GGUF 另接模型身分（fp_model_gguf），Ultra 留下的檔不會被讀到
     snprintf(s, sizeof s, "qwenark-cuda-1|%s|%s|pf=tc%s", getenv("SALMON_GGUF") ? getenv("SALMON_GGUF") : "", getenv("SALMON_GGUF_PARTS") ? getenv("SALMON_GGUF_PARTS") : "",
              e->fp_model);
-    uint64_t h = 1469598103934665603ull;
-    for (const char *c = s; *c; c++) h = (h ^ (uint8_t)*c) * 1099511628211ull;
-    return (uint32_t)(h ^ (h >> 32)) | 1u;
+    return sm_dc_fp(s);
 }
 static int last_eos_of(const eng_slot *S, int len) {
     for (int i = len - 1; i >= 0; i--) if (S->hist[2 + i] == E_EOS) return i + 1;
