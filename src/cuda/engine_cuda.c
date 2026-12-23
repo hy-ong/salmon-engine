@@ -4,6 +4,7 @@
 #include "eng_core.h"
 #include "eng_spec.h"
 #include "gguf.h"
+#include "ssd_index.h"
 #include "eng_vr.h"
 #include "eng_vis.h"
 #include "plat.h"
@@ -487,11 +488,6 @@ static int img_lcp(const sm_img *a, int na, const sm_img *b, int nb, int c) {
 // QWC4（狀態存 BF16 的試作，7701eb4）、QWC2（Qwen3.8）排列不同，都不讀）
 _Static_assert(sizeof(kops_gdn_st) == 4, "SSD 快取把整個遞迴狀態當 FP32 檢查有限值（kops.h 的 kops_gdn_st）");
 typedef struct { char magic[4]; uint32_t len, last_eos, fp; uint64_t hash; } qwc_hdr;
-static uint64_t tok_hash(const int32_t *t, int n) {
-    uint64_t h = 1469598103934665603ull;
-    for (int i = 0; i < n; i++) h = (h ^ (uint32_t)t[i]) * 1099511628211ull;
-    return h;
-}
 static uint32_t qwc_fp(const sm_engine *e) { // 狀態由模型與 prefill 的格式決定（逐位元），不同的檔不能混用
     char s[2048];
     // pf=tc：prefill 一律是 kpf（字串照舊，現有的檔還能讀；以前借 decode forward 算的 prefill 是 pf=dec，指紋不同、不會讀到）。
@@ -506,12 +502,8 @@ static int last_eos_of(const eng_slot *S, int len) {
     for (int i = len - 1; i >= 0; i--) if (S->hist[2 + i] == E_EOS) return i + 1;
     return 1;
 }
-static double dc_lim(void) { return env_f("SALMON_CACHE_GB", 20) * 1e9; } // SSD 快取目錄的上限（位元組）
-static double evict_min(void) { return env_f("SALMON_EVICT_PERSIST_MIN", 4096); } // slot 釋放時至少這麼長的狀態才寫 SSD
-static void dc_add(sm_engine *e, int k, long long v) { __atomic_fetch_add(&e->dcs[k], v, __ATOMIC_RELAXED); }
-void sm_engine_dc_stats(sm_engine *e, long long out[SM_DC_NSTAT]) {
-    for (int k = 0; k < SM_DC_NSTAT; k++) out[k] = e ? __atomic_load_n(&e->dcs[k], __ATOMIC_RELAXED) : 0;
-}
+static void dc_add(sm_engine *e, int k, long long v) { sm_dc_add(e->dcs, k, v); }
+void sm_engine_dc_stats(sm_engine *e, long long out[SM_DC_NSTAT]) { sm_dc_read(e ? e->dcs : NULL, out); }
 static void dc_lost_put(sm_engine *e, uint64_t h, int len, char why) {
     e->lost[e->nlost % DC_LOST_N] = (dc_lost){h, len, why};
     e->nlost++;
@@ -534,25 +526,9 @@ static const char *dc_lost_why(char w) {
 static void dc_trim_dir(sm_engine *e) {
     const double lim = dc_lim();
     const uint32_t fp = qwc_fp(e);
-    for (;;) {
-        DIR *d = opendir(e->cache_dir);
-        if (!d) return;
-        double tot = 0, osz = 0;
-        time_t oldest = 0;
-        char op[1400] = "";
-        for (struct dirent *de; (de = readdir(d));) {
-            const size_t l = strlen(de->d_name);
-            if (l < 5 || strcmp(de->d_name + l - 4, ".qwc")) continue;
-            char p[1400];
-            snprintf(p, sizeof p, "%s/%s", e->cache_dir, de->d_name);
-            struct stat sb;
-            if (stat(p, &sb)) continue;
-            tot += (double)sb.st_size;
-            if (!op[0] || sb.st_atime < oldest) { oldest = sb.st_atime; osz = (double)sb.st_size; snprintf(op, sizeof op, "%s", p); }
-        }
-        closedir(d);
-        if (tot <= lim || !op[0]) return;
-        unlink(op);
+    char op[1400];
+    double osz;
+    while (sm_dc_trim1(e->cache_dir, ".qwc", true, lim, op, sizeof op, &osz)) {
         dc_add(e, SM_DC_DELETED, 1);
         const char *b = strrchr(op, '/');
         b = b ? b + 1 : op;
@@ -565,18 +541,8 @@ static void dc_trim_dir(sm_engine *e) {
 }
 // 要寫到 SSD（或剛讀回）的內容全是有限值嗎（同 v1.8.0 的 dc_finite；dc_put / dc_get 逐段、dc_put_kv / dc_get_kv 逐頁檢查）：
 // 狀態（FP32），每個 attention 層的 K、V、區塊 key（FP16）與 rawk（BF16）
-static bool fin_f32(const void *p, size_t bytes) {
-    const uint32_t *w = p;
-    uint32_t bad = 0;
-    for (size_t i = 0; i < bytes / 4; i++) bad |= (w[i] & 0x7f800000u) == 0x7f800000u;
-    return !bad;
-}
-static bool fin_f16(const void *p, size_t bytes) {
-    const uint16_t *w = p;
-    uint32_t bad = 0;
-    for (size_t i = 0; i < bytes / 2; i++) bad |= (w[i] & 0x7c00u) == 0x7c00u;
-    return !bad;
-}
+static bool fin_f32(const void *p, size_t bytes) { return finite32(p, bytes); }
+static bool fin_f16(const void *p, size_t bytes) { return finite16(p, bytes, 0x7c00u); }
 // SSD 快取的狀態與 KV 經 pinned 的暫存分段搬（每段 DC_STAGE），邊搬邊檢查有限值。
 // 一次 cudaMemcpy 到 / 從 malloc 的 pageable 緩衝區在 GB10 上只有 ~130 MB/s：persist 點在 prefill 中間同步寫，
 // 44K 的 prompt（1.5 GB）光讀回就 11 秒，pinned 分段不到 1 秒。讀檔（dc_get）用兩半輪流：讀下一段時上一段在拷貝
@@ -614,12 +580,7 @@ static bool dc_put(sm_engine *e, FILE *fo, const void *dev, size_t n, bool f16, 
     }
     return true;
 }
-static bool fin_bf16(const void *p, size_t bytes) {
-    const uint16_t *w = p;
-    uint32_t bad = 0;
-    for (size_t i = 0; i < bytes / 2; i++) bad |= (w[i] & 0x7f80u) == 0x7f80u;
-    return !bad;
-}
+static bool fin_bf16(const void *p, size_t bytes) { return finite16(p, bytes, 0x7f80u); }
 // 一頁 KV 全是有限值嗎（每個 attention 層：K、V、區塊 key 是 FP16，rawk 是 BF16）
 static bool fin_kv(const char *p, size_t pb) {
     bool ok = true;
@@ -703,7 +664,7 @@ static bool dc_write(sm_engine *e, eng_slot *S, int i, bool ev) {
     const uint32_t fp = qwc_fp(e);
     const uint64_t h = tok_hash(toks(S), len);
     char path[1400], tmp[1500];
-    snprintf(path, sizeof path, "%s/%016llx_%08x_%d.qwc", e->cache_dir, (unsigned long long)h, fp, len);
+    sm_dc_path(e->cache_dir, h, fp, len, ".qwc", path, sizeof path);
     if (!access(path, F_OK)) {
         if (ev) fprintf(stderr, "[ssd] 不寫（釋放 slot %d）：%d 個 token 的檔已經有了\n", S->id, len);
         return true;
@@ -750,23 +711,10 @@ static bool dc_write(sm_engine *e, eng_slot *S, int i, bool ev) {
 }
 // 找最長的檔（min_len < len ≤ np − 1、64 的倍數、雜湊相同）：回傳長度（0 = 沒有），路徑寫到 bp
 static int dc_find(sm_engine *e, const int32_t *prompt, int np, int min_len, char *bp, size_t nbp, bool dbg) {
-    DIR *d = opendir(e->cache_dir);
-    if (!d) return 0;
     const uint32_t fp = qwc_fp(e);
+    const int best = sm_dc_find(e->cache_dir, ".qwc", fp, prompt, np, min_len, bp, nbp);
+    if (best < 0) return 0;
     if (dbg && getenv("SALMON_CACHE_DBG")) fprintf(stderr, "[cache] 找 SSD 檔：指紋 %08x\n", fp);
-    int best = 0;
-    for (struct dirent *de; (de = readdir(d));) {
-        unsigned long long h;
-        unsigned f;
-        int len;
-        if (sscanf(de->d_name, "%16llx_%8x_%d.qwc", &h, &f, &len) != 3 || f != fp || len <= min_len || len > np - 1 || len % CK || len <= best) continue;
-        const size_t l = strlen(de->d_name);
-        if (l < 4 || strcmp(de->d_name + l - 4, ".qwc")) continue;
-        if (tok_hash(prompt, len) != h) continue;
-        best = len;
-        snprintf(bp, nbp, "%s/%s", e->cache_dir, de->d_name);
-    }
-    closedir(d);
     return best;
 }
 // SSD 沒有可用的檔：這個 prompt 的前綴（比 have 長的）有沒有在 dc_lost 裡，寫進 log（沒有 = 沒存過：新內容，或那段狀態太久以前離開）
