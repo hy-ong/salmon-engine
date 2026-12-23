@@ -41,7 +41,6 @@ static sm_mslot *par_slot(sm_engine *e, int sid) {
     e->par_on = true;
     return e->slots[sid];
 }
-static int common(const sm_mslot *S, const int32_t *prompt, int np) { return S->live ? sm_mc_lcp(sm_mslot_toks(S), S->kvlen, prompt, np) : 0; }
 static int keep_of(const sm_mslot *S) { return sm_snap_keep_pos(&S->meta, S->kvlen); }
 
 // ---------------------------------------------------------------- 選 slot 與設定
@@ -49,26 +48,9 @@ int sm_engine_par_slots(sm_engine *e) { return e ? e->nslots : 0; }
 int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, unsigned long long busy) {
     if (!par_slot(e, 0)) return -1;
     const double now = sm_now(), age = env_f("SALMON_SLOT_AGE", 900);
-    int best = -1, bc = -1, bloss = 0;
-    for (int i = 0; i < e->nslots; i++) { // 共同前綴夠長、不會為它丟掉太多別的狀態
-        sm_mslot *S = e->slots[i];
-        if (busy >> i & 1) { S->last = now; continue; }
-        if (!S->live) continue;
-        const int c = common(S, prompt, np), keep = keep_of(S);
-        const int loss = keep > c ? keep - sm_snap_keep_pos(&S->meta, imin(c, np - 1)) : 0;
-        if ((c >= 1024 || c >= np / 2) && loss <= imax(16384, c) && (c > bc || (c == bc && loss < bloss))) { best = i; bc = c; bloss = loss; }
-    }
-    if (best >= 0) return best;
-    for (int i = 0; i < e->nslots; i++) if (!(busy >> i & 1) && !e->slots[i]->live) return i;
-    double bs = 1e300;
-    for (int i = 0; i < e->nslots; i++) { // 會丟掉的狀態 × 近期度最小的；同分取最久沒用的
-        const sm_mslot *S = e->slots[i];
-        if (busy >> i & 1) continue;
-        const int keep = keep_of(S);
-        const double sc = (keep > common(S, prompt, np) ? keep : 0) / (1.0 + (now - S->last) / age);
-        if (sc < bs || (sc == bs && best >= 0 && S->used < e->slots[best]->used)) { bs = sc; best = i; }
-    }
-    return best;
+    int c[SM_PAR_MAX];
+    sm_mc_commons(e, prompt, np, busy, c);
+    return sm_par_pick(&e->host, c, np, busy, now, age, false);
 }
 void sm_engine_par_tag(sm_engine *e, int sid, int id) { sm_mslot *S = par_slot(e, sid); if (S) S->tag = id; }
 void sm_engine_par_persist(sm_engine *e, const int *pos, int n) {

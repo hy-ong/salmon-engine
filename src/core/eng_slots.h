@@ -67,3 +67,7 @@ int sm_slots_live(const sm_host *h); // 在用的 slot 數
 int sm_xs_find(const sm_host *h, const sm_slot_meta *S, const int *c, int np, int have, int *bs, int *bk);
 // 單一對話：共同前綴最長的；太短就用沒配置過的 / 最久沒用的
 int sm_slot_pick(const sm_host *h, const int *c, int np);
+// 並發：選沒在用的 slot（busy 位元 = 正在用），−1 = 沒有。共同前綴夠長、不會為它丟掉太多別的狀態的優先；再來是沒配置過的；最後是
+// 會丟掉的狀態 × 近期度最小的（age 秒為單位，同分取最久沒用的）。正在用的 slot 順便把 last 記成 now。
+// recip：近期度先取倒數再乘（CUDA）；否則直接除（Metal）。兩種只差最後一位的捨入，各自照原本的
+int sm_par_pick(sm_host *h, const int *c, int np, unsigned long long busy, double now, double age, bool recip);

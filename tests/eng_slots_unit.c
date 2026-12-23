@@ -127,6 +127,30 @@ static void test_slot_pick(void) {
     sl[2].used = 4;
     CHECK(sm_slot_pick(&H, (int[4]){10, 20, 40}, 100) == 1);  // 都配置了：最久沒用的
 }
+static void test_par_pick(void) {
+    for (int r = 0; r < 2; r++) {
+        slots(3);
+        CHECK(sm_par_pick(&H, (int[4]){0}, 100, 0, 1000, 900, r) == 0);
+        CHECK(sm_par_pick(&H, (int[4]){0}, 100, 7, 1000, 900, r) == -1 && sl[2].last == 1000); // 都在用
+        for (int i = 0; i < 2; i++) sl[i].live = true, sl[i].kvlen = sl[i].pos = 40000;
+        CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, 0, 1000, 900, r) == 1);
+        CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, 2, 1000, 900, r) == 0);
+        add(&sl[1], 32000, true, false, 1); // 接 700 個會丟掉 32000 個：不選它
+        CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, 0, 1000, 900, r) == 0);
+        add(&sl[1], 640, true, false, 1);
+        CHECK(sm_par_pick(&H, (int[4]){0, 700}, 1200, 0, 1000, 900, r) == 2); // 沒配置過的
+        sl[2].live = true;
+        sl[2].kvlen = 40000;
+        add(&sl[2], 16000, true, false, 1);
+        add(&sl[0], 19200, true, false, 1);
+        sl[0].last = sl[1].last = sl[2].last = 1000;
+        CHECK(sm_par_pick(&H, (int[4]){0}, 1200, 0, 1000, 900, r) == 2); // 丟掉的最少
+        sl[1].last = -2000;
+        CHECK(sm_par_pick(&H, (int[4]){0}, 1200, 0, 1000, 900, r) == 1); // 很久沒用的
+        for (int i = 0; i < 3; i++) sl[i].nsnap = 0, sl[i].used = 9 - (unsigned)i;
+        CHECK(sm_par_pick(&H, (int[4]){0}, 1200, 0, 1000, 900, r) == 2); // 都沒有可丟的：最久沒用的
+    }
+}
 
 int main(void) {
     test_match();
@@ -137,6 +161,7 @@ int main(void) {
     test_best();
     test_xs();
     test_slot_pick();
+    test_par_pick();
     if (fails) { fprintf(stderr, "eng_slots_unit：%d 項失敗\n", fails); return 1; }
     printf("eng_slots_unit OK\n");
     return 0;

@@ -1222,28 +1222,9 @@ static eng_slot *par_slot(sm_engine *e, int sid) {
 int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, unsigned long long busy) {
     e->par = true;
     const double now = sm_now(), age = env_f("SALMON_SLOT_AGE", 900);
-    int best = -1, bc = -1, bloss = 0;
-    for (int i = 0; i < e->E.nslots; i++) {
-        eng_slot *S = &e->E.slots[i];
-        if (busy >> i & 1) { S->last = now; continue; }
-        if (!S->live) continue;
-        const int c = lcp(toks(S), toks_n(S), prompt, np);
-        int g = 0;
-        for (int k = 0; k < S->nsnap; k++) if (sn_cross(&S->snaps[k]) && S->snaps[k].pos <= c && S->snaps[k].pos <= np - 1 && S->snaps[k].pos > g) g = S->snaps[k].pos;
-        const int keep = snap_keep(S), loss = keep > c ? keep - g : 0;
-        if ((c >= 1024 || c >= np / 2) && loss <= (16384 > c ? 16384 : c) && (c > bc || (c == bc && loss < bloss))) { best = i; bc = c; bloss = loss; }
-    }
-    if (best >= 0) return best;
-    for (int i = 0; i < e->E.nslots; i++) if (!(busy >> i & 1) && !e->E.slots[i].live) return i;
-    double bs = 1e300;
-    for (int i = 0; i < e->E.nslots; i++) {
-        eng_slot *S = &e->E.slots[i];
-        if (busy >> i & 1) continue;
-        const int keep = snap_keep(S), c = lcp(toks(S), toks_n(S), prompt, np);
-        const double loss = keep > c ? keep : 0, rec = 1.0 / (1.0 + (now - S->last) / age), sc = loss * rec;
-        if (sc < bs || (sc == bs && best >= 0 && S->used < e->E.slots[best].used)) { bs = sc; best = i; }
-    }
-    return best;
+    int c[SM_PAR_MAX];
+    commons(e, prompt, np, busy, c);
+    return sm_par_pick(&e->host, c, np, busy, now, age, true);
 }
 
 void sm_engine_par_tag(sm_engine *e, int sid, int id) { eng_slot *S = par_slot(e, sid); if (S) S->tag = id; }
