@@ -364,7 +364,7 @@ int sm_engine_par_slots(sm_engine *e) { return e ? e->E.nslots : 0; }
 // ================================================================ 前綴快取（同 v1.8.0 的 slot / 快照 / SSD；見 engine.c）
 // PF：單獨跑的長 prompt 每幾個 token 問一次讓不讓（新來的請求最壞約等一段，6144 約 1.8 秒；16K 分 3 段）。
 // PF_TAIL：讓出的分段之後剩這麼多以內的尾巴併進前一段（見 gen_run1 的 prefill）
-enum { CK = 64, PF = 6144, PF_TAIL = PF / 8 };
+enum { CK = SM_CK, PF = SM_PF, PF_TAIL = SM_PF_TAIL };
 static bool sn_cross(const eng_snap *n) { return n->pos > 0 && n->exact && n->pos % CK == 0; }
 static bool sn_cont(const eng_snap *n, int np, int tag) { return tag >= 0 && n->tag == tag && n->pos == np - 1; }
 static bool sn_ok(const eng_snap *n, int np, int tag) { return n->pos > 0 && n->pos <= np - 1 && (sn_cross(n) || sn_cont(n, np, tag)); }

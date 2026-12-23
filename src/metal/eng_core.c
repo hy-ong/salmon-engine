@@ -33,7 +33,7 @@ static const char SRC[] = {
 #embed "kernels/q4_eng.metal"
 };
 
-enum { D = SM_HIDDEN, HCD = SM_HCD, V = SM_VOCAB, TK = SM_TOPK, ATT_CH = 128, EOS = 248044 }; // ATT_CH：attention 核心一次幾列（part、score 的大小）
+enum { D = SM_HIDDEN, HCD = SM_HCD, V = SM_VOCAB, TK = SM_TOPK, ATT_CH = 128, EOS = SM_EOS }; // ATT_CH：attention 核心一次幾列（part、score 的大小）
 static size_t up(size_t n, size_t a) { return (n + a - 1) / a * a; }
 
 // ================================================================ 權重
