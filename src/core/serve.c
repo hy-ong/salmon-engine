@@ -34,6 +34,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "chat.h"
+#include "eng_util.h"
 #include "engine.h"
 #include "json.h"
 #include "plat.h" // 系統記憶體、定時器與 signal 執行緒
@@ -1408,21 +1409,16 @@ enum { RC_MAX = 32 };
 static pthread_mutex_t rc_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct { int32_t *t; int n; unsigned long long used; } rc[RC_MAX];
 static unsigned long long rc_clock;
-static int lcp32(const int32_t *a, int na, const int32_t *b, int nb) {
-    int i = 0;
-    while (i < na && i < nb && a[i] == b[i]) i++;
-    return i;
-}
 static void rc_put(const int32_t *t, int n) { // 記下這段已經算過的 token（同一個對話的舊紀錄是它的前綴：換掉）
     if (n < 256) return;
     pthread_mutex_lock(&rc_mu);
     int k = -1;
     for (int i = 0; i < RC_MAX && k < 0; i++)
-        if (rc[i].t && lcp32(rc[i].t, rc[i].n, t, n) >= (rc[i].n < n ? rc[i].n : n)) k = i;
+        if (rc[i].t && lcp(rc[i].t, rc[i].n, t, n) >= (rc[i].n < n ? rc[i].n : n)) k = i;
     if (k < 0)
         for (int i = 0; i < RC_MAX; i++)
             if (k < 0 || !rc[i].t || (rc[k].t && rc[i].used < rc[k].used)) { k = i; if (!rc[i].t) break; }
-    if (rc[k].t && rc[k].n >= n && lcp32(rc[k].t, rc[k].n, t, n) >= n) rc[k].used = ++rc_clock; // 已經有更長的
+    if (rc[k].t && rc[k].n >= n && lcp(rc[k].t, rc[k].n, t, n) >= n) rc[k].used = ++rc_clock; // 已經有更長的
     else {
         int32_t *cp = malloc(sizeof(int32_t) * (size_t)n);
         if (cp) {
@@ -1439,7 +1435,7 @@ static int rc_lcp(const int32_t *t, int n) { // 與最近算過的最長共用�
     int best = 0;
     pthread_mutex_lock(&rc_mu);
     for (int i = 0; i < RC_MAX; i++)
-        if (rc[i].t) { const int l = lcp32(rc[i].t, rc[i].n, t, n); if (l > best) best = l; }
+        if (rc[i].t) { const int l = lcp(rc[i].t, rc[i].n, t, n); if (l > best) best = l; }
     pthread_mutex_unlock(&rc_mu);
     return best;
 }
@@ -1468,7 +1464,7 @@ static int inf_lcp(const int32_t *t, int n) { // 與進行中的 prompt 的最�
     int best = 0;
     pthread_mutex_lock(&rc_mu);
     for (int i = 0; i < INF_MAX; i++)
-        if (inf[i].t) { const int l = lcp32(inf[i].t, inf[i].n, t, n); if (l > best) best = l; }
+        if (inf[i].t) { const int l = lcp(inf[i].t, inf[i].n, t, n); if (l > best) best = l; }
     pthread_mutex_unlock(&rc_mu);
     return best;
 }
@@ -1725,7 +1721,7 @@ static bool coal_ahead(const job *a, const job *b) { // a 排在 b 前面（嚴�
 }
 static int coal_lcp(job *a, job *b) { // 共用前綴長度（記在兩邊，同一對只比一次）
     for (int i = 0; i < a->ncl; i++) if (a->cl_id[i] == b->id) return a->cl_n[i];
-    const int l = lcp32(a->ids, a->np, b->ids, b->np);
+    const int l = lcp(a->ids, a->np, b->ids, b->np);
     job *jj[2] = {a, b};
     for (int k = 0; k < 2; k++) {
         job *x = jj[k];

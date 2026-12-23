@@ -6,6 +6,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "eng.h"
+#include "eng_const.h"
+#include "eng_err.h"
 #include "engine.h"
 #include "gpu.h"
 #include "kops/kops.h"
@@ -14,16 +16,16 @@
 #include "wload.h"
 
 enum {
-    E_D = 2048, E_HC = 4, E_HCD = 8192, E_LR = 256, E_V = 248320,
-    E_NLIN = 30, E_NATT = 10,
-    E_VH = 32, E_KH = 16, E_QKV = 8192, E_Z = 4096, // DeltaNet：value / key head、conv 的通道（q 2048 | k 2048 | v 4096）、z
+    E_D = SM_HIDDEN, E_HC = SM_HC, E_HCD = SM_HCD, E_LR = SM_HC_LOWRANK, E_V = SM_VOCAB,
+    E_NLIN = SM_NLIN, E_NATT = SM_NATT,
+    E_VH = SM_LIN_VH, E_KH = SM_LIN_KH, E_QKV = SM_LIN_QKV, E_Z = 4096, // DeltaNet：value / key head、conv 的通道（q 2048 | k 2048 | v 4096）、z
     E_QG = 8192, E_AY = 4096, E_IQK = 640,          // QSA：q + gate、attention 輸出（16 × 256）、indexer q（4 × 128）+ raw k（128）
-    E_E = 256, E_TOPK = 8, E_FF = 512,              // MoE
+    E_E = SM_EXPERTS, E_TOPK = SM_TOPK, E_FF = SM_MOE_INTER, // MoE
     E_TR = E_LR + E_HC,     // HC 的 down 輸出 t 與 inject 輸出 raw 相鄰（raw = t + E_LR）
     E_TMAX = 8,             // 一個 slot 一次 forward 最多幾個 token（kops 的 NB 上限）
     E_BMAX = 72,            // 一次 forward 最多幾列（並發 MTP 的驗證：各 slot 的 [目前 token, 猜測 …] 合計；= KQ_SXMOE_NB_MAX）
-    E_EOS = 248044,
-    E_KV_ALIGN = 4096,      // KV 容量的對齊
+    E_EOS = SM_EOS,
+    E_KV_ALIGN = SM_KV_ALIGN, // KV 容量的對齊
 };
 
 // 一個量化矩陣（Strata S_K：t = KQ_STRATA + 格式碼；吃 FWHT-128 過的輸入）。
@@ -77,7 +79,7 @@ typedef struct eng_snap {
     int tag;            // 存的時候 slot 的請求 id（-1 = 無）
 } eng_snap;
 
-enum { E_SNAP_MAX = 8 };
+enum { E_SNAP_MAX = SM_SNAP_MAX };
 
 typedef struct eng_slot {
     int id;
@@ -327,8 +329,6 @@ bool eng_verify_accept(eng *E, eng_slot *S, int nb, kops_gen g, int *j, int32_t 
 // 把待重放的步數寫回狀態（狀態與逐 token 跑那幾步逐位元相同）。eng_fwd / decode 迴圈會自己先做；
 // 直接讀寫狀態的（eng_pf_fwd_ms、快照、SSD）要先呼叫
 bool eng_spec_commit(eng *E, eng_slot *S);
-const char *eng_err(void);
-bool eng_fail(const char *fmt, ...); // 記錯誤訊息（eng_err），回傳 false
 // vision：換掉 slot 的圖片表（n = 0：純文字），算 rope 起點、上傳 vt_d。表已檢查過（engine_cuda.c 的 img_check）
 bool eng_img_set(eng *E, eng_slot *S, const sm_img *im, int n);
 // host 的 hist 前 n + 2 項（位置 0 … n − 1 + 前面 2 個 EOS）上傳到 hist_d：圖片位置換成 ple（純文字時就是原本的一次複製）。同步執行完才回傳

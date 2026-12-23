@@ -6,18 +6,20 @@
 // 數值照 CUDA 後端（src/cuda/eng_core.c 的 encode，GGUF 分支）；kernel 在 kernels/q4_*.metal。只支援 GGUF Q8_0（SM_SRC_GGUF）。
 // 所有函式都在引擎執行緒呼叫，同步執行完才回傳（回傳後 CPU 可以直接讀寫 buffer）
 #pragma once
+#include "eng_const.h"
+#include "eng_err.h"
 #include "engine.h"
 #include "gpu.h"
 
 enum {
     SM_M_SBYTES = SM_LIN_VH * SM_LIN_DK * SM_LIN_DV * 4, // 一層 DeltaNet 的 S（FP32）
-    SM_M_NLIN = 30, SM_M_NATT = 10,
+    SM_M_NLIN = SM_NLIN, SM_M_NATT = SM_NATT,
     SM_M_CONVB = 3 * SM_LIN_QKV * 4,                     // 一層 conv 狀態
     SM_M_PLEB = 9 * SM_HCD * 4,                          // PLE conv 狀態
     SM_M_KVTOK = 2 * 1024 + 256 + 64,                    // 一層一個 token 的 KV：K、V 各 1024、raw k 256、區塊 key 256 / 4
-    SM_M_KVALIGN = 4096,                                 // KV 容量的對齊（token）
+    SM_M_KVALIGN = SM_KV_ALIGN,                          // KV 容量的對齊（token）
     SM_M_DECMAX = 72,                                    // decode kernel 一次最多幾列；也是一次最多幾列 logits
-    SM_M_SNAPS = 8,
+    SM_M_SNAPS = SM_SNAP_MAX,
     SM_M_MIDS = 4,                                       // 一段最多幾個段中檢查點
 };
 #define SM_M_STBYTES ((size_t)SM_M_NLIN * (SM_M_SBYTES + SM_M_CONVB) + SM_M_PLEB) // 遞迴狀態：S [30]、conv [30]、PLE conv
@@ -107,8 +109,8 @@ static inline size_t sm_mkv_rawk(int cap) { return (size_t)cap * 2048; }
 static inline size_t sm_mkv_kblk(int cap) { return (size_t)cap * 2304; }
 
 // ---------------------------------------------------------------- eng_core.c
-const char *sm_merr(void);
-bool sm_mfail(const char *fmt, ...) __attribute__((format(printf, 1, 2))); // 記錯誤訊息，回傳 false
+#define sm_merr eng_err   // eng_err.h
+#define sm_mfail eng_fail
 bool sm_meng_open(sm_meng *E, const char *dir, int max_ctx, char *err, size_t errlen);
 void sm_meng_close(sm_meng *E);
 bool sm_mbind_mat(sm_meng *E, const sm_mat *m, sm_mmat *o); // 模型的矩陣 / 小 tensor → buffer
@@ -193,8 +195,8 @@ struct sm_engine {
 void sm_mpar_free(struct sm_mpar *p); // sm_engine_close 在 par 不是 NULL 時呼叫
 
 // ---------------------------------------------------------------- eng_cache.c（規則同 CUDA：engine_cuda.c 的 snap_* / dc_* / xs_copy / restore / pf_plan）
-enum { SM_M_CK = 64 };
-int sm_mc_lcp(const int32_t *a, int na, const int32_t *b, int nb);
+enum { SM_M_CK = SM_CK };
+#define sm_mc_lcp lcp // eng_util.h
 bool sm_mc_cross(const sm_msnap *n);                                  // 跨請求能用（exact、64 的倍數）
 void sm_mc_snap(sm_engine *e, sm_mslot *S);                           // 目前狀態存快照
 void sm_mc_drop_after(sm_mslot *S, int common);                       // 丟掉比 common 長的快照

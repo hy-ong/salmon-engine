@@ -6,7 +6,6 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdatomic.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,16 +33,7 @@ static const char SRC[] = {
 #embed "kernels/q4_eng.metal"
 };
 
-enum { D = SM_HIDDEN, HCD = SM_HCD, V = SM_VOCAB, TK = SM_TOPK, ATT_CH = 128, EOS = 248044 }; // ATT_CH：attention 核心一次幾列（part、score 的大小）
-static char g_err[1024];
-const char *sm_merr(void) { return g_err; }
-bool sm_mfail(const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(g_err, sizeof g_err, fmt, ap);
-    va_end(ap);
-    return false;
-}
+enum { D = SM_HIDDEN, HCD = SM_HCD, V = SM_VOCAB, TK = SM_TOPK, ATT_CH = 128, EOS = SM_EOS }; // ATT_CH：attention 核心一次幾列（part、score 的大小）
 static size_t up(size_t n, size_t a) { return (n + a - 1) / a * a; }
 
 // ================================================================ 權重
@@ -264,7 +254,7 @@ static bool weights(sm_meng *E) {
         if (m->layers[l].full_attn != (l % 4 == 3)) return sm_mfail("第 %d 層的種類不對", l);
         if (!layer(E, &m->layers[l], &E->L[l])) return false;
     }
-    if (!hcw(E, &m->mixer, &E->mixer) || E->mixer.inject) return sm_mfail("mixer 的權重不對：%s", g_err);
+    if (!hcw(E, &m->mixer, &E->mixer) || E->mixer.inject) return sm_mfail("mixer 的權重不對：%s", sm_merr());
     sm_mmat em;
     if (!mat(E, &m->embed, V, D, 0, &em) || !mat(E, &m->lm_head, V, D, 0, &E->lm)) return false;
     E->embed = em.w;
@@ -346,7 +336,7 @@ static bool work(sm_meng *E, bool alloc) {
 }
 bool sm_meng_open(sm_meng *E, const char *dir, int max_ctx, char *err, size_t errlen) {
     memset(E, 0, sizeof *E);
-    g_err[0] = 0;
+    eng_err_clear();
     const char *v = getenv("SALMON_PF_TMAX");
     E->tmax = v ? atoi(v) / 64 * 64 : 1024;
     if (E->tmax < 128) E->tmax = 128;
@@ -364,7 +354,7 @@ bool sm_meng_open(sm_meng *E, const char *dir, int max_ctx, char *err, size_t er
     }
     ok = ok && kernels(E) && weights(E) && work(E, true);
     if (!ok) {
-        snprintf(err, errlen, "%s", g_err);
+        snprintf(err, errlen, "%s", sm_merr());
         sm_meng_close(E);
     }
     return ok;

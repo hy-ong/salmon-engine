@@ -63,7 +63,7 @@ include mk/kvis.mk
 # Qwen4 第 1 階段：推測解碼（eng_spec.c 的 SM_SPEC_QWEN38：DFlash2 的 kdraft、MTP 的 eng_mtp*）、
 # HC 的 FP8 影子（eng_hc.cu）都不建進 engine（之後的階段重做）
 # vision：eng_vis（圖片 → embedding）、vis_dev（權重載進 GPU）、vis_img / vis_pre（前處理，連結要 $(LDJPEG)）、libkvis（encoder）
-ENGINE := $(O)/engine_cuda.o $(O)/eng_core.o $(O)/eng_kv.o $(O)/eng_bench.o $(O)/eng_k.o $(O)/eng_nf.o $(O)/eng_pf.o $(O)/eng_spec.o $(O)/eng_mtp4.o $(O)/eng_mtp4_k.o $(O)/eng_vr.o \
+ENGINE := $(O)/engine_cuda.o $(O)/eng_core.o $(O)/eng_kv.o $(O)/eng_bench.o $(O)/eng_k.o $(O)/eng_nf.o $(O)/eng_pf.o $(O)/eng_spec.o $(O)/eng_mtp4.o $(O)/eng_mtp4_k.o $(O)/eng_vr.o $(O)/eng_err.o $(O)/eng_stub.o \
           $(O)/eng_vis.o $(O)/vis_dev.o $(O)/vis_img.o $(O)/vis_pre.o \
           $(O)/spec_policy.o $(O)/spec_suffix.o $(O)/kq.o $(O)/kq_gemm_i8.o $(O)/kq_cpu.o $(KPF_LIB) $(KVIS_LIB) $(KOPS_LIB) $(O)/engine_cpu.o $(O)/wload.o $(MODELO) $(TOK) $(CHAT) $(CORE) $(O)/gpu_cuda.o
 
@@ -98,7 +98,7 @@ $(BUILD)/chattest: tools/chattest.c $(CHAT) $(TOK) $(HDRS)
 $(BUILD)/diagcheck: tools/diagcheck.c src/plat/diag.h $(CORE)
 	$(CC) $(CFLAGS) -rdynamic tools/diagcheck.c $(CORE) -o $@ $(LDCPU)
 
-$(BUILD)/sysstatcheck: tools/sysstatcheck.c src/plat/linux/sysstat.h $(CORE)
+$(BUILD)/sysstatcheck: tools/sysstatcheck.c src/plat/linux/sysstat.h src/plat/sysstat_common.h $(CORE)
 	$(CC) $(CFLAGS) tools/sysstatcheck.c $(CORE) -o $@ $(LDCPU)
 
 $(BUILD)/gpu_smoke: tests/gpu_smoke.c $(CORE) $(O)/gpu_cuda.o src/cuda/gpu.h

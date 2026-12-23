@@ -44,14 +44,12 @@ int sm_engine_par_vdraft(sm_engine *e, const int *sids, const int32_t *anchors, 
     sm_mext_unsupported(X_VSPEC, "一起推測解碼（DFlash2）");
     return -1;
 }
-int sm_engine_par_draft(sm_engine *e, int sid, int32_t *dr, float *pr) { (void)e; (void)sid; (void)dr; (void)pr; return 0; }
 const float *sm_engine_par_vstep(sm_engine *e, const int *sids, const int *n, const int32_t *toks, int B, double *gpu_ms) {
     (void)e; (void)sids; (void)n; (void)toks; (void)B;
     if (gpu_ms) *gpu_ms = 0;
     sm_mext_unsupported(X_VSPEC, "一起推測解碼（DFlash2）");
     return NULL;
 }
-int sm_engine_par_vaccept(sm_engine *e, const int *acc, const int32_t *nx) { (void)e; (void)acc; (void)nx; return -1; }
 
 // ---------------------------------------------------------------- vision
 bool sm_engine_vis_available(const sm_engine *e) {
