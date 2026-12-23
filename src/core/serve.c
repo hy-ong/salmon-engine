@@ -3228,13 +3228,14 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--version")) { printf("salmon-engine %s\n", SM_VERSION); return 0; }
     for (int i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
-            printf("salmon-engine %s: Anthropic / OpenAI compatible server for Qwen4-35B-A3B on DGX Spark (GB10)\n\n"
+            printf("salmon-engine %s: Anthropic / OpenAI compatible server for Qwen4-35B-A3B on NVIDIA DGX Spark (CUDA) and Apple silicon (Metal)\n\n"
                    "usage: salmon-serve [--model DIR] [--port 8080] [--host 127.0.0.1] [--ctx 131072]\n"
                    "                     [--cache-dir cache] [--stats-file PATH] [--parallel [N]] [--slots 3] [--anthropic-thinking on_request|always] [--version]\n\n"
-                   "  --model DIR     model directory (default models/qwen4-ultra), either the official Strata files\n"
-                   "                  (Ultra.strata, MTP.strata, PLE-Q8_0.gguf, tokenizer/) or a qwen4exp GGUF\n"
+                   "  --model DIR     model directory (default models/qwen4-ultra)\n"
+                   "                  CUDA: the official Strata files (Ultra.strata, MTP.strata, PLE-Q8_0.gguf, tokenizer/) or a qwen4exp GGUF\n"
                    "                  (e.g. Qwen4-35B-A3B-Uncensored-Q8_0.gguf, optional mtp-*.gguf); image input needs the vision\n"
                    "                  weights in the same directory (*Vision.strata or mmproj-*.gguf), otherwise images get HTTP 400\n"
+                   "                  Metal: a qwen4exp GGUF only; MTP files are not used and images get HTTP 400\n"
                    "  --cache-dir D   SSD prefix cache (\"\" = off); also holds stats.json (lifetime totals)\n"
                    "  --stats-file F  lifetime totals + per-day usage (default D/stats.json, \"\" = off); saved every 30 s and on SIGTERM/SIGINT\n"
                    "  --parallel N    concurrent requests (default 16, 1 = one at a time)\n"
