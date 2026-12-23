@@ -1588,11 +1588,7 @@ size_t sm_engine_par_need(sm_engine *e, int ntok, int nlive) {
     if (!e) return 0;
     const size_t ch = 512; // eng_kv.c 的 chunk（E_KV_CHUNK 頁）
     const size_t pages = ((size_t)ntok + E_TMAX + ch - 1) / ch * ch / KOPS_KV_PAGE;
-    int ns = E_SNAP_MAX; // 快照的份數上限：同 snap_cap（並發時依同時在用的 slot 數）
-    if (e->par) {
-        if (getenv("SALMON_PAR_SNAPS")) ns = sm_snap_cap(true, nlive);
-        else { ns = 24 / (nlive > 0 ? nlive : 1); ns = ns < 4 ? 4 : ns > E_SNAP_MAX ? E_SNAP_MAX : ns; }
-    }
+    const int ns = sm_snap_cap(e->par, nlive); // 快照的份數上限
     // 狀態 + 快照 + 待重放緩衝區（spb，小於一份狀態）
     return pages * eng_kv_page_bytes(&e->E) + eng_df_kv_bytes(e->df, (int)(pages * KOPS_KV_PAGE)) + (size_t)(2 + ns) * E_STATE_BYTES;
 }
@@ -1601,18 +1597,8 @@ size_t sm_engine_par_need(sm_engine *e, int ntok, int nlive) {
 static size_t shrink1(sm_engine *e, eng_slot *S) {
     if (!S->live) return 0;
     const size_t b0 = eng_slot_bytes(S);
-    int keepn = (int)env_f("SALMON_IDLE_SNAPS", 2);
-    keepn = keepn < 1 ? 1 : keepn > E_SNAP_MAX ? E_SNAP_MAX : keepn;
-    for (int i = S->nsnap - 1; i >= 0; i--) if (!sn_cross(&S->snaps[i]) || S->snaps[i].pos > S->kvlen) eng_snap_drop(&e->E, S, i);
-    while (S->nsnap > keepn) {
-        int lp = -1, sh = -1;
-        for (int i = 0; i < S->nsnap; i++) if (S->snaps[i].pin && (lp < 0 || S->snaps[i].pos > S->snaps[lp].pos)) lp = i;
-        for (int i = 0; i < S->nsnap; i++) {
-            if (i == lp && S->nsnap > keepn + 0) { bool longer = false; for (int k = 0; k < S->nsnap; k++) longer |= S->snaps[k].pos > S->snaps[i].pos; if (longer && keepn > 1) continue; }
-            if (sh < 0 || S->snaps[i].pos < S->snaps[sh].pos) sh = i;
-        }
-        eng_snap_drop(&e->E, S, sh);
-    }
+    const int keepn = (int)env_f("SALMON_IDLE_SNAPS", 2);
+    for (int i; (i = sm_snap_shrink(&S->meta, keepn)) >= 0;) eng_snap_drop(&e->E, S, i);
     eng_snap_spare_free(&e->E, S); // 丟掉的快照留下的備用 buffer
     eng_kv_drop(&e->E, S, (S->kvlen > S->pos ? S->kvlen : S->pos) + 24); // 後面沒用到的頁放回頁池
     const size_t b1 = eng_slot_bytes(S);
@@ -1634,14 +1620,7 @@ int sm_engine_par_trim(sm_engine *e, unsigned long long busy, size_t budget, boo
             if (!(busy >> i & 1) && e->E.slots[i].live && now - e->E.slots[i].last > idle) shrink1(e, &e->E.slots[i]);
     int freed = 0;
     while (one ? freed < 1 : sm_engine_par_mem(e) > budget) {
-        int v = -1;
-        double vs = 1e300;
-        for (int i = 0; i < e->E.nslots; i++) {
-            eng_slot *S = &e->E.slots[i];
-            if ((busy >> i & 1) || !S->live || (!e->par && i == e->cur)) continue;
-            const double sc = (double)snap_keep(S) / (1.0 + (now - S->last) / age);
-            if (sc < vs) { vs = sc; v = i; }
-        }
+        const int v = sm_slot_victim(&e->host, busy, e->par ? -1 : e->cur, now, age);
         if (v < 0) break;
         eng_slot *S = &e->E.slots[v];
         const int keep = snap_keep(S);

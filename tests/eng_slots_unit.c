@@ -96,6 +96,24 @@ static void test_best(void) {
     CHECK(sm_snap_best(&S, INT_MAX, 256, 5) == 0);  // 至少留一個 token 要算
     CHECK(sm_snap_keep(&S, 300) == 1 && sm_snap_keep_pos(&S, 255) == 64);
 }
+static void test_shrink(void) {
+    sm_slot_meta S = {.live = true, .kvlen = 5000};
+    add(&S, 64, true, true, 1);
+    add(&S, 4096, true, false, 1);
+    add(&S, 4999, false, false, 1);
+    add(&S, 512, true, true, 1);
+    add(&S, 2048, true, false, 1);
+    add(&S, 5120, true, false, 1);            // 比 kvlen 長：不能用
+    const int want[4] = {5, 2, 0, 2};         // 丟到剩最長的 4096 與最長的 pin 512（2048 比 512 長但沒 pin）
+    for (int k = 0; k < 4; k++) {
+        const int i = sm_snap_shrink(&S, 2);
+        CHECK(i == want[k]);
+        if (i < 0) return;
+        sm_snap_rm(&S, i);
+    }
+    CHECK(S.nsnap == 2 && S.snaps[0].pos == 4096 && S.snaps[1].pos == 512 && sm_snap_shrink(&S, 2) == -1);
+    CHECK(sm_snap_shrink(&S, 0) == 1);        // 至少留 1 份；只留 1 份時不管 pin，留最長的
+}
 
 // ---------------------------------------------------------------- slot
 static sm_slot_meta sl[4];
@@ -160,6 +178,19 @@ static void test_par_pick(void) {
         CHECK(sm_par_pick(&H, (int[4]){0}, 1200, 0, 1000, 900, r) == 2); // 都沒有可丟的：最久沒用的
     }
 }
+static void test_victim(void) {
+    slots(4);
+    for (int i = 0; i < 3; i++) sl[i].live = true, sl[i].kvlen = 9000, sl[i].last = 1000;
+    add(&sl[0], 6400, true, false, 1);
+    add(&sl[1], 3200, true, false, 1);
+    add(&sl[2], 1280, true, false, 1);
+    CHECK(sm_slot_victim(&H, 0, -1, 1000, 900) == 2);
+    CHECK(sm_slot_victim(&H, 4, -1, 1000, 900) == 1); // 正在用的不放
+    CHECK(sm_slot_victim(&H, 0, 2, 1000, 900) == 1);  // 單一對話目前的不放
+    CHECK(sm_slot_victim(&H, 7, -1, 1000, 900) == -1);
+    sl[0].last = -8000; // 很久沒用：6400 / 11 < 1280
+    CHECK(sm_slot_victim(&H, 0, -1, 1000, 900) == 0);
+}
 
 int main(void) {
     test_match();
@@ -169,9 +200,11 @@ int main(void) {
     test_evict();
     test_invalidate();
     test_best();
+    test_shrink();
     test_xs();
     test_slot_pick();
     test_par_pick();
+    test_victim();
     if (fails) { fprintf(stderr, "eng_slots_unit：%d 項失敗\n", fails); return 1; }
     printf("eng_slots_unit OK\n");
     return 0;

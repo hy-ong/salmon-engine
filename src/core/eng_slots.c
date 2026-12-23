@@ -70,6 +70,22 @@ int sm_snap_keep_pos(const sm_slot_meta *S, int lim) {
     const int k = sm_snap_keep(S, lim);
     return k < 0 ? 0 : S->snaps[k].pos;
 }
+int sm_snap_shrink(const sm_slot_meta *S, int keepn) {
+    const sm_snap_meta *s = S->snaps;
+    for (int i = S->nsnap - 1; i >= 0; i--) if (!sm_snap_cross(&s[i]) || s[i].pos > S->kvlen) return i;
+    keepn = keepn < 1 ? 1 : keepn > SM_META_SNAPS ? SM_META_SNAPS : keepn;
+    if (S->nsnap <= keepn) return -1;
+    int lp = -1, lon = 0, sh = -1; // 最長的 pin、最長的、要丟的
+    for (int i = 0; i < S->nsnap; i++) {
+        if (s[i].pin && (lp < 0 || s[i].pos > s[lp].pos)) lp = i;
+        if (s[i].pos > s[lon].pos) lon = i;
+    }
+    for (int i = 0; i < S->nsnap; i++) {
+        if (i == lp && i != lon && keepn > 1) continue;
+        if (sh < 0 || s[i].pos < s[sh].pos) sh = i;
+    }
+    return sh;
+}
 
 // ================================================================ slot
 int sm_slots_live(const sm_host *h) {
@@ -118,4 +134,15 @@ int sm_par_pick(sm_host *h, const int *c, int np, unsigned long long busy, doubl
         if (sc < bs || (sc == bs && best >= 0 && S->used < h->sv[best]->used)) { bs = sc; best = i; }
     }
     return best;
+}
+int sm_slot_victim(const sm_host *h, unsigned long long busy, int keep, double now, double age) {
+    int v = -1;
+    double vs = 1e300;
+    for (int i = 0; i < h->nslots; i++) {
+        const sm_slot_meta *S = h->sv[i];
+        if ((busy >> i & 1) || !S->live || i == keep) continue;
+        const double sc = sm_snap_keep_pos(S, S->kvlen) / (1.0 + (now - S->last) / age);
+        if (sc < vs) { vs = sc; v = i; }
+    }
+    return v;
 }

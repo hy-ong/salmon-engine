@@ -44,7 +44,6 @@ static sm_mslot *par_slot(sm_engine *e, int sid) {
 sm_slot_meta *sm_host_slot(sm_engine *e, int sid) { sm_mslot *S = par_slot(e, sid); return S ? &S->meta : NULL; }
 const int32_t *sm_host_toks(sm_engine *e, int sid) { return sm_mslot_toks(e->slots[sid]); }
 void sm_host_snap(sm_engine *e, int sid) { sm_mc_snap(e, e->slots[sid]); }
-static int keep_of(const sm_mslot *S) { return sm_snap_keep_pos(&S->meta, S->kvlen); }
 
 // ---------------------------------------------------------------- 選 slot 與設定
 int sm_engine_par_slots(sm_engine *e) { return e ? e->nslots : 0; }
@@ -334,9 +333,7 @@ size_t sm_engine_par_mem(sm_engine *e) {
 }
 size_t sm_engine_par_need(sm_engine *e, int ntok, int nlive) {
     if (!e) return 0;
-    const char *v = getenv("SALMON_PAR_SNAPS"); // 快照的份數上限同 eng_cache.c
-    const int ns = !e->par_on ? SM_M_SNAPS : v ? imax(1, imin(atoi(v), SM_M_SNAPS)) : imax(4, imin(24 / imax(nlive, 1), SM_M_SNAPS));
-    return sm_mslot_bytes(e->E, imin(ntok + P_MARGIN, e->max_ctx)) + (size_t)ns * SM_M_STBYTES;
+    return sm_mslot_bytes(e->E, imin(ntok + P_MARGIN, e->max_ctx)) + (size_t)sm_snap_cap(e->par_on, nlive) * SM_M_STBYTES;
 }
 static void snap_free(sm_mslot *S, int i) { // 丟掉第 i 份並放掉記憶體（後面的格子整個往前移）
     sm_buf_free(&S->snapb[i]);
@@ -347,20 +344,8 @@ static void snap_free(sm_mslot *S, int i) { // 丟掉第 i 份並放掉記憶體
 static size_t shrink1(sm_engine *e, sm_mslot *S) { // 快照只留最長的幾份跨請求的（+ 最長的 pin），KV 縮到用到的長度
     if (!S->live) return 0;
     const size_t b0 = sm_mslot_used(S);
-    const int keepn = imax(1, imin((int)env_f("SALMON_IDLE_SNAPS", 2), SM_M_SNAPS));
-    for (int i = S->nsnap - 1; i >= 0; i--) if (!sm_snap_cross(&S->snaps[i]) || S->snaps[i].pos > S->kvlen) snap_free(S, i);
-    while (S->nsnap > keepn) {
-        int lp = -1, lon = 0, sh = -1; // 最長的 pin、最長的、要丟的
-        for (int i = 0; i < S->nsnap; i++) {
-            if (S->snaps[i].pin && (lp < 0 || S->snaps[i].pos > S->snaps[lp].pos)) lp = i;
-            if (S->snaps[i].pos > S->snaps[lon].pos) lon = i;
-        }
-        for (int i = 0; i < S->nsnap; i++) {
-            if (i == lp && i != lon && keepn > 1) continue;
-            if (sh < 0 || S->snaps[i].pos < S->snaps[sh].pos) sh = i;
-        }
-        snap_free(S, sh);
-    }
+    const int keepn = (int)env_f("SALMON_IDLE_SNAPS", 2);
+    for (int i; (i = sm_snap_shrink(&S->meta, keepn)) >= 0;) snap_free(S, i);
     sm_mslot_shrink(e->E, S, imin(imax(S->kvlen, S->pos) + P_MARGIN, e->max_ctx)); // 失敗：留著原本的
     const size_t b1 = sm_mslot_used(S);
     return b0 > b1 ? b0 - b1 : 0;
@@ -380,15 +365,9 @@ int sm_engine_par_trim(sm_engine *e, unsigned long long busy, size_t budget, boo
         for (int i = 0; i < e->nslots; i++) if (!(busy >> i & 1) && now - e->slots[i]->last > idle) shrink1(e, e->slots[i]);
     int freed = 0;
     while (one ? freed < 1 : sm_engine_par_mem(e) > budget) { // 重算成本 × 近期度最小的先放
-        sm_mslot *v = NULL;
-        double vs = 1e300;
-        for (int i = 0; i < e->nslots; i++) {
-            sm_mslot *S = e->slots[i];
-            if ((busy >> i & 1) || !S->live || (!e->par_on && i == e->cur)) continue;
-            const double sc = keep_of(S) / (1.0 + (now - S->last) / age);
-            if (sc < vs) { vs = sc; v = S; }
-        }
-        if (!v) break;
+        const int i = sm_slot_victim(&e->host, busy, e->par_on ? -1 : e->cur, now, age);
+        if (i < 0) break;
+        sm_mslot *v = e->slots[i];
         sm_mc_evict(e, v); // 最長的可接續狀態寫到 SSD
         sm_mslot_release(v);
         v->kvlen = 0;

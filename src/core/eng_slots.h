@@ -61,6 +61,8 @@ int sm_snap_after(const sm_slot_meta *S, int common);        // 編號最大的�
 int sm_snap_best(const sm_slot_meta *S, int common, int np, int tag); // 位置 ≤ common、這個 prompt 能接的最長的，−1 = 沒有
 int sm_snap_keep(const sm_slot_meta *S, int lim);            // 位置 ≤ lim 最長的跨請求快照，−1 = 沒有
 int sm_snap_keep_pos(const sm_slot_meta *S, int lim);        // 同上，回傳位置（0 = 沒有）
+// 閒置 slot 縮小時下一份要丟的（−1 = 不用丟了）：先是不能跨請求的，再來只留最長的 keepn（1 … SM_META_SNAPS）份 + 最長的 pin
+int sm_snap_shrink(const sm_slot_meta *S, int keepn);
 
 // ---------------------------------------------------------------- slot
 // c[i] = slot i 的 token 與 prompt 的共同前綴（後端算；不能用的填 0，例如圖片表不同）
@@ -73,6 +75,8 @@ int sm_slot_pick(const sm_host *h, const int *c, int np);
 // 會丟掉的狀態 × 近期度最小的（age 秒為單位，同分取最久沒用的）。正在用的 slot 順便把 last 記成 now。
 // recip：近期度先取倒數再乘（CUDA）；否則直接除（Metal）。兩種只差最後一位的捨入，各自照原本的
 int sm_par_pick(sm_host *h, const int *c, int np, unsigned long long busy, double now, double age, bool recip);
+// 記憶體超過預算時先放哪個 slot：重算成本（最長的跨請求快照）× 近期度最小的，−1 = 沒有。正在用的（busy）與 keep（−1 = 沒有）不放
+int sm_slot_victim(const sm_host *h, unsigned long long busy, int keep, double now, double age);
 
 // ---------------------------------------------------------------- 後端提供給 eng_par.c 的（SM_HOST 必須是 struct sm_engine 的第一個成員）
 sm_slot_meta *sm_host_slot(sm_engine *e, int sid); // 進並發模式；NULL = 沒有這個 slot
