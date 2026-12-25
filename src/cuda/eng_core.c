@@ -1079,13 +1079,22 @@ static eng_graph *gc_find(eng *E, const gkey *k) {
         if (!memcmp(&E->gc[i].key, k, sizeof *k)) { E->gc[i].used = ++E->clock; return &E->gc[i]; }
     return NULL;
 }
-static eng_graph *gc_slot(eng *E) {
+// g（這裡釋放）→ instantiate → 放進快取，滿了換掉最久沒用的。先 instantiate 成功才動快取：失敗時已有的 graph 都不變
+static eng_graph *gc_put(eng *E, const gkey *k, cudaGraph_t g, const char *what) {
+    size_t nn = 0;
+    cudaGraphGetNodes(g, NULL, &nn);
+    cudaGraphExec_t ex = NULL;
+    const cudaError_t ie = cudaGraphInstantiate(&ex, g, 0);
+    cudaGraphDestroy(g);
+    if (ie != cudaSuccess) { fail("cudaGraphInstantiate%s：%s", what, cudaGetErrorString(ie)); return NULL; }
     if (!E->gc) E->gc = calloc(GC_MAX, sizeof(eng_graph));
-    if (E->ngc < GC_MAX) return &E->gc[E->ngc++];
     int o = 0;
-    for (int i = 1; i < E->ngc; i++) if (E->gc[i].used < E->gc[o].used) o = i;
-    cudaGraphExecDestroy(E->gc[o].ex);
-    memset(&E->gc[o], 0, sizeof E->gc[o]);
+    if (E->ngc < GC_MAX) o = E->ngc++;
+    else {
+        for (int i = 1; i < E->ngc; i++) if (E->gc[i].used < E->gc[o].used) o = i;
+        cudaGraphExecDestroy(E->gc[o].ex);
+    }
+    E->gc[o] = (eng_graph){.key = *k, .ex = ex, .used = ++E->clock, .nodes = (int)nn};
     return &E->gc[o];
 }
 
@@ -1158,16 +1167,7 @@ static bool fwd_main(eng *E, const eng_seq *q, int nq, unsigned fl) {
     eng_graph *G = gc_find(E, &k);
     if (!G) {
         cudaGraph_t g;
-        if (!capture_fwd(E, q, nq, fl, &g)) return false;
-        G = gc_slot(E);
-        G->key = k;
-        G->used = ++E->clock;
-        size_t nn = 0;
-        cudaGraphGetNodes(g, NULL, &nn);
-        G->nodes = (int)nn;
-        const cudaError_t ie = cudaGraphInstantiate(&G->ex, g, 0);
-        cudaGraphDestroy(g);
-        if (ie != cudaSuccess) { memset(G, 0, sizeof *G); E->ngc--; return fail("cudaGraphInstantiate：%s", cudaGetErrorString(ie)); }
+        if (!capture_fwd(E, q, nq, fl, &g) || !(G = gc_put(E, &k, g, ""))) return false;
     }
     CU(cudaGraphLaunch(G->ex, E->s));
     return true;
@@ -1294,13 +1294,7 @@ bool eng_loop_launch(eng *E, eng_slot *S, const kops_samp *sp) {
     eng_graph *G = gc_find(E, &k);
     if (!G) {
         cudaGraph_t g;
-        if (!capture_loop(E, S, &g)) return false;
-        G = gc_slot(E);
-        G->key = k;
-        G->used = ++E->clock;
-        const cudaError_t ie = cudaGraphInstantiate(&G->ex, g, 0);
-        cudaGraphDestroy(g);
-        if (ie != cudaSuccess) { memset(G, 0, sizeof *G); E->ngc--; return fail("cudaGraphInstantiate（loop）：%s", cudaGetErrorString(ie)); }
+        if (!capture_loop(E, S, &g) || !(G = gc_put(E, &k, g, "（loop）"))) return false;
     }
     CU(cudaGraphLaunch(G->ex, E->s));
     return true;
