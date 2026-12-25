@@ -1006,6 +1006,7 @@ int kq_sxmoe_q8_down(kq_stream s, const kq_sxmoe *m, const float *A, const int32
     if (const int rc = launch(k_sxq_q, dim3((nw + 7) / 8), dim3(256), 0, s, pdl, A, NB * m->topk, pdl_e(flags & KQ_PDL, PDLE_QACT))) return rc;
     SxArgs a = sx_args(m, ids, NB, flags);
     a.wts = wts, a.out = out, a.ldo = ldo, a.ws = ws;
+    if (sxq_merge()) return sxq_dc_run(s, a);
     if (const int rc = sxq_run<false>(s, a)) return rc;
     return launch(k_sxq_comb, dim3((NB * SX_D + 255) / 256), dim3(256), 0, s, pdl, a);
 }
