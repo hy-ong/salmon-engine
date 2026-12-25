@@ -34,11 +34,12 @@ bool eng_mtp4_start(eng_mtp4 *M, eng *E, eng_slot *S, int32_t first, int np, boo
 // 接受判定的結果 [E_BMAX][2]（裝置；slot i 的 kops_spec_accept 寫 jn + 2i）
 int32_t *eng_mtp4_jn(eng_mtp4 *M);
 // 驗證（一次 eng_fwd_async，各 slot 的列 rows[i] 在 E->h；hook 寫過 KV）與接受判定之後：每個 slot 從第 j 列猜下一輪（結果 rep[i]）。
-// sv[i]->pos 是這輪第 0 列的位置（驗證不動 host 的 pos）。送出就回傳。B = 1 時用 CUDA Graph（依 slot）
+// sv[i]->pos 是這輪第 0 列的位置（驗證不動 host 的 pos）。送出就回傳。B = 1 時用 CUDA Graph（依 slot）；B ≥ 2 直接送 kernel，SALMON_GRAPH_MTP=1 時每個 B 一個 graph
 bool eng_mtp4_round(eng_mtp4 *M, eng *E, int B, eng_slot *const *sv, const mtp4_row *rows);
 // 把 rep[0 … B) 讀回 pinned（送出就回傳；eng_sync 之後 eng_mtp4_rep 可讀）
 bool eng_mtp4_report(eng_mtp4 *M, eng *E, int B);
 const mtp4_rep *eng_mtp4_rep(const eng_mtp4 *M);
+void eng_mtp4_prof(const eng_mtp4 *M); // B ≥ 2 的 graph 的累計印到 stderr（SALMON_PAR_PROF）
 int eng_mtp4_k(const eng_mtp4 *M); // 每輪連續猜幾個（SALMON_MTP_K，1…MTP4_KMAX）
 // 單一對話依機率截短的門檻（eng_spec.c 的 SALMON_MTP_CONF；> 0 時一輪的 graph 只猜會被驗證的：前 k 個的機率累乘 ≥ conf 才猜第 k + 1 個）
 void eng_mtp4_conf(eng_mtp4 *M, float conf);

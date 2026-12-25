@@ -1004,6 +1004,7 @@ typedef struct {
     unsigned fl;
     int ns; // 取樣的段數（EF_SAMPLE 的 E->nsamp；decode 迴圈是 1）
     int nsq; // 多序列的序列數（這些序列的 slot 指標在 E->sq_d 的表裡，key 不含 slot）
+    int vT, vn; // 多個 slot 的驗證（SALMON_GRAPH_MIX，見 vms_setup）：總列數、最大的 n；這時 q 全 0
     struct { int sid, n, r0; unsigned gen; } q[E_BMAX];
 } gkey;
 struct eng_graph {
@@ -1044,9 +1045,16 @@ static bool ms_setup(eng *E, const eng_seq *q, int nq, unsigned fl, gkey *k) {
     return true;
 }
 
+// SALMON_GRAPH_MIX=1：有序列超過 1 個 token 的並發 forward（並發 MTP 的驗證）也走 graph（預設直接送 kernel）
+static bool graph_mix(void) {
+    static int v = -1;
+    if (v < 0) v = getenv("SALMON_GRAPH_MIX") && atoi(getenv("SALMON_GRAPH_MIX"));
+    return v;
+}
 // 驗證的多序列的表：≥ 2 個 slot 的驗證（EF_VERIFY）。每個 slot 一段放 sq_h，每列一項放 vq_h；上傳到 sq_d / vq_d（stream 上，接在前一個
-// forward 之後）
-static bool vms_setup(eng *E, const eng_seq *q, int nq, unsigned fl) {
+// forward 之後）。k：graph 的 key。encode 的 vs 分支只用 (段數, 總列數, vnmax, 有沒有 vision) 與固定位址的緩衝區，各段的 slot、列數、第一列
+// 都在表裡（graph 外上傳），所以 key 不含它們（EF_LAST 例外：複製哪幾列 logits 依各段的列數）
+static bool vms_setup(eng *E, const eng_seq *q, int nq, unsigned fl, gkey *k) {
     E->nvs = E->vnmax = 0;
     E->vmsv = false;
     if (nq < 2 || !(fl & EF_VERIFY) || (fl & EF_TRACE) || getenv("SALMON_NO_MS") || getenv("SALMON_NO_VMS")) return true;
@@ -1069,6 +1077,11 @@ static bool vms_setup(eng *E, const eng_seq *q, int nq, unsigned fl) {
         if (n > E->vnmax) E->vnmax = n;
     }
     E->nvs = nq;
+    if (graph_mix() && !(fl & EF_LAST)) {
+        memset(k->q, 0, sizeof k->q);
+        k->vT = nr;
+        k->vn = E->vnmax;
+    }
     CU(cudaMemcpyAsync(E->sq_d, E->sq_h, (size_t)nq * sizeof(kops_seq), cudaMemcpyHostToDevice, E->s));
     CU(cudaMemcpyAsync(E->vq_d, E->vq_h, (size_t)nr * sizeof(kops_seq), cudaMemcpyHostToDevice, E->s));
     return true;
@@ -1076,11 +1089,20 @@ static bool vms_setup(eng *E, const eng_seq *q, int nq, unsigned fl) {
 
 static eng_graph *gc_find(eng *E, const gkey *k) {
     for (int i = 0; i < E->ngc; i++)
-        if (!memcmp(&E->gc[i].key, k, sizeof *k)) { E->gc[i].used = ++E->clock; return &E->gc[i]; }
+        if (!memcmp(&E->gc[i].key, k, sizeof *k)) { E->gc[i].used = ++E->clock; E->gst[k->vT > 0].hit++; return &E->gc[i]; }
     return NULL;
 }
+void eng_graph_prof(const eng *E) {
+    static const char *const nm[2] = {"decode 等", "多 slot 驗證"};
+    fprintf(stderr, "[graph] 快取 %d / %d 份", E->ngc, GC_MAX);
+    for (int i = 0; i < 2; i++)
+        fprintf(stderr, "；%s：重用 %lld、擷取 %lld（平均 %.2f ms）、換掉別的 %lld", nm[i], E->gst[i].hit, E->gst[i].cap,
+                E->gst[i].cap ? E->gst[i].ms / E->gst[i].cap : 0., E->gst[i].evict);
+    fprintf(stderr, "\n");
+}
 // g（這裡釋放）→ instantiate → 放進快取，滿了換掉最久沒用的。先 instantiate 成功才動快取：失敗時已有的 graph 都不變
-static eng_graph *gc_put(eng *E, const gkey *k, cudaGraph_t g, const char *what) {
+// t0：開始擷取的時間（統計）
+static eng_graph *gc_put(eng *E, const gkey *k, cudaGraph_t g, double t0, const char *what) {
     size_t nn = 0;
     cudaGraphGetNodes(g, NULL, &nn);
     cudaGraphExec_t ex = NULL;
@@ -1093,7 +1115,10 @@ static eng_graph *gc_put(eng *E, const gkey *k, cudaGraph_t g, const char *what)
     else {
         for (int i = 1; i < E->ngc; i++) if (E->gc[i].used < E->gc[o].used) o = i;
         cudaGraphExecDestroy(E->gc[o].ex);
+        E->gst[k->vT > 0].evict++;
     }
+    E->gst[k->vT > 0].cap++;
+    E->gst[k->vT > 0].ms += (sm_now() - t0) * 1e3;
     E->gc[o] = (eng_graph){.key = *k, .ex = ex, .used = ++E->clock, .nodes = (int)nn};
     return &E->gc[o];
 }
@@ -1154,20 +1179,20 @@ static bool fwd_main(eng *E, const eng_seq *q, int nq, unsigned fl) {
     }
     gkey k;
     mkkey(&k, q, nq, fl, ns);
-    if (!ms_setup(E, q, nq, fl, &k) || !vms_setup(E, q, nq, fl)) return false;
-    // 並發時的 graph（W45）：列數 > SALMON_GRAPH_ROWS（預設不限）或有序列超過 1 個 token（並發 MTP 的驗證：每步各 slot 的列數組合都不同，capture 划不來；
-    // SALMON_GRAPH_MIX=1 照樣 capture）時直接送 kernel
-    static int grows = -1, gmix = -1;
+    if (!ms_setup(E, q, nq, fl, &k) || !vms_setup(E, q, nq, fl, &k)) return false;
+    // 並發時的 graph（W45）：列數 > SALMON_GRAPH_ROWS（預設不限）或有序列超過 1 個 token（並發 MTP 的驗證；SALMON_GRAPH_MIX=1 時走 graph，
+    // key 見 vms_setup）時直接送 kernel
+    static int grows = -1;
     if (grows < 0) grows = getenv("SALMON_GRAPH_ROWS") ? atoi(getenv("SALMON_GRAPH_ROWS")) : E_BMAX;
-    if (gmix < 0) gmix = getenv("SALMON_GRAPH_MIX") ? atoi(getenv("SALMON_GRAPH_MIX")) : 0;
     bool mixq = false;
     for (int i = 0; nq > 1 && i < nq; i++) mixq |= q[i].n > 1;
-    if (!use_graph() || (nq > 1 && (T > grows || (mixq && !gmix)))) return encode(E, q, nq, fl, true);
+    if (!use_graph() || (nq > 1 && (T > grows || (mixq && !graph_mix())))) return encode(E, q, nq, fl, true);
     if (E->tap && nq == 1) k.fl |= 0x200;
     eng_graph *G = gc_find(E, &k);
     if (!G) {
         cudaGraph_t g;
-        if (!capture_fwd(E, q, nq, fl, &g) || !(G = gc_put(E, &k, g, ""))) return false;
+        const double t0 = sm_now();
+        if (!capture_fwd(E, q, nq, fl, &g) || !(G = gc_put(E, &k, g, t0, ""))) return false;
     }
     CU(cudaGraphLaunch(G->ex, E->s));
     return true;
@@ -1294,7 +1319,8 @@ bool eng_loop_launch(eng *E, eng_slot *S, const kops_samp *sp) {
     eng_graph *G = gc_find(E, &k);
     if (!G) {
         cudaGraph_t g;
-        if (!capture_loop(E, S, &g) || !(G = gc_put(E, &k, g, "（loop）"))) return false;
+        const double t0 = sm_now();
+        if (!capture_loop(E, S, &g) || !(G = gc_put(E, &k, g, t0, "（loop）"))) return false;
     }
     CU(cudaGraphLaunch(G->ex, E->s));
     return true;
@@ -1356,6 +1382,7 @@ bool eng_open(eng *E, const char *model_dir, int max_ctx, int nslots, char *err,
 void eng_close(eng *E) {
     if (!E) return;
     if (E->s) cudaStreamSynchronize(E->s);
+    if (getenv("SALMON_PAR_PROF")) eng_graph_prof(E);
     for (int i = 0; i < E->nslots; i++) { eng_slot_free(E, &E->slots[i]); free(E->slots[i].hist); free(E->slots[i].img); free(E->slots[i].vt_h); }
     free(E->slots);
     eng_kv_close(E);

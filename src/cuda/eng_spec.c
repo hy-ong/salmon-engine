@@ -448,6 +448,7 @@ static int hit_bin(float p) {
     return g < 0 ? 0 : g > 19 ? 19 : g;
 }
 
+static void par_prof(const eng_df *D);
 struct eng_df {
     eng_mtp4 *m;
     float conf;
@@ -458,6 +459,8 @@ struct eng_df {
     const int32_t *prompt;
     pslot *ps; // [E->nslots]
     cudaEvent_t pev[2];
+    bool prof;          // SALMON_PAR_PROF
+    long long nr, nrow; // 並發推測的輪數、驗證的列數合計（par_prof）
     int pB, pr0[E_BMAX], pn[E_BMAX]; // 上一輪並發：slot 數、各 slot 驗證的第一列、產生幾個（eng_spec_par_row）
     float hn[2][HIT_NB], ha[2][HIT_NB]; // 並發的猜中率：[第 1 個 / 之後的] draft，依機率分格，量到的數與猜中數（指數衰減；見 hit_bin）
     float lc[E_BMAX + 1], lt[E_BMAX + 1]; // 並發 B 個 slot 時每輪的成本（par_cost / par_plain）與產生的 token 數（指數衰減）：λ = lc / lt（ms / token）
@@ -525,6 +528,7 @@ eng_df *eng_df_open(eng *E, char *err, size_t errlen) {
     eng_mtp4_conf(M, D->conf);
     D->ad = !getenv("SALMON_MTP_ADAPT") || atoi(getenv("SALMON_MTP_ADAPT"));
     D->ps = calloc((size_t)E->nslots, sizeof(pslot));
+    D->prof = getenv("SALMON_PAR_PROF") != NULL;
     for (int t = 0; t < 2; t++)
         for (int g = 0; g < HIT_NB; g++) D->hn[t][g] = HIT_N0, D->ha[t][g] = HIT_N0 * HIT0[t][g];
     cudaEventCreate(&D->pev[0]);
@@ -538,6 +542,7 @@ eng_df *eng_df_open(eng *E, char *err, size_t errlen) {
 }
 void eng_df_close(eng_df *D) {
     if (!D) return;
+    if (D->prof) par_prof(D);
     eng_mtp4_close(D->m);
     for (int i = 0; i < 2; i++) if (D->pev[i]) cudaEventDestroy(D->pev[i]);
     free(D->ps);
@@ -773,6 +778,12 @@ static bool par_skip(const eng_df *D, int B) {
     return m + 2.f * sqrtf((v > 0 ? v : 0) / w) < par_cost(B, B) - par_plain(B);
 }
 
+// SALMON_PAR_PROF：並發推測的輪數、每輪平均驗證列數、猜測的 graph（每 50 輪與關閉時）
+static void par_prof(const eng_df *D) {
+    fprintf(stderr, "[spec] 並發推測 %lld 輪，平均每輪驗證 %.1f 列\n", D->nr, D->nr ? (double)D->nrow / D->nr : 0.);
+    eng_mtp4_prof(D->m);
+}
+
 int eng_spec_par(eng_df *D, eng *E, eng_slot *const *sv, const int32_t *last, int B, const kops_gen *kg, uint64_t *rng, int32_t (*out)[8],
                  int *nout, double *gpu_ms) {
     eng_mtp4 *M = D->m;
@@ -813,6 +824,9 @@ int eng_spec_par(eng_df *D, eng *E, eng_slot *const *sv, const int32_t *last, in
     }
     if (!eng_mtp4_round(M, E, B, sv, rows) || !eng_mtp4_report(M, E, B)) return -1;
     if (gpu_ms) cudaEventRecord(D->pev[1], E->s);
+    D->nr++;
+    D->nrow += T;
+    if (D->prof && D->nr % 50 == 0) { par_prof(D); eng_graph_prof(E); }
     if (!eng_sync(E)) return -1;
     if (gpu_ms) {
         float ms = 0;

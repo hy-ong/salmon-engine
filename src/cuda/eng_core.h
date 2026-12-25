@@ -246,6 +246,7 @@ typedef struct eng {
     eng_graph *gc;
     int ngc;
     unsigned long long clock;
+    struct { long long hit, cap, evict; double ms; } gst[2]; // 重用、擷取、因此換掉的次數與擷取 + instantiate 的 ms；[1] = 多個 slot 的驗證，[0] = 其他
     // 統計
     double last_ms;
     unsigned kb_mask;       // 平常 KB_ALL
@@ -300,6 +301,7 @@ bool eng_fwd(eng *E, const eng_seq *q, int nq, unsigned fl);
 // 非同步版：送出就回傳（之後 eng_sync）
 bool eng_fwd_async(eng *E, const eng_seq *q, int nq, unsigned fl);
 bool eng_sync(eng *E);
+void eng_graph_prof(const eng *E); // graph 快取的累計印到 stderr（SALMON_PAR_PROF：並發 MTP 每 50 輪與關閉時）
 // decode 迴圈：slot s，第一個 token 在 tok_d[0]（已在 hist），每步依 *sp 取樣（kops_sample；rng 在 sps_d[0] 前進），一直生成到停止條件（ring）。
 // 送出就回傳
 bool eng_loop_launch(eng *E, eng_slot *s, const kops_samp *sp);
