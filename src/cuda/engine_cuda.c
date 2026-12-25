@@ -682,6 +682,7 @@ static int dc_load(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
     else if (memcmp(tk, prompt, (size_t)len * 4)) why = "token 與 prompt 不同（雜湊碰撞）";
     else if (hd.magic[3] != '5' && !dc_get_img(fi, S, len)) why = "圖片表不同";
     else if (!eng_kv_own(E, S, 0, len)) why = "配置 KV 失敗";
+    else if (!eng_spec_drop(E, S)) why = "清掉待重放的步數失敗"; // 狀態整個換掉
     else if (!dc_get(e, fi, S->st.dev, E_STATE_BYTES, false, &nf)) why = nf ? "狀態有非有限值" : "讀狀態失敗";
     else if (!dc_get_kv(e, fi, S, len / KOPS_KV_PAGE, &nf)) why = nf ? "KV 有非有限值" : "讀 KV 失敗";
     const long rb = ftell(fi);

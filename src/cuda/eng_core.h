@@ -103,6 +103,10 @@ typedef struct eng_slot {
     uint64_t *rng_d;        // kops_spec_accept 取樣用的 splitmix64 狀態
     sm_dbuf spb;            // 待重放緩衝區（第一次驗證時配置）：DeltaNet 遞迴、conv 各 E_NLIN 層 × 2 組，PLE conv 2 組
     float *gdn_pend, *conv_pend, *ple_pend;
+    // 不推測的 decode 累積幾步才寫回 S（SALMON_GDN_LAZY = k > 1；kops_gdn_step_lz）：lz 是裝置上的累積計數（small 的開頭 256 位元組裡），
+    // 用 gdn_pend 的第 0 組。lzp：裝置上可能有還沒寫回的步數（裝置的 J 才是準的）。不會與 spJ 同時有：驗證前先寫回 lz，累積前先寫回 spJ
+    kops_spec *lz;
+    bool lzp;
     int spJ;                // host：裝置上待重放的步數（0 = 沒有；eng_verify_accept 設、eng_spec_commit / 下一次驗證清掉）
     // vision（圖片輸入；engine.h 的 sm_img）：目前這條 token 序列（hist，列號 = 位置）的圖片表。nimg = 0：純文字，一律走官方 kernel 與 graph。
     // host 的 hist 存虛擬 id（快取的 key），裝置的 hist_d 存 PLE 用的 token（img[i].ple）。vt_h / vt_d：kops_vimg 的位置表（[0].r0 = nimg），
@@ -313,9 +317,11 @@ bool eng_verify(eng *E, eng_slot *S, const int32_t *tok, int nb, unsigned fl);
 // 接受判定（裝置上，kops_spec_accept；draft = 驗證的 tok[1 …]；g.temperature ≤ 0 = greedy），緊接在 eng_verify 之後。
 // 結果：*j = 接受幾個猜測、*next = 下一個 token；S->pos += j + 1，待重放 j + 1 步（下一次驗證開頭重放，或 eng_spec_commit）
 bool eng_verify_accept(eng *E, eng_slot *S, int nb, kops_gen g, int *j, int32_t *next);
-// 把待重放的步數寫回狀態（狀態與逐 token 跑那幾步逐位元相同）。eng_fwd / decode 迴圈會自己先做；
+// 把待重放的步數（推測解碼的 spJ、decode 累積的 lz）寫回狀態（狀態與逐 token 跑那幾步逐位元相同）。eng_fwd / decode 迴圈會自己先做；
 // 直接讀寫狀態的（eng_pf_fwd_ms、快照、SSD）要先呼叫
 bool eng_spec_commit(eng *E, eng_slot *S);
+// 待重放的步數作廢（狀態要整個換掉：快照還原、複製別的 slot、SSD 讀回）
+bool eng_spec_drop(eng *E, eng_slot *S);
 // vision：換掉 slot 的圖片表（n = 0：純文字），算 rope 起點、上傳 vt_d。表已檢查過（engine_cuda.c 的 img_check）
 bool eng_img_set(eng *E, eng_slot *S, const sm_img *im, int n);
 // host 的 hist 前 n + 2 項（位置 0 … n − 1 + 前面 2 個 EOS）上傳到 hist_d：圖片位置換成 ple（純文字時就是原本的一次複製）。同步執行完才回傳

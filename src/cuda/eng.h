@@ -34,6 +34,8 @@ int eng_vpos_ms(eng_stream s, int ns, const struct kops_seq *sq, int32_t *vpos);
 // pend 的版面同 kops.h：gdn [30][2][KOPS_GDN_PEND]、conv [30][2][KOPS_CONV_PEND]、ple [2][KOPS_PLE_PEND]。J 不歸零（之後 kops_spec_clear）
 int eng_spec_replay(eng_stream s, const int32_t *sp, float *S, float *conv, float *plest, const float *gdn_pend, const float *conv_pend,
                     const float *ple_pend);
+// 同上，只有 DeltaNet 的 S（kops_gdn_step_lz 累積的步數；sp = lz）
+int eng_spec_replay_S(eng_stream s, const int32_t *sp, float *S, const float *gdn_pend);
 // 非有限值檢查：bad[t] = logits 第 t 列有 NaN / inf（列距 ld）
 int eng_nonfinite(eng_stream s, int nb, const float *logits, int n, int ld, int32_t *bad);
 

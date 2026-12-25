@@ -421,6 +421,7 @@ bool eng_slot_alloc(eng *E, eng_slot *s) {
     s->plest = s->conv + E_CONV_FLOATS;
     s->pos_d = s->small.dev;
     s->sp = (kops_spec *)((char *)s->small.dev + 16);
+    s->lz = (kops_spec *)((char *)s->small.dev + 32);
     s->rng_d = (uint64_t *)((char *)s->small.dev + 64);
     s->hist_d = (int32_t *)((char *)s->small.dev + 256);
     s->vt_d = (kops_vimg *)((char *)s->small.dev + vt_off(E));
@@ -440,6 +441,7 @@ void eng_slot_free(eng *E, eng_slot *s) {
     sm_dbuf_free(E->g, &s->spb);
     s->gdn_pend = s->conv_pend = s->ple_pend = NULL;
     s->spJ = 0;
+    s->lzp = false;
     s->live = false;
     s->pos = s->vlen = 0;
     s->gen++;
@@ -454,7 +456,8 @@ bool eng_slot_reset(eng *E, eng_slot *s) {
     s->exact = 0;
     s->bad = false;
     s->spJ = 0;
-    CU(cudaMemsetAsync(s->pos_d, 0, 256, E->s)); // 位置、kops_spec、rng
+    s->lzp = false;
+    CU(cudaMemsetAsync(s->pos_d, 0, 256, E->s)); // 位置、kops_spec（sp、lz）、rng
     CU(cudaMemcpyAsync(s->hist_d, init, 8, cudaMemcpyHostToDevice, E->s));
     CU(cudaStreamSynchronize(E->s));
     return true;
@@ -486,7 +489,7 @@ bool eng_snap_store(eng *E, eng_slot *s, int i, const void *src, int pos) {
 }
 bool eng_snap_restore(eng *E, eng_slot *s, int i) {
     const sm_snap_meta *n = &s->snaps[i];
-    if (s->spJ) { KO(kops_spec_clear(E->s, s->sp)); s->spJ = 0; } // 狀態整個換掉：待重放的步數作廢
+    if (!eng_spec_drop(E, s)) return false; // 狀態整個換掉
     CU(cudaMemcpyAsync(s->st.dev, s->snapb[i].d.dev, E_STATE_BYTES, cudaMemcpyDeviceToDevice, E->s));
     s->pos = s->vlen = n->pos;
     s->exact = n->exact ? n->pos : -1;
@@ -512,6 +515,7 @@ void eng_snap_spare_free(eng *E, eng_slot *s) {
 }
 bool eng_state_copy(eng *E, eng_slot *d, const eng_slot *src, const void *state, int upto) {
     if (!eng_slot_alloc(E, d) || !eng_kv_share(E, d, src, upto)) return false; // KV 整頁共用（refcount），不滿的一頁複製
+    if (!eng_spec_drop(E, d)) return false; // 狀態整個換掉
     CU(cudaMemcpyAsync(d->st.dev, state, E_STATE_BYTES, cudaMemcpyDeviceToDevice, E->s));
     memcpy(d->hist, src->hist, (size_t)(upto + 2) * 4);
     d->pos = d->vlen = upto;
@@ -753,6 +757,17 @@ static bool trace_resid(eng *E, const float *inj, float *dst) {
 }
 
 #define ON(b) (E->kb_mask & (b))
+// 不推測的 decode 累積幾步才寫回一次 DeltaNet 的 S（SALMON_GDN_LAZY = 1 … KOPS_NBMAX；預設 1 = 每步寫回，走原本的 kernel）
+static int lz_k(void) {
+    static int v = 0;
+    if (!v) {
+        v = getenv("SALMON_GDN_LAZY") ? atoi(getenv("SALMON_GDN_LAZY")) : 1;
+        v = v < 1 ? 1 : v > KOPS_NBMAX ? KOPS_NBMAX : v;
+    }
+    return v;
+}
+// 這段（n 個 token）累積：1 個 token 的 decode，不是驗證、不是 trace
+static bool lz_on(unsigned fl, int n) { return lz_k() > 1 && n == 1 && !(fl & (EF_VERIFY | EF_TRACE)); }
 // graph 裡的分支：互不相依的小 matvec 放到第二條 stream 同時跑（capture 時 event 分叉 / 合併）
 static bool fork_on(void) { static int v = -1; if (v < 0) v = !getenv("SALMON_NO_FORK"); return v; }
 static bool fork_(eng *E) {
@@ -863,7 +878,8 @@ static bool encode(eng *E, const eng_seq *q, int nq, unsigned fl, bool from_host
             if (ns && ON(KB_DNC)) {
                 KO(kops_gdn_in_ms(s, ns, E->sq_d, li, E->qkv, E->ab, E->ab + E_VH, 2 * E_VH, W->conv, W->aneg, W->dtb, E->cv, E->gab));
                 const kops_qx yq = qxo(E->qgy, E_Z, 0);
-                KO(kops_gdn_step_ms(s, ns, E->sq_d, li, E->cv, E->gab, E->z, W->nrm, E->gy, !gg, &yq)); // GGUF：rot 0
+                if (lz_on(fl, 1)) KO(kops_gdn_step_lz_ms(s, ns, E->sq_d, li, E->cv, E->gab, E->z, W->nrm, E->gy, lz_k(), !gg, &yq));
+                else KO(kops_gdn_step_ms(s, ns, E->sq_d, li, E->cv, E->gab, E->z, W->nrm, E->gy, !gg, &yq)); // GGUF：rot 0
             }
             if (vs && ON(KB_DNC)) {
                 KO(kops_gdn_in_vms(s, vs, E->vnmax, E->sq_d, li, E->qkv, E->ab, E->ab + E_VH, 2 * E_VH, W->conv, W->aneg, W->dtb, E->cv, E->gab));
@@ -878,8 +894,12 @@ static bool encode(eng *E, const eng_seq *q, int nq, unsigned fl, bool from_host
                                S->conv + (size_t)li * 3 * E_QKV, W->aneg, W->dtb, E->cv + (size_t)r * E_QKV, E->gab + r * 2 * E_VH, vf ? S->sp : NULL,
                                vf ? S->conv_pend + (size_t)li * 2 * KOPS_CONV_PEND : NULL, vf));
                 const kops_qx yq = qxo(E->qgy, E_Z, r);
-                KO(kops_gdn_step(s, n, E->cv + (size_t)r * E_QKV, E->gab + r * 2 * E_VH, S->S + (size_t)li * E_VH * 128 * 128, E->z + (size_t)r * E_Z, W->nrm,
-                                 E->gy + (size_t)r * E_Z, vf ? S->sp : NULL, vf ? S->gdn_pend + (size_t)li * 2 * KOPS_GDN_PEND : NULL, vf, !gg, &yq)); // GGUF：rot 0（out_proj 原始基底）
+                if (lz_on(fl, n))
+                    KO(kops_gdn_step_lz(s, E->cv + (size_t)r * E_QKV, E->gab + r * 2 * E_VH, S->S + (size_t)li * E_VH * 128 * 128, E->z + (size_t)r * E_Z,
+                                        W->nrm, E->gy + (size_t)r * E_Z, S->lz, S->gdn_pend + (size_t)li * 2 * KOPS_GDN_PEND, lz_k(), !gg, &yq));
+                else
+                    KO(kops_gdn_step(s, n, E->cv + (size_t)r * E_QKV, E->gab + r * 2 * E_VH, S->S + (size_t)li * E_VH * 128 * 128, E->z + (size_t)r * E_Z, W->nrm,
+                                     E->gy + (size_t)r * E_Z, vf ? S->sp : NULL, vf ? S->gdn_pend + (size_t)li * 2 * KOPS_GDN_PEND : NULL, vf, !gg, &yq)); // GGUF：rot 0（out_proj 原始基底）
             }
             if (ON(KB_DNO) && !mv(E, &W->out, E->gy, &qgy, E->out, T)) return false;
             li++;
@@ -969,6 +989,8 @@ static bool encode(eng *E, const eng_seq *q, int nq, unsigned fl, bool from_host
         }
     }
     if (!join_(E)) return false;
+    if (ns && ON(KB_DNC) && lz_on(fl, 1)) KO(kops_gdn_lz_adv_ms(s, ns, E->sq_d, lz_k())); // 累積計數前進（30 層都做完）
+    for (int i = 0; ON(KB_DNC) && i < nq; i++) if (PER(i) && lz_on(fl, q[i].n)) KO(kops_gdn_lz_adv(s, q[i].s->lz, lz_k()));
     if (vs) KO(kops_spec_clear_ms(s, vs, E->sq_d)); // 開頭重放過的不再重放（接受判定再設）
     for (int i = 0; vf && !vs && i < nq; i++) KO(kops_spec_clear(s, q[i].s->sp));
     if (ON(KB_HC) && !hc(E, T, &E->mixer, E->out, E->inj[ji], NULL)) return false;
@@ -1033,6 +1055,7 @@ static bool ms_setup(eng *E, const eng_seq *q, int nq, unsigned fl, gkey *k) {
         kops_seq *t = &E->sq_h[ns++];
         memset(t, 0, sizeof *t);
         t->S = S->S; t->conv = S->conv; t->plest = S->plest; t->pos = S->pos_d; t->hist = S->hist_d; t->row = q[i].r0;
+        if (lz_on(fl, 1)) { t->sp = S->lz; t->gdn_pend = S->gdn_pend; }
         if (S->nimg) { t->vt = S->vt_d; E->msv = true; }
         memcpy(t->kv, S->kvl, sizeof t->kv);
         if (k) { k->q[i].sid = -1; k->q[i].gen = 0; }
@@ -1118,12 +1141,35 @@ static bool spb_alloc(eng *E, eng_slot *S) {
     return true;
 }
 
+// decode 累積的步數寫回 S（只送 kernel，不等）
+static bool lz_commit(eng *E, eng_slot *S) {
+    if (!S->lzp) return true;
+    EK(eng_spec_replay_S(E->s, (const int32_t *)S->lz, S->S, S->gdn_pend));
+    KO(kops_spec_clear(E->s, S->lz));
+    S->lzp = false;
+    return true;
+}
 bool eng_spec_commit(eng *E, eng_slot *S) {
-    if (!S->spJ) return true;
-    EK(eng_spec_replay(E->s, (const int32_t *)S->sp, S->S, S->conv, S->plest, S->gdn_pend, S->conv_pend, S->ple_pend));
-    KO(kops_spec_clear(E->s, S->sp));
+    if (!S->spJ && !S->lzp) return true;
+    if (!lz_commit(E, S)) return false;
+    if (S->spJ) {
+        EK(eng_spec_replay(E->s, (const int32_t *)S->sp, S->S, S->conv, S->plest, S->gdn_pend, S->conv_pend, S->ple_pend));
+        KO(kops_spec_clear(E->s, S->sp));
+    }
     CU(cudaStreamSynchronize(E->s));
     S->spJ = 0;
+    return true;
+}
+bool eng_spec_drop(eng *E, eng_slot *S) {
+    if (S->spJ) { KO(kops_spec_clear(E->s, S->sp)); S->spJ = 0; }
+    if (S->lzp) { KO(kops_spec_clear(E->s, S->lz)); S->lzp = false; }
+    return true;
+}
+// 不是驗證的一段送出之前：累積的（lz_on）配好緩衝區、把推測解碼的 spJ 寫回（lz 接著累積）；其他的把兩種都寫回
+static bool lz_prep(eng *E, eng_slot *S, int n, unsigned fl) {
+    if (!lz_on(fl, n)) return eng_spec_commit(E, S);
+    if (!spb_alloc(E, S) || (S->spJ && !eng_spec_commit(E, S))) return false;
+    S->lzp = true;
     return true;
 }
 
@@ -1132,7 +1178,7 @@ static bool fwd_main(eng *E, const eng_seq *q, int nq, unsigned fl) {
     for (int i = 0; i < nq; i++) {
         if ((fl & EF_VERIFY) && !spb_alloc(E, q[i].s)) return false;
         T += q[i].n;
-        if (!(fl & EF_VERIFY) && !eng_spec_commit(E, q[i].s)) return false; // 驗證自己在開頭重放
+        if (!((fl & EF_VERIFY) ? lz_commit(E, q[i].s) : lz_prep(E, q[i].s, q[i].n, fl))) return false; // 驗證自己在開頭重放 spJ（lz 的要先寫回）
         if (!eng_kv_reserve(E, q[i].s, q[i].s->pos + q[i].n + 1)) return false;
     }
     if (T < 1 || T > E_BMAX || nq > E_BMAX) return fail("forward：T = %d", T);
@@ -1185,7 +1231,7 @@ bool eng_fwd_async(eng *E, const eng_seq *q, int nq, unsigned fl) {
 }
 
 bool eng_capture(eng *E, const eng_seq *q, int nq, unsigned fl, cudaGraphExec_t *ex) {
-    for (int i = 0; i < nq; i++) if (!eng_kv_reserve(E, q[i].s, q[i].s->pos + q[i].n + 1)) return false;
+    for (int i = 0; i < nq; i++) if (!lz_prep(E, q[i].s, q[i].n, fl) || !eng_kv_reserve(E, q[i].s, q[i].s->pos + q[i].n + 1)) return false;
     if (!ms_setup(E, q, nq, fl, NULL)) return false;
     cudaGraph_t g;
     if (!capture_fwd(E, q, nq, fl, &g)) return false;
@@ -1283,7 +1329,7 @@ static bool capture_loop(eng *E, eng_slot *S, cudaGraph_t *out) {
 }
 
 bool eng_loop_launch(eng *E, eng_slot *S, const kops_samp *sp) {
-    if (!eng_spec_commit(E, S)) return false;
+    if (!lz_prep(E, S, 1, EF_SAMPLE)) return false; // 迴圈本體同 capture_loop 的 encode（EF_SAMPLE、1 個 token）
     if (!eng_kv_reserve(E, S, S->pos + E->ring->max + 2)) return false;
     E->sps_h[0] = *sp;
     CU(cudaMemcpyAsync(E->sps_d, E->sps_h, sizeof(kops_samp), cudaMemcpyHostToDevice, E->s));

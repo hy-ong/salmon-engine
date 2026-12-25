@@ -194,6 +194,12 @@ int kops_gdn_in(kops_stream s, int nb, const float *qkv, const float *a, const f
 //    一個 head 一個 block（32 × 1024 執行緒）
 int kops_gdn_step(kops_stream s, int nb, const float *cv, const float *gab, kops_gdn_st *S, const float *z, kops_w norm_w, float *gy,
                   const kops_spec *sp, float *pend, int defer, int rot, const kops_qx *yq);
+// 累積 k 步才寫回一次 S（不推測的 decode、nb = 1；k = 1 … KOPS_NBMAX）：gy、yq 與 kops_gdn_step(nb = 1) 逐位元相同，S 停在 lz->J 步之前，
+// 那 J 步的量在 pend 的第 0 組（版面同推測解碼的待重放緩衝區）。lz：這個 slot 的計數（裝置，par = 0；第一次用之前 J = 0）。
+// 所有層做完之後送一次 kops_gdn_lz_adv。要讀 S（快照、prefill、驗證 …）之前先重放寫回再把 J 清 0（引擎：eng_spec_commit）
+int kops_gdn_step_lz(kops_stream s, const float *cv, const float *gab, kops_gdn_st *S, const float *z, kops_w norm_w, float *gy,
+                     const kops_spec *lz, float *pend, int k, int rot, const kops_qx *yq);
+int kops_gdn_lz_adv(kops_stream s, kops_spec *lz, int k);
 
 // ---------------------------------------------------------------- QSA attention（10 層）
 // 位置：*pos = 第 0 個 token 的位置（裝置記憶體），第 t 個 token 在 *pos + t。
@@ -386,7 +392,7 @@ typedef struct kops_seq {
     int32_t row, n; // n：驗證的多序列（*_vms）這個序列的 token 數（第 row … row + n − 1 列）
     const kops_vimg *vt; // vision：rope 位置表（kops_attn_prep_v；NULL = rope 位置是列號）。只有 *_v 的 kernel 讀（官方 kernel 不讀，表的大小與排列不變）
     kops_kv kv[KOPS_NATT];
-    const kops_spec *sp;                       // 驗證的多序列：推測解碼的狀態（kops_spec_accept 設定）
+    const kops_spec *sp;                       // 驗證的多序列：推測解碼的狀態（kops_spec_accept 設定）；kops_gdn_step_lz_ms：累積計數
     float *gdn_pend, *conv_pend, *ple_pend;    // 驗證的多序列：待重放緩衝區 gdn [30][2][KOPS_GDN_PEND]、conv [30][2][KOPS_CONV_PEND]、ple [2][KOPS_PLE_PEND]
 } kops_seq;
 int kops_ple_gather_ms(kops_stream s, int ns, const kops_ple_tab *t, const kops_seq *sq, float *dst);
@@ -398,6 +404,10 @@ int kops_gdn_in_ms(kops_stream s, int ns, const kops_seq *sq, int li, const floa
                    kops_w conv_w, const float *A_neg, kops_w dt_bias, float *cv, float *gab);
 int kops_gdn_step_ms(kops_stream s, int ns, const kops_seq *sq, int li, const float *cv, const float *gab, const float *z, kops_w norm_w,
                      float *gy, int rot, const kops_qx *yq);
+// kops_gdn_step_lz / kops_gdn_lz_adv 的多序列：計數是 sq[i].sp、待重放緩衝區是 sq[i].gdn_pend
+int kops_gdn_step_lz_ms(kops_stream s, int ns, const kops_seq *sq, int li, const float *cv, const float *gab, const float *z, kops_w norm_w,
+                        float *gy, int k, int rot, const kops_qx *yq);
+int kops_gdn_lz_adv_ms(kops_stream s, int ns, const kops_seq *sq, int k);
 int kops_attn_prep_ms(kops_stream s, int ns, const kops_seq *sq, int ai, const float *qg, const float *k, const float *v, const float *iqk,
                       kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq);
 // 同上，rope 位置照各序列的 sq[i].vt（kops_attn_prep_v；vt = NULL 的序列與 kops_attn_prep_ms 逐位元相同）
