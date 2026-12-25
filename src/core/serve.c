@@ -16,6 +16,7 @@
 //   tokenizer 用主檔內建的（與官方 tokenizer.json 相同：tools/tokcheck.c 的 --cmp）。chat template 兩者都用 src/core/chat.c。
 // --gguf DIR：舊選項，現在等同 --model DIR（以前只設 SALMON_GGUF：影響 tokenizer 來源、權重大小估計與狀態文字，不載權重）。
 // --int8、--int8-qk、--int8-hyper、--fast-head、--exact-spec：v1.8.0 的選項，CUDA engine 沒有實作（從來沒有作用）；照舊接受但忽略，並印一行說明。
+#include <limits.h>
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
