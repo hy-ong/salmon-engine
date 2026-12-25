@@ -9,12 +9,7 @@ The backend is picked from the operating system (`BACKEND=metal|cuda` overrides 
 
 salmon-engine is the merge of qwental (Metal, this repository up to 1.8.0) and qwenark (CUDA). The merged version is not released yet; the first release will be 2.0.0.
 
-The last release, 1.8.0, is qwental: the Qwen3.8-Flash-Next engine for Apple silicon (tag `v1.8.0`). It installs with Homebrew; 2.0.0 will replace these commands:
-
-```
-brew tap hy-ong/qwental https://github.com/hy-ong/qwental
-brew install hy-ong/qwental/qwental
-```
+The last release, 1.8.0, is qwental: the Qwen3.8-Flash-Next engine for Apple silicon (tag `v1.8.0`).
 
 It runs Strata's official Qwen4-35B-A3B files: `Qwen4-35B-A3B-Ultra.strata`, `Qwen4-35B-A3B-PLE-Q8_0.gguf` and `Qwen4-35B-A3B-MTP.strata` (sizes and sha256 in [docs/STRATA_QWEN4.md](docs/STRATA_QWEN4.md)), and the OpenUncensored Qwen4-35B-A3B Q8_0 GGUF (see [GGUF model](#gguf-model-openuncensored-qwen4-35b-a3b-q8_0)).
 
