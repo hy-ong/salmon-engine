@@ -1383,11 +1383,16 @@ static volatile int par_na;       // engine 執行緒：目前進行中的對話
 
 // 收到 SIGTERM / SIGINT、要把各 slot 的狀態寫到 SSD（stop_wait / stop_save）：不再收請求，engine 在下一個停得下來的地方收尾
 static atomic_bool stopping;
+// 佇列最前面的請求在等記憶體（par_loop 每輪更新；/status 也用）、上一次看它放不放得下的時間
+static atomic_bool st_qmem;
+static double qmem_t;
+enum { QMEM_RETRY_S = 5 };
 static const char STOP_MSG[] = "overloaded: the server is shutting down; retry later";
 
-// 有排隊、而且進得來（還沒到 PAR 個）：16 個都在跑時讓出沒有用，只會白白切換
+// 有排隊、而且進得來：已經 PAR 個、或最前面的剛看過放不下（st_qmem）時讓出沒有用，只會白白切換。放不下的要等別人做完，或系統可用記憶體
+// 變多（別的程式放掉、那個請求斷線），後者每 QMEM_RETRY_S 秒讓一次重看
 static bool q_admit(void) {
-    if (par_na >= PAR) return false;
+    if (par_na >= PAR || (atomic_load(&st_qmem) && sm_now() - qmem_t < QMEM_RETRY_S)) return false;
     pthread_mutex_lock(&q_mu);
     const bool p = q_head != NULL;
     pthread_mutex_unlock(&q_mu);
@@ -2186,7 +2191,6 @@ static bool pick_alt(int nb, const double *ar, const double *pr, int *cnt, int *
 // （調校值各後端一份：engine.h 的 sm_mem_tune）
 static size_t SLOT_CAP;    // SLOT_BUDGET 的上限（SALMON_SLOT_MEM_GB 或「實體 − 權重 − reserve_gb」）：單獨一個請求超過這個才回 400
 static size_t SLOT_BUDGET; // 現在的預算；sm_engine_mem.grow > 0 的後端由 budget_update 隨系統可用記憶體重算
-static atomic_bool st_qmem; // /status：佇列最前面的請求在等記憶體（par_loop 更新）
 static size_t st_mem; // /status：slot 目前佔的記憶體（mem_guard 更新）
 // 系統記憶體：可用記憶體 %（-1 = 讀不到）、已用 swap（GB）
 static int mem_level(void) { return plat_mem_level(); }
@@ -3047,6 +3051,7 @@ static void *par_loop(void *arg) {
         }
         par_na = na;
         atomic_store(&st_qmem, qmem);
+        qmem_t = sm_now();
         if (!na) continue;
         mem_guard(act, na); // 選好 slot、開始載入（SSD 讀回、prefill）之前：grow > 0 時先放掉閒置的，騰出這些請求要配的
         // 新請求：有別人在跑時分段 prefill（每輪一段，其他對話照常前進）
