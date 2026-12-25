@@ -20,6 +20,7 @@ ExecStart=/bin/sh -c "exec \"$SALMON_BIN\" --model \"$SALMON_MODEL\" --host \"$S
 Restart=always
 RestartSec=15
 TimeoutStartSec=15min
+# on SIGTERM the server writes its slots to the SSD cache for at most 45 s (stop_s in src/cuda/engine_cuda.c), then waits 5 s more
 TimeoutStopSec=60
 
 [Install]

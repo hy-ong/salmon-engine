@@ -1391,6 +1391,10 @@ static int q_len;                 // 佇列裡幾個（q_mu）
 enum { QUEUE_MAX = 64 };          // 排隊超過這麼多就回 529（Claude Code 會退避重試）
 static volatile int par_na;       // engine 執行緒：目前進行中的對話數（讓出前看新請求進不進得來）
 
+// 收到 SIGTERM / SIGINT、要把各 slot 的狀態寫到 SSD（stop_wait / stop_save）：不再收請求，engine 在下一個停得下來的地方收尾
+static atomic_bool stopping;
+static const char STOP_MSG[] = "overloaded: the server is shutting down; retry later";
+
 // 有排隊、而且進得來（還沒到 PAR 個）：16 個都在跑時讓出沒有用，只會白白切換
 static bool q_admit(void) {
     if (par_na >= PAR) return false;
@@ -1608,6 +1612,7 @@ static int job_cap(const job *j) { // 最多長到幾個 token
     // 思考超過上限、收尾插入的位置與單獨跑不同（cache_fuzz：開頭相同、第 100 個字元左右開始不同）
     if (j->g.wrap) return false;
     const double ms = (sm_now() - seg_t0) * 1e3;
+    if (!j->yflag && atomic_load(&stopping)) j->yflag = true;
     if (!j->yflag && ms >= MIN_SLICE_MS && ((par_others && ms > (par_pfwait ? pf_gap_ms() : SLICE_MS)) || q_admit())) j->yflag = true;
     st_live(j);
     return true;
@@ -1618,7 +1623,7 @@ static void pf_rate_note(int n, double ms) { if (n >= 256 && ms > 1) pf_rate = e
 // 讓出時 engine 在段界記快照（st->pf_done），之後接著算；取消的請求重試時也從這裡接續
 static bool solo_pfy(void *ctx) {
     job *j = ctx;
-    if (conn_dead(j->c)) return true;
+    if (conn_dead(j->c) || atomic_load(&stopping)) return true;
     return (sm_now() - seg_t0) * 1e3 >= MIN_SLICE_MS && q_admit();
 }
 // 推測解碼跑一段（到結束、有新請求、或時間片用完）。回傳 true = 還沒結束（狀態留在 slot，下次從 prompt + 已生成接續）
@@ -2649,7 +2654,25 @@ static void lt_init(const char *path) { // 載入；path NULL = 不保留
     if (had)
         fprintf(stderr, "[stats] 累計（%s）：%lld 個請求、prompt %lld 個 token、生成 %lld 個 token；%d 天的紀錄\n", LT_PATH, b.done, b.in, b.out, lt_nd);
 }
-// 每 30 秒存一次；SIGTERM / SIGINT 先存再照預設行為結束（launcher 用 SIGTERM 停 server）。沒有保留時什麼都不裝
+// ---- 停服務（sm_engine_mem.stop_s > 0 的後端、--parallel、有 --cache-dir）：不再收請求，engine 執行緒把各 slot 的狀態寫到 SSD，
+// 重啟後的對話從那裡接續。期限從收到 signal 起算：寫不完的 slot 不開始寫（stop_save）；engine 卡住時 signal 執行緒多等 STOP_SLACK_S 秒就照樣結束
+static const char *SYS_CACHE_DIR = ""; // --cache-dir（/status 的 sys.disk_* 與 sys.cache_gb 也用）
+enum { STOP_SLACK_S = 5 };
+static atomic_bool par_up, stop_done; // par_loop 在跑、stop_save 做完了
+static double stop_t;                 // 收到 signal 的時間（stopping 之前寫好）
+static bool stop_wait(void) { // signal 執行緒：請 engine 執行緒收尾並等它。回傳 false = 沒有要寫的
+    if (sm_engine_mem.stop_s <= 0 || !*SYS_CACHE_DIR || !atomic_load(&par_up)) return false;
+    stop_t = sm_now();
+    pthread_mutex_lock(&q_mu);
+    atomic_store(&stopping, true);
+    pthread_cond_broadcast(&q_cv);
+    pthread_mutex_unlock(&q_mu);
+    while (!atomic_load(&stop_done) && sm_now() - stop_t < sm_engine_mem.stop_s + STOP_SLACK_S) usleep(20 * 1000);
+    if (!atomic_load(&stop_done)) fprintf(stderr, "[stop] engine %.0f 秒還沒收尾：直接結束\n", sm_now() - stop_t);
+    else usleep(200 * 1000); // 連線執行緒把最後的錯誤訊息送完
+    return true;
+}
+// 每 30 秒存一次；SIGTERM / SIGINT 先存再照預設行為結束（launcher 用 SIGTERM 停 server）。沒有保留、也不用存 slot 時什麼都不裝
 // dispatch timer / signal source → plat_timer_start（背景執行緒）與 plat_sigwait_start（main 先擋掉 signal，
 // 之後的執行緒都繼承，只有 sigwait 執行緒收得到；I/O 不在 signal handler 裡做）
 static void lt_tick(void *ctx) { (void)ctx; lt_save(false); }
@@ -2657,19 +2680,20 @@ static void lt_on_signal(int sig, void *ctx) {
     (void)ctx;
     diag_signal_note(sig, NULL); // diag：先寫遺言（含時間、記憶體）再存
     lt_save(true);
-    fprintf(stderr, "[stats] 收到 %s：累計數字已存到 %s，結束\n", sig == SIGTERM ? "SIGTERM" : "SIGINT", LT_PATH);
+    if (LT_PATH) fprintf(stderr, "[stats] 收到 %s：累計數字已存到 %s，結束\n", sig == SIGTERM ? "SIGTERM" : "SIGINT", LT_PATH);
     signal(sig, SIG_DFL); // 照預設行為結束（結束狀態同以前：被 sig 終止）
     sigset_t m;
     sigemptyset(&m);
     sigaddset(&m, sig);
-    pthread_sigmask(SIG_UNBLOCK, &m, NULL); // 這個執行緒擋著 sig（sigwait 用）：解開後 raise 送給自己
+    pthread_sigmask(SIG_UNBLOCK, &m, NULL); // 這個執行緒擋著 sig（sigwait 用）：解開後 raise 送給自己（等 stop_wait 時再收到一次也會立刻結束）
+    if (stop_wait()) lt_save(true); // 第一次存完之後才完成的請求
     raise(sig);
     usleep(200 * 1000); // 還在就用 shell 慣例的 128 + sig 結束
     _exit(128 + sig);
 }
 static void lt_start(void) {
-    if (!LT_PATH) return;
-    plat_timer_start(30, 30, lt_tick, NULL);
+    if (!LT_PATH && sm_engine_mem.stop_s <= 0) return;
+    if (LT_PATH) plat_timer_start(30, 30, lt_tick, NULL);
     const int sigs[2] = {SIGTERM, SIGINT};
     plat_sigwait_start(sigs, 2, lt_on_signal, NULL);
 }
@@ -2711,7 +2735,6 @@ static void rq_json(sbuf *o, const rq_rec *r, bool slot) { // 一筆（slot：�
     if (!slot) sb_printf(o, ",\"prompt_ms\":%.1f,\"decode_ms\":%.1f", r->pf_ms, r->dec_ms);
     sb_puts(o, "}");
 }
-static const char *SYS_CACHE_DIR = ""; // --cache-dir（/status 的 sys.disk_* 與 sys.cache_gb）
 static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days=N：lifetime 加上最近 N 天的 bucket）
     sbuf o = {0};
     int queued = 0;
@@ -2848,6 +2871,45 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
 }
 static job *vw[SM_PAR_MAX]; // 等圖片編碼的請求（engine 執行緒；已經離開佇列、還沒選 slot）
 static int nvw;
+// 停服務（engine 執行緒，兩步之間）：進行中與排隊的請求回 529（用戶端會重試），再把各 slot 最長的可接續狀態寫到 SSD（par_trim 釋放
+// slot 時寫，同平常的淘汰）。大的先寫（重算最貴）；照實測的寫入速度估，期限前寫不完的不開始寫：寫到一半被 systemd 殺掉只會留下暫存檔
+static void stop_save(job **act, int na) {
+    pthread_mutex_lock(&q_mu);
+    job *q = q_head;
+    q_head = q_tail = NULL;
+    q_len = 0;
+    pthread_mutex_unlock(&q_mu);
+    for (job *nx; q; q = nx) { nx = q->next; par_fail(q, 529, STOP_MSG); }
+    for (int i = 0; i < nvw; i++) par_fail(vw[i], 529, STOP_MSG);
+    for (int i = 0; i < na; i++) {
+        if (act[i]->pfing && act[i]->pfd > 0) sm_engine_par_snap(E, act[i]->sid); // 同用戶端斷線：prompt 算到一半的也存
+        par_fail(act[i], 529, STOP_MSG);
+    }
+    const int ns = sm_engine_par_slots(E);
+    double rate = 1e9; // 位元組 / 秒；還沒量過時保守一點（實測約 2.5 GB/s）
+    int saved = 0, left = 0;
+    unsigned long long seen = 0;
+    long long d0[SM_DC_NSTAT], d1[SM_DC_NSTAT];
+    for (;;) {
+        int s = -1;
+        size_t b = 0;
+        for (int i = 0; i < ns; i++) {
+            const size_t m = seen >> i & 1 ? 0 : sm_engine_par_slot_mem(E, i);
+            if (m > b) { b = m; s = i; }
+        }
+        if (s < 0) break;
+        seen |= 1ull << s;
+        const double t = sm_now();
+        if ((double)b / rate > stop_t + sm_engine_mem.stop_s - t) { left++; continue; }
+        sm_engine_dc_stats(E, d0);
+        sm_engine_par_trim(E, ~(1ull << s), 0, false); // 只放這一組
+        sm_engine_dc_stats(E, d1);
+        saved++;
+        const double w = (double)(d1[SM_DC_WRITE_BYTES] - d0[SM_DC_WRITE_BYTES]);
+        if (w > 256e6) rate = w / (sm_now() - t);
+    }
+    fprintf(stderr, "[stop] slot 的狀態寫到 SSD：處理 %d 組、來不及 %d 組，從收到 signal 起 %.1f 秒\n", saved, left, sm_now() - stop_t);
+}
 static void *par_loop(void *arg) {
     (void)arg;
     job *act[SM_PAR_MAX];
@@ -2866,6 +2928,12 @@ static void *par_loop(void *arg) {
         pool = sm_pool_push();
         for (int i = 0; i < nrejoin; i++) act[na++] = rejoin[i]; // 思考收尾後重新加入
         nrejoin = 0;
+        if (atomic_load(&stopping)) {
+            stop_save(act, na);
+            sm_pool_pop(pool);
+            atomic_store(&stop_done, true);
+            return NULL;
+        }
         { // 用戶端斷線（連線執行緒偵測到）：結束這個請求，GPU 不再為它算、slot 放出來
             int keep = 0;
             for (int i = 0; i < na; i++) {
@@ -2890,7 +2958,7 @@ static void *par_loop(void *arg) {
             if (idle && sm_engine_par_verify(E) >= 0) continue;
         }
         pthread_mutex_lock(&q_mu);
-        while (!na && !q_head && !nvw) pthread_cond_wait(&q_cv, &q_mu);
+        while (!na && !q_head && !nvw && !atomic_load(&stopping)) pthread_cond_wait(&q_cv, &q_mu);
         if (!na && !nvw) burst_wait();
         job *adm[SM_PAR_MAX];
         int nadm = 0;
@@ -3187,6 +3255,11 @@ static void par_chat(conn *c, const char *body, size_t blen, bool openai) {
     pthread_mutex_lock(&q_mu);
     const bool full = q_len >= QUEUE_MAX;
     pthread_mutex_unlock(&q_mu);
+    if (atomic_load(&stopping)) {
+        respond_err(c, 529, STOP_MSG);
+        job_free(j);
+        return;
+    }
     if (full) { // 還沒送任何東西：回 HTTP 529，Claude Code 會退避重試
         respond_err(c, 529, "overloaded: too many queued requests");
         fprintf(stderr, "[par] 排隊已滿（%d 個）：回 529\n", QUEUE_MAX);
@@ -3551,7 +3624,7 @@ int main(int argc, char **argv) {
     if (bind(ls, (struct sockaddr *)&a, sizeof a) < 0 || listen(ls, 16) < 0) { perror("bind/listen"); return 1; }
     if (PAR > 1) {
         pthread_t th;
-        pthread_create(&th, NULL, par_loop, NULL);
+        atomic_store(&par_up, !pthread_create(&th, NULL, par_loop, NULL));
         for (;;) { // 每個連線一個執行緒
             const int fd = accept(ls, NULL, NULL);
             if (fd < 0) continue;
