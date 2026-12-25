@@ -9,10 +9,12 @@
 #include "eng_vr.h"
 #include "eng_vis.h"
 #include "plat.h"
+#include "qwc_io.h"
 #include "sched_calc.h"
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <time.h>
@@ -44,9 +46,11 @@ struct sm_engine {
     // drafter（eng_spec.c）：第一次要推測解碼時載入；dfa = 這次生成（gen_run）用了 eng_df_begin（收尾時 eng_df_end）
     eng_df *df;
     bool df_tried, dfa;
-    char *dc_stage;      // SSD 快取的 pinned 暫存（2 × DC_STAGE，第一次用時配置）
-    cudaEvent_t dc_ev[2]; // dc_get：兩半各自的拷貝做完了沒
-    int dc_k;
+    qwc_rd *dc_rd;       // SSD 快取讀檔的暫存（第一次讀時配置）
+    qwc_wr *dc_wr;       // 背景寫 SSD 的佇列（第一次寫時開；sm_engine_ssd_wait 從別的執行緒讀：__atomic）
+    size_t dc_stb;       // 寫完還沒收回的狀態 buffer 合計（位元組）
+    pthread_mutex_t dc_dir; // 刪檔（背景執行緒的 dc_trim_dir）與「找檔、開檔」不同時做
+    pthread_mutex_t dc_lmu; // lost、nlost（背景執行緒也會記）
     long long dcs[SM_DC_NSTAT]; // SSD 快取的累計（sm_engine_dc_stats；serve 的 /status 從別的執行緒讀：__atomic）
     dc_lost lost[DC_LOST_N];    // 最近的 DC_LOST_N 筆（環狀）
     int nlost;
@@ -92,8 +96,13 @@ static bool fp_model_gguf(sm_engine *e, char *err, size_t errlen) {
     return true;
 }
 
+static bool dc_reap(sm_engine *e); // 下面的 SSD 快取
+static bool dc_reclaim(void *ctx);
+
 sm_engine *sm_engine_open(const char *model_dir, int max_ctx, char *err, size_t errlen) {
     sm_engine *e = calloc(1, sizeof *e);
+    pthread_mutex_init(&e->dc_dir, NULL);
+    pthread_mutex_init(&e->dc_lmu, NULL);
     if (!eng_open(&e->E, model_dir, max_ctx, env_slots(), err, errlen)) {
         eng_close(&e->E);
         free(e);
@@ -114,11 +123,16 @@ sm_engine *sm_engine_open(const char *model_dir, int max_ctx, char *err, size_t 
         free(e);
         return NULL;
     }
+    sm_gpu_set_reclaim(e->E.g, dc_reclaim, e);
     return e;
 }
 
 void sm_engine_close(sm_engine *e) {
     if (!e) return;
+    sm_engine_ssd_wait(e);
+    dc_reap(e);
+    qwc_wr_close(e->dc_wr);
+    qwc_rd_free(e->dc_rd);
     if (e->E.s) cudaStreamSynchronize(e->E.s);
     eng_df_close(e->df);
     eng_vis_free(e->vis);
@@ -126,8 +140,8 @@ void sm_engine_close(sm_engine *e) {
     free(e->vslot.hist);
     eng_close(&e->E);
     free(e->trace_h);
-    if (e->dc_stage) cudaFreeHost(e->dc_stage);
-    for (int i = 0; i < 2; i++) if (e->dc_ev[i]) cudaEventDestroy(e->dc_ev[i]);
+    pthread_mutex_destroy(&e->dc_dir);
+    pthread_mutex_destroy(&e->dc_lmu);
     if (e->smev) cudaEventDestroy(e->smev);
     for (int i = 0; i <= SM_PAR_MAX; i++) free(e->pim[i]);
     free(e);
@@ -370,6 +384,7 @@ static void commons(const sm_engine *e, const int32_t *prompt, int np, unsigned 
 // exact：src 與從 0 開始的 prefill 逐位元相同
 static void snap_put_at(sm_engine *e, eng_slot *S, const void *src, int pos, bool exact) {
     eng *E = &e->E;
+    dc_reap(e); // 每段 prefill、每次生成結束都會來：寫完 SSD 的來源在這裡放掉
     const int at = sm_snap_place(&S->meta, pos, exact, e->par, sm_snap_cap(e->par, sm_slots_live(&e->host)));
     if (at < 0) return;
     if (!(at == S->nsnap ? eng_snap_save(E, S, src, pos) : eng_snap_store(E, S, at, src, pos))) { note("snapshot"); return; }
@@ -427,30 +442,39 @@ static int last_eos_of(const eng_slot *S, int len) {
 static void dc_add(sm_engine *e, int k, long long v) { sm_dc_add(e->dcs, k, v); }
 void sm_engine_dc_stats(sm_engine *e, long long out[SM_DC_NSTAT]) { sm_dc_read(e ? e->dcs : NULL, out); }
 static void dc_lost_put(sm_engine *e, uint64_t h, int len, char why) {
+    pthread_mutex_lock(&e->dc_lmu);
     e->lost[e->nlost % DC_LOST_N] = (dc_lost){h, len, why};
     e->nlost++;
+    pthread_mutex_unlock(&e->dc_lmu);
 }
 // prompt 的前綴裡最長的、記在 dc_lost 的狀態（have < len ≤ np − 1）：回傳原因（0 = 沒有），長度寫到 *len
-static char dc_lost_find(const sm_engine *e, const int32_t *prompt, int np, int have, int *len) {
+static char dc_lost_find(sm_engine *e, const int32_t *prompt, int np, int have, int *len) {
     sm_pfx c[DC_LOST_N];
-    const int n = e->nlost < DC_LOST_N ? e->nlost : DC_LOST_N;
+    char why[DC_LOST_N];
     int m = 0;
+    pthread_mutex_lock(&e->dc_lmu);
+    const int n = e->nlost < DC_LOST_N ? e->nlost : DC_LOST_N;
     for (int i = 0; i < n; i++)
-        if (e->lost[i].len > have && e->lost[i].len <= np - 1) c[m++] = (sm_pfx){e->lost[i].h, e->lost[i].len, i};
+        if (e->lost[i].len > have && e->lost[i].len <= np - 1) {
+            c[m] = (sm_pfx){e->lost[i].h, e->lost[i].len, m};
+            why[m++] = e->lost[i].why;
+        }
+    pthread_mutex_unlock(&e->dc_lmu);
     const sm_pfx *b = sm_pfx_longest(prompt, c, m);
     *len = b ? b->len : 0;
-    return b ? e->lost[b->id].why : 0;
+    return b ? why[b->id] : 0;
 }
 static const char *dc_lost_why(char w) {
     return w == 'e' ? "在 slot 釋放時沒寫 SSD" : w == 'f' ? "在 slot 釋放時寫 SSD 失敗" : w == 't' ? "在 slot 換 prompt 時丟掉（沒寫 SSD）"
          : w == 'd' ? "的檔已被 SSD 快取上限刪掉" : "?";
 }
 enum { DC_CACHE_GB = 300 }; // SSD 快取目錄的上限（SALMON_CACHE_GB 的預設）：Spark 的 NVMe 有 3.7 TB，一個 366K token 的檔就 8.75 GB
-static void dc_trim_dir(sm_engine *e) {
+static void dc_trim_dir(sm_engine *e) { // 在背景寫檔的執行緒裡跑
     const double lim = dc_lim(DC_CACHE_GB);
     const uint32_t fp = qwc_fp(e);
     char op[1400];
     double osz;
+    pthread_mutex_lock(&e->dc_dir);
     while (sm_dc_trim1(e->cache_dir, ".qwc", true, lim, op, sizeof op, &osz)) {
         dc_add(e, SM_DC_DELETED, 1);
         const char *b = strrchr(op, '/');
@@ -461,124 +485,137 @@ static void dc_trim_dir(sm_engine *e) {
         if (sscanf(b, "%16llx_%8x_%d.qwc", &h, &f, &len) == 3 && f == fp) dc_lost_put(e, h, len, 'd');
         fprintf(stderr, "[ssd] SSD 快取超過 %.0f GB：刪掉 %s（%d 個 token，%.2f GB）\n", lim / 1e9, b, len, osz / 1e9);
     }
+    pthread_mutex_unlock(&e->dc_dir);
 }
-// 要寫到 SSD（或剛讀回）的內容全是有限值嗎（同 v1.8.0 的 dc_finite；dc_put / dc_get 逐段、dc_put_kv / dc_get_kv 逐頁檢查）：
-// 狀態（FP32），每個 attention 層的 K、V、區塊 key（FP16）與 rawk（BF16）
-static bool fin_f32(const void *p, size_t bytes) { return finite32(p, bytes); }
-static bool fin_f16(const void *p, size_t bytes) { return finite16(p, bytes, 0x7c00u); }
-// SSD 快取的狀態與 KV 經 pinned 的暫存分段搬（每段 DC_STAGE），邊搬邊檢查有限值。
-// 一次 cudaMemcpy 到 / 從 malloc 的 pageable 緩衝區在 GB10 上只有 ~130 MB/s：persist 點在 prefill 中間同步寫，
-// 44K 的 prompt（1.5 GB）光讀回就 11 秒，pinned 分段不到 1 秒。讀檔（dc_get）用兩半輪流：讀下一段時上一段在拷貝
-enum { DC_STAGE = 64 << 20 };
-static bool dc_stage_get(sm_engine *e) {
-    if (e->dc_stage) return true;
-    if (cudaMallocHost((void **)&e->dc_stage, 2 * (size_t)DC_STAGE) != cudaSuccess) { e->dc_stage = NULL; return false; }
-    if (cudaEventCreateWithFlags(&e->dc_ev[0], cudaEventDisableTiming) != cudaSuccess ||
-        cudaEventCreateWithFlags(&e->dc_ev[1], cudaEventDisableTiming) != cudaSuccess) return false;
-    return true;
-}
-static bool dc_get(sm_engine *e, FILE *fi, void *dev, size_t n, bool f16, bool *nf) {
-    for (size_t o = 0; o < n; o += DC_STAGE) {
-        const size_t m = n - o < DC_STAGE ? n - o : DC_STAGE;
-        const int k = e->dc_k;
-        char *b = e->dc_stage + (size_t)k * DC_STAGE;
-        if (cudaEventSynchronize(e->dc_ev[k]) != cudaSuccess || fread(b, 1, m, fi) != m) return false; // 這一半上次的拷貝做完了
-        if (!(f16 ? fin_f16 : fin_f32)(b, m)) { *nf = true; return false; }
-        if (cudaMemcpyAsync((char *)dev + o, b, m, cudaMemcpyHostToDevice, e->E.s) != cudaSuccess || cudaEventRecord(e->dc_ev[k], e->E.s) != cudaSuccess)
-            return false;
-        e->dc_k = k ^ 1;
-    }
-    return true;
-}
-// 讀回（dc_put / dc_put_kv）也走 E->s：E->s 是 non-blocking，legacy stream 的 cudaMemcpy 不等它。ck_save 的快照複製
-// （eng_snap_save）在 E->s 上排在 forward 之後，用 cudaMemcpy 會先讀到快照緩衝區的舊內容，寫進 SSD 的狀態就錯了
-static bool dc_put(sm_engine *e, FILE *fo, const void *dev, size_t n, bool f16, bool *nf) {
-    for (size_t o = 0; o < n; o += DC_STAGE) {
-        const size_t m = n - o < DC_STAGE ? n - o : DC_STAGE;
-        if (cudaMemcpyAsync(e->dc_stage, (const char *)dev + o, m, cudaMemcpyDeviceToHost, e->E.s) != cudaSuccess ||
-            cudaStreamSynchronize(e->E.s) != cudaSuccess)
-            return false;
-        if (!(f16 ? fin_f16 : fin_f32)(e->dc_stage, m)) { *nf = true; return false; }
-        if (fwrite(e->dc_stage, 1, m, fo) != m) return false;
-    }
-    return true;
-}
-static bool fin_bf16(const void *p, size_t bytes) { return finite16(p, bytes, 0x7f80u); }
-// 一頁 KV 全是有限值嗎（每個 attention 層：K、V、區塊 key 是 FP16，rawk 是 BF16）
-static bool fin_kv(const char *p, size_t pb) {
-    bool ok = true;
-    for (size_t o = 0; o < pb; o += KOPS_KV_LBYTES)
-        ok &= fin_f16(p + o + KOPS_KV_K16, KOPS_KV_RK - KOPS_KV_K16) && fin_bf16(p + o + KOPS_KV_RK, KOPS_KV_KB - KOPS_KV_RK) &&
-              fin_f16(p + o + KOPS_KV_KB, KOPS_KV_LBYTES - KOPS_KV_KB);
-    return ok;
-}
-// KV 的前 np 頁（整頁，排列同頁池）
-static bool dc_put_kv(sm_engine *e, FILE *fo, eng_slot *S, int np, bool *nf) {
-    const size_t pb = eng_kv_page_bytes(&e->E);
-    const int per = (int)(DC_STAGE / pb);
-    for (int i = 0; i < np; i += per) {
-        const int n = np - i < per ? np - i : per;
-        for (int j = 0; j < n; j++)
-            if (cudaMemcpyAsync(e->dc_stage + (size_t)j * pb, eng_kv_page(&e->E, S, i + j), pb, cudaMemcpyDeviceToHost, e->E.s) != cudaSuccess) return false;
-        if (cudaStreamSynchronize(e->E.s) != cudaSuccess) return false;
-        for (int j = 0; j < n; j++) if (!fin_kv(e->dc_stage + (size_t)j * pb, pb)) { *nf = true; return false; }
-        if (fwrite(e->dc_stage, pb, (size_t)n, fo) != (size_t)n) return false;
-    }
-    return true;
-}
-static bool dc_get_kv(sm_engine *e, FILE *fi, eng_slot *S, int np, bool *nf) {
-    const size_t pb = eng_kv_page_bytes(&e->E);
-    const int per = (int)(DC_STAGE / pb);
-    for (int i = 0; i < np; i += per) {
-        const int n = np - i < per ? np - i : per;
-        const int k = e->dc_k;
-        char *b = e->dc_stage + (size_t)k * DC_STAGE;
-        if (cudaEventSynchronize(e->dc_ev[k]) != cudaSuccess || fread(b, pb, (size_t)n, fi) != (size_t)n) return false; // 這一半上次的拷貝做完了
-        for (int j = 0; j < n; j++) if (!fin_kv(b + (size_t)j * pb, pb)) { *nf = true; return false; }
-        for (int j = 0; j < n; j++)
-            if (cudaMemcpyAsync(eng_kv_page(&e->E, S, i + j), b + (size_t)j * pb, pb, cudaMemcpyHostToDevice, e->E.s) != cudaSuccess) return false;
-        if (cudaEventRecord(e->dc_ev[k], e->E.s) != cudaSuccess) return false;
-        e->dc_k = k ^ 1;
-    }
-    return true;
-}
-// 快照 i（cross，位置 len）+ KV 前 len 個 token 寫成檔案（狀態，再 KV 的前 len / 64 頁）
 // QWC6 的圖片表：uint32 張數，每張 {int32 r0, gh, gw, ple; uint8 sha[32]}（ple 是實際用的 token）
 typedef struct { int32_t r0, gh, gw, ple; uint8_t sha[32]; } qwc_img;
-static bool dc_put_img(FILE *fo, const sm_img *im, int n) {
-    const uint32_t u = (uint32_t)n;
-    if (fwrite(&u, 4, 1, fo) != 1) return false;
-    for (int i = 0; i < n; i++) {
-        qwc_img w = {im[i].r0, im[i].gh, im[i].gw, img_ple(&im[i]), {0}};
-        memcpy(w.sha, im[i].sha, 32);
-        if (fwrite(&w, sizeof w, 1, fo) != 1) return false;
-    }
-    return true;
+static int img_upto(const eng_slot *S, int len) { // 前 len 個 token 裡有幾張圖
+    int n = 0;
+    while (n < S->nimg && S->img[n].r0 < len) n++;
+    return n;
 }
-// 檔裡的圖片表要與 slot 的表（這個 prompt 的）在前 len 個 token 內一樣
-static bool dc_get_img(FILE *fi, const eng_slot *S, int len) {
+// 檔頭的位元組：qwc_hdr、token [len]、hist [len + 2] 兩份，nim > 0（QWC6）時再接圖片表
+static size_t qwc_hb(int len, int nim) { return sizeof(qwc_hdr) + ((size_t)len * 3 + 4) * 4 + (nim ? 4 + (size_t)nim * sizeof(qwc_img) : 0); }
+static char *qwc_head(const eng_slot *S, int len, uint32_t fp, uint64_t h, size_t *hb) {
+    const int nim = img_upto(S, len); // vision：前 len 個 token 有圖時是 QWC6，純文字照舊是 QWC5
+    *hb = qwc_hb(len, nim);
+    char *b = malloc(*hb), *p = b;
+    if (!b) return NULL;
+    const qwc_hdr hd = {{'Q', 'W', 'C', nim ? '6' : '5'}, (uint32_t)len, (uint32_t)last_eos_of(S, len), fp, h};
+#define PUT(src, n) (memcpy(p, src, n), p += (n))
+    PUT(&hd, sizeof hd);
+    PUT(toks(S), (size_t)len * 4);
+    PUT(S->hist, ((size_t)len + 2) * 4);
+    PUT(S->hist, ((size_t)len + 2) * 4);
+    if (nim) PUT(&(uint32_t){(uint32_t)nim}, 4);
+    for (int i = 0; i < nim; i++) {
+        qwc_img w = {S->img[i].r0, S->img[i].gh, S->img[i].gw, img_ple(&S->img[i]), {0}};
+        memcpy(w.sha, S->img[i].sha, 32);
+        PUT(&w, sizeof w);
+    }
+#undef PUT
+    return b;
+}
+// 檔裡的圖片表（p 起，n 個位元組以內）要與 slot 的表（這個 prompt 的）在前 len 個 token 內一樣
+static bool qwc_img_same(const char *p, size_t n, const eng_slot *S, int len) {
     uint32_t u;
-    int nim = 0;
-    while (nim < S->nimg && S->img[nim].r0 < len) nim++;
-    if (fread(&u, 4, 1, fi) != 1 || u != (uint32_t)nim) return false;
+    const int nim = img_upto(S, len);
+    if (n < 4 + (size_t)nim * sizeof(qwc_img) || (memcpy(&u, p, 4), u != (uint32_t)nim)) return false;
     for (int i = 0; i < nim; i++) {
         qwc_img w;
-        if (fread(&w, sizeof w, 1, fi) != 1) return false;
+        memcpy(&w, p + 4 + (size_t)i * sizeof w, sizeof w);
         sm_img g = {w.r0, w.gh, w.gw, {0}, NULL, w.ple};
         memcpy(g.sha, w.sha, 32);
         if (!img_same(&g, &S->img[i])) return false;
     }
     return true;
 }
-// 快照 i 寫成 SSD 檔；回傳 true = SSD 現在有這個檔（剛寫的或本來就有）。ev：slot 釋放之前寫的（log 寫「釋放」、本來就有也寫一行；
-// 否則是 persist 點）。寫了、失敗、檔太大都在 stderr 寫一行 [ssd]
+static double qwc_bytes(const sm_engine *e, int len) { // len 個 token 的檔約多大
+    return (double)E_STATE_BYTES + (double)(len / KOPS_KV_PAGE) * (double)eng_kv_page_bytes(&e->E) + 12.0 * len;
+}
+
+// ---- 背景寫檔（qwc_io.c）。引擎執行緒只留住來源就回來：KV 的頁 refcount + 1（eng_kv_hold；之後要改寫的 slot 會先複製），狀態是
+// 快照 buffer 本身（slot 釋放時接管）或在 E->s 上複製的一份（persist 點：快照之後可能被蓋掉）。寫完的由引擎執行緒收回（dc_reap）
+enum { DC_WR_MAX = 16 };          // 最多幾個檔還沒寫完（persist 點的狀態複本一份約 66 MB）
+#define DC_WR_HELD ((size_t)8e9) // slot 已經放掉、只等寫檔的記憶體上限：超過就等到低於它。約 33 萬個 token 的對話；預設的 slot 預算
+                                 // 用滿時系統還有 20%（26 GB）可用，多佔這些仍在 SALMON_GPU_HEADROOM_GB 之上
+static const char *dc_src(const qwc_job *j) { return j->ev ? "釋放" : "persist"; }
+static void dc_wrote(void *ctx, qwc_job *j) { // 一個檔寫完或失敗（背景執行緒）
+    sm_engine *e = ctx;
+    if (j->nf) fprintf(stderr, "[nan] 要寫到 SSD 的狀態（%d 個 token）有非有限值：不寫\n", j->len);
+    if (j->why) {
+        dc_add(e, SM_DC_WRITE_FAILED, 1);
+        fprintf(stderr, "[ssd] 寫入失敗（%s slot %d）：%d 個 token：%s%s%s%s\n", dc_src(j), j->slot, j->len, j->why, j->er ? "（" : "",
+                j->er ? strerror(j->er) : "", j->er ? "）" : "");
+        if (j->ev) { // slot 已經放掉：這份狀態沒留下來
+            dc_add(e, SM_DC_EVICT_UNSAVED, 1);
+            dc_lost_put(e, j->h, j->len, 'f');
+        }
+        return;
+    }
+    const size_t wb = qwc_size(&j->m);
+    dc_add(e, SM_DC_WRITTEN, 1);
+    dc_add(e, SM_DC_WRITE_BYTES, (long long)wb);
+    fprintf(stderr, "[ssd] 寫入（%s slot %d）：%d 個 token，%.2f GB，%.0f ms\n", dc_src(j), j->slot, j->len, wb / 1e9, (sm_now() - j->t0) * 1e3);
+    if (getenv("SALMON_CACHE_DBG")) fprintf(stderr, "[cache] 寫 SSD：%d 個 token（%s）\n", j->len, j->path);
+    dc_trim_dir(e);
+}
+static void job_free(qwc_job *j) {
+    if (j->ready) cudaEventDestroy(j->ready);
+    free(j->host);
+    free(j->pg);
+    free(j->pgi);
+    free(j);
+}
+// 寫完的：放掉來源。true = 有放掉記憶體。只能在引擎執行緒（頁池與記憶體的記帳沒有鎖）
+static bool dc_reap(sm_engine *e) {
+    bool any = false;
+    for (qwc_job *j; e->dc_wr && (j = qwc_wr_reap(e->dc_wr));) {
+        eng_kv_unhold(&e->E, j->pgi, j->m.np);
+        e->dc_stb -= j->st.size;
+        sm_dbuf_free(e->E.g, &j->st);
+        job_free(j);
+        any = true;
+    }
+    if (any) {
+        cudaStreamSynchronize(e->E.s); // eng_kv_gc：用到空頁的 kernel 都要結束了
+        eng_kv_gc(&e->E);
+    }
+    return any;
+}
+// GPU 記憶體配不到（sm_dbuf_new）：先收寫完的，沒有就等下一個寫完。false = 沒有在寫的了
+static bool dc_reclaim(void *ctx) {
+    sm_engine *e = ctx;
+    if (dc_reap(e)) return true;
+    const int n = e->dc_wr ? qwc_wr_count(e->dc_wr) : 0;
+    if (n) qwc_wr_wait(e->dc_wr, n - 1);
+    return dc_reap(e);
+}
+void sm_engine_ssd_wait(sm_engine *e) {
+    qwc_wr *w = e ? __atomic_load_n(&e->dc_wr, __ATOMIC_ACQUIRE) : NULL;
+    if (w) qwc_wr_wait(w, 0);
+}
+// slot 已經放掉、只等寫檔的記憶體
+static size_t dc_held(const sm_engine *e) {
+    size_t sh, ex;
+    eng_kv_held(&e->E, &sh, &ex);
+    return ex + e->dc_stb;
+}
+// 雜湊 h、長度 len 的檔：寫好了，或還在寫（ev：同 qwc_wr_has）
+static bool dc_have(sm_engine *e, const char *path, uint64_t h, int len, bool ev) {
+    return (e->dc_wr && qwc_wr_has(e->dc_wr, h, len, ev)) || !access(path, F_OK);
+}
+// 快照 i（cross，位置 len）+ KV 前 len 個 token 排進背景寫檔（檔頭、狀態、KV 的前 len / 64 頁）；回傳 true = SSD 有這個檔，或已經排進去
+// （之後才失敗的由 dc_wrote 記）。ev：slot 釋放之前寫的，快照的 buffer 由寫檔接管，呼叫端接著要放掉 slot（log 寫「釋放」、本來就有也寫
+// 一行；否則是 persist 點）。寫了、失敗、檔太大都在 stderr 寫一行 [ssd]
 static bool dc_write(sm_engine *e, eng_slot *S, int i, bool ev) {
+    eng *E = &e->E;
     const sm_snap_meta *n = &S->snaps[i];
     const int len = n->pos;
     if (!e->cache_dir[0] || len < 256 || !sn_cross(n) || len > S->kvlen) return false;
     const char *src = ev ? "釋放" : "persist";
     // 檔比整個快取目錄的上限還大：寫了 dc_trim_dir 也會馬上刪掉（連同其他檔），不寫
-    const double fb = (double)E_STATE_BYTES + (double)(len / KOPS_KV_PAGE) * (double)eng_kv_page_bytes(&e->E) + 12.0 * len;
+    const double fb = qwc_bytes(e, len);
     if (fb > dc_lim(DC_CACHE_GB)) {
         dc_add(e, SM_DC_WRITE_FAILED, 1);
         fprintf(stderr, "[ssd] 不寫（%s slot %d）：%d 個 token 的檔約 %.2f GB，超過 SSD 快取上限 %.0f GB\n", src, S->id, len, fb / 1e9, dc_lim(DC_CACHE_GB) / 1e9);
@@ -586,60 +623,85 @@ static bool dc_write(sm_engine *e, eng_slot *S, int i, bool ev) {
     }
     const uint32_t fp = qwc_fp(e);
     const uint64_t h = tok_hash(toks(S), len);
-    char path[1400], tmp[1500];
+    char path[1400];
     sm_dc_path(e->cache_dir, h, fp, len, ".qwc", path, sizeof path);
-    if (!access(path, F_OK)) {
+    if (dc_have(e, path, h, len, ev)) {
         if (ev) fprintf(stderr, "[ssd] 不寫（釋放 slot %d）：%d 個 token 的檔已經有了\n", S->id, len);
         return true;
     }
-    const double t0 = sm_now();
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    if (!e->dc_wr) __atomic_store_n(&e->dc_wr, qwc_wr_open(dc_wrote, e), __ATOMIC_RELEASE);
     const char *why = NULL; // 失敗的原因
-    int er = 0;
-    long wb = 0;
-    bool nf = false;
-    FILE *fo = NULL;
-    if (!dc_stage_get(e)) why = "pinned 暫存配置失敗";
-    else if (!(fo = fopen(tmp, "wb"))) { why = "開不了暫存檔"; er = errno; }
+    bool lent = false;      // 狀態借用快照的 buffer：等寫完才回去
+    const int np = len / KOPS_KV_PAGE;
+    qwc_job *j = calloc(1, sizeof *j);
+    if (!e->dc_wr) why = "背景寫檔開不起來";
+    else if (!j || !(j->host = qwc_head(S, len, fp, h, &j->m.hb)) || !(j->pg = malloc(sizeof *j->pg * (size_t)np)) ||
+             !(j->pgi = malloc(sizeof *j->pgi * (size_t)np)) || cudaEventCreateWithFlags(&j->ready, cudaEventDisableTiming) != cudaSuccess)
+        why = "記憶體不夠";
     else {
-        errno = 0; // 之後失敗時 errno 只看寫檔的（access 剛留下 ENOENT；CUDA 的錯不設 errno）
-        // vision：前 len 個 token 有圖時是 QWC6（QWC5 之後接圖片表），純文字照舊是 QWC5
-        int nim = 0;
-        while (nim < S->nimg && S->img[nim].r0 < len) nim++;
-        qwc_hdr hd = {{'Q', 'W', 'C', nim ? '6' : '5'}, (uint32_t)len, (uint32_t)last_eos_of(S, len), fp, h};
-        bool ok = fwrite(&hd, sizeof hd, 1, fo) == 1 && fwrite(toks(S), 4, (size_t)len, fo) == (size_t)len &&
-                  fwrite(S->hist, 4, (size_t)len + 2, fo) == (size_t)len + 2 && fwrite(S->hist, 4, (size_t)len + 2, fo) == (size_t)len + 2;
-        if (ok && nim) ok = dc_put_img(fo, S->img, nim);
-        ok = ok && dc_put(e, fo, S->snapb[i].d.dev, E_STATE_BYTES, false, &nf) &&
-                  dc_put_kv(e, fo, S, len / KOPS_KV_PAGE, &nf);
-        if (!ok) er = errno;
-        if (nf) fprintf(stderr, "[nan] 要寫到 SSD 的狀態（%d 個 token）有非有限值：不寫\n", len);
-        wb = ftell(fo);
-        if (fclose(fo) != 0 && ok) { ok = false; er = errno; }
-        if (!ok) why = nf ? "狀態或 KV 有非有限值" : "寫檔失敗";
-        else if (rename(tmp, path) != 0) { why = "改名失敗"; er = errno; }
-        if (!ok) unlink(tmp);
+        qwc_wr_wait(e->dc_wr, DC_WR_MAX - 1);
+        dc_reap(e);
+        sm_dbuf *sn = &S->snapb[i].d;
+        void *st = sn->dev;
+        if (ev) {
+            j->st = *sn;
+            *sn = (sm_dbuf){0};
+            E->snap_bytes -= j->st.size;
+        } else if (sm_dbuf_new(E->g, E_STATE_BYTES, &j->st)) {
+            if (cudaMemcpyAsync(j->st.dev, st, E_STATE_BYTES, cudaMemcpyDeviceToDevice, E->s) == cudaSuccess) st = j->st.dev;
+            else { sm_dbuf_free(E->g, &j->st); why = "複製狀態失敗"; }
+        } else lent = true;
+        // 快照與 KV 都寫在 E->s 上：背景執行緒等到這裡為止的都做完了才讀
+        if (!why && cudaEventRecord(j->ready, E->s) != cudaSuccess) { sm_dbuf_free(E->g, &j->st); why = "CUDA 同步失敗"; }
+        j->m.st = st;
     }
     if (why) {
         dc_add(e, SM_DC_WRITE_FAILED, 1);
-        fprintf(stderr, "[ssd] 寫入失敗（%s slot %d）：%d 個 token：%s%s%s%s\n", src, S->id, len, why, er ? "（" : "", er ? strerror(er) : "", er ? "）" : "");
+        fprintf(stderr, "[ssd] 寫入失敗（%s slot %d）：%d 個 token：%s\n", src, S->id, len, why);
+        if (j) job_free(j);
         return false;
     }
-    dc_add(e, SM_DC_WRITTEN, 1);
-    dc_add(e, SM_DC_WRITE_BYTES, wb);
-    fprintf(stderr, "[ssd] 寫入（%s slot %d）：%d 個 token，%.2f GB，%.0f ms\n", src, S->id, len, wb / 1e9, (sm_now() - t0) * 1e3);
-    if (getenv("SALMON_CACHE_DBG")) fprintf(stderr, "[cache] 寫 SSD：%d 個 token（%s）\n", len, path);
-    dc_trim_dir(e);
+    eng_kv_hold(E, S, np, j->pgi, j->pg);
+    j->m.host = j->host;
+    j->m.stb = E_STATE_BYTES;
+    j->m.pg = j->pg;
+    j->m.np = np;
+    j->m.pb = eng_kv_page_bytes(E);
+    e->dc_stb += j->st.size;
+    memcpy(j->path, path, sizeof path);
+    snprintf(j->tmp, sizeof j->tmp, "%s.tmp", path);
+    j->h = h;
+    j->len = len;
+    j->slot = S->id;
+    j->ev = ev;
+    j->t0 = sm_now();
+    qwc_wr_push(e->dc_wr, j);
+    if (lent) { qwc_wr_wait_for(e->dc_wr, h, len); dc_reap(e); }
     return true;
 }
-// 找最長的檔（min_len < len ≤ np − 1、64 的倍數、雜湊相同）：回傳長度（0 = 沒有），路徑寫到 bp
-static int dc_find(sm_engine *e, const int32_t *prompt, int np, int min_len, char *bp, size_t nbp, bool dbg) {
-    const uint32_t fp = qwc_fp(e);
-    const int best = sm_dc_find(e->cache_dir, ".qwc", fp, prompt, np, min_len, bp, nbp);
-    if (best < 0) return 0;
-    if (dbg && getenv("SALMON_CACHE_DBG")) fprintf(stderr, "[cache] 找 SSD 檔：指紋 %08x\n", fp);
+// 找最長的檔（min_len < len ≤ np − 1、64 的倍數、雜湊相同），還在寫的也算：回傳長度（0 = 沒有），路徑寫到 bp。*wait：這個檔還在寫，雜湊是 *h
+static int dc_find(sm_engine *e, const int32_t *prompt, int np, int min_len, char *bp, size_t nbp, bool *wait, uint64_t *h) {
+    sm_pfx c[DC_WR_MAX];
+    int m = 0;
+    const int n = e->dc_wr ? qwc_wr_list(e->dc_wr, c, DC_WR_MAX) : 0; // 先看佇列再看目錄：中間寫完的，目錄裡就有
+    for (int i = 0; i < n; i++) if (c[i].len > min_len && c[i].len <= np - 1) c[m++] = c[i];
+    const sm_pfx *q = sm_pfx_longest(prompt, c, m);
+    int best = sm_dc_find(e->cache_dir, ".qwc", qwc_fp(e), prompt, np, min_len, bp, nbp);
+    if (best < 0) best = 0;
+    if (wait) *wait = q && q->len > best;
+    if (q && q->len > best) {
+        best = q->len;
+        if (h) *h = q->h;
+    }
     return best;
 }
+// 讀 SSD 划算嗎：讀 len 個 token 的檔，比重算 [have, len) 快（restore 與 sm_engine_par_have 同一條規則）。GB10 的實測，往「不讀」的方向取：
+// 讀檔（qwc_read，0.84 GB 的檔、冷的）連檢查有限值 10 GB/s（複製到 GPU 那段用 host memcpy 代替量的），算 8 GB/s；固定成本（開檔、讀檔頭、配 KV 的頁、狀態與
+// 位置的上傳）算 30 ms；prefill 3.7–4.2K tok/s，算 4200
+#define DC_RD_BPS 8e9
+#define DC_RD_FIX 0.03
+#define DC_PF_TPS 4200.0
+static bool dc_worth(const sm_engine *e, int len, int have) { return DC_RD_FIX + qwc_bytes(e, len) / DC_RD_BPS < (len - have) / DC_PF_TPS; }
 // SSD 沒有可用的檔：這個 prompt 的前綴（比 have 長的）有沒有在 dc_lost 裡，寫進 log（沒有 = 沒存過：新內容，或那段狀態太久以前離開）
 static void dc_miss_log(sm_engine *e, const eng_slot *S, const int32_t *prompt, int np, int have) {
     int ll;
@@ -647,47 +709,34 @@ static void dc_miss_log(sm_engine *e, const eng_slot *S, const int32_t *prompt, 
     if (w) fprintf(stderr, "[ssd] 讀不到（slot %d）：prompt %d 個 token、已有 %d；這個前綴 %d 個 token 的狀態%s\n", S->id, np, have, ll, dc_lost_why(w));
     else fprintf(stderr, "[ssd] 讀不到（slot %d）：prompt %d 個 token、已有 %d；最近 %d 筆丟掉的狀態裡沒有這個前綴\n", S->id, np, have, DC_LOST_N);
 }
-// 讀最長的檔（dc_find）進 slot S。回傳讀到的長度（0 = 沒有）
-static int dc_load(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int min_len) {
+// 檔（長度 len）讀進 slot S：回傳失敗的原因（NULL = 好了；S 的內容失敗時不能用），檔的大小寫到 *rb
+static const char *dc_read(sm_engine *e, eng_slot *S, const int32_t *prompt, int len, dio_fd *f, size_t *rb) {
     eng *E = &e->E;
-    if (!e->cache_dir[0]) return 0;
-    const double t0 = sm_now();
-    char bp[1400] = "";
-    const int best = dc_find(e, prompt, np, min_len, bp, sizeof bp, true);
-    if (!best) {
-        dc_add(e, SM_DC_READ_MISSES, 1);
-        dc_miss_log(e, S, prompt, np, min_len);
-        return 0;
-    }
-    const char *bn = strrchr(bp, '/') ? strrchr(bp, '/') + 1 : bp;
-    FILE *fi = fopen(bp, "rb");
-    if (!fi) {
-        const int er = errno;
-        dc_add(e, SM_DC_READ_FAILED, 1);
-        fprintf(stderr, "[ssd] 讀回失敗（slot %d）：%s：開不了檔（%s）\n", S->id, bn, strerror(er));
-        return 0;
-    }
-    const int len = best;
-    const uint32_t fp = qwc_fp(e);
-    qwc_hdr hd;
-    int32_t *tk = malloc(sizeof(int32_t) * ((size_t)len * 3 + 4));
-    bool nf = false;
-    // QWC6（有圖）：圖片表也要一樣（token 的雜湊與虛擬 id 都只有 31 位元，完整的 sha 在這裡比）；QWC5：前 len 個 token 沒有虛擬 id，
-    // 這個 prompt 在那裡也就沒有圖（img_check）。why：失敗的原因（順序同以前一個 && 串起來的檢查）
+    // 檔頭先讀進來檢查：QWC6（有圖）的圖片表也要一樣（token 的雜湊與虛擬 id 都只有 31 位元，完整的 sha 在這裡比）；QWC5：前 len 個 token
+    // 沒有虛擬 id，這個 prompt 在那裡也就沒有圖（img_check）
+    const size_t fix = qwc_hb(len, 0), cap = (qwc_hb(len, SM_IMG_MAX) + DIO_ALIGN - 1) / DIO_ALIGN * DIO_ALIGN;
+    char *b = aligned_alloc(DIO_ALIGN, cap);
+    if (!b) return "記憶體不夠";
     const char *why = NULL;
-    if (!tk) why = "記憶體不夠";
-    else if (!dc_stage_get(e)) why = "pinned 暫存配置失敗";
-    else if (fread(&hd, sizeof hd, 1, fi) != 1 || (memcmp(hd.magic, "QWC5", 4) && memcmp(hd.magic, "QWC6", 4))) why = "檔頭不對";
-    else if (hd.len != (uint32_t)len || hd.fp != fp) why = "檔頭的長度或指紋與檔名不符";
-    else if (fread(tk, 4, (size_t)len * 3 + 4, fi) != (size_t)len * 3 + 4) why = "讀 token 失敗";
+    const ssize_t got = dio_rw(f, false, b, cap, 0);
+    const int32_t *tk = (const int32_t *)(b + sizeof(qwc_hdr));
+    const qwc_hdr *hd = (const qwc_hdr *)b;
+    if (got < (ssize_t)sizeof *hd || (memcmp(hd->magic, "QWC5", 4) && memcmp(hd->magic, "QWC6", 4))) why = "檔頭不對";
+    else if (hd->len != (uint32_t)len || hd->fp != qwc_fp(e)) why = "檔頭的長度或指紋與檔名不符";
+    else if (got < (ssize_t)fix) why = "讀 token 失敗";
     else if (memcmp(tk, prompt, (size_t)len * 4)) why = "token 與 prompt 不同（雜湊碰撞）";
-    else if (hd.magic[3] != '5' && !dc_get_img(fi, S, len)) why = "圖片表不同";
+    else if (hd->magic[3] != '5' && !qwc_img_same(b + fix, (size_t)got - fix, S, len)) why = "圖片表不同";
     else if (!eng_kv_own(E, S, 0, len)) why = "配置 KV 失敗";
-    else if (!dc_get(e, fi, S->st.dev, E_STATE_BYTES, false, &nf)) why = nf ? "狀態有非有限值" : "讀狀態失敗";
-    else if (!dc_get_kv(e, fi, S, len / KOPS_KV_PAGE, &nf)) why = nf ? "KV 有非有限值" : "讀 KV 失敗";
-    const long rb = ftell(fi);
-    fclose(fi);
-    if (cudaStreamSynchronize(E->s) != cudaSuccess && !why) why = "CUDA 同步失敗"; // 最後幾段的拷貝（暫存之後還要用）
+    else if (cudaStreamSynchronize(E->s) != cudaSuccess) why = "CUDA 同步失敗"; // 讀檔走自己的 stream：還在用 S 的 kernel 與複製先做完
+    else {
+        const int np = len / KOPS_KV_PAGE;
+        uint64_t *pg = malloc(sizeof *pg * (size_t)np);
+        for (int i = 0; pg && i < np; i++) pg[i] = (uint64_t)(uintptr_t)eng_kv_page(E, S, i);
+        const qwc_map m = {NULL, hd->magic[3] == '5' ? fix : qwc_hb(len, img_upto(S, len)), S->st.dev, E_STATE_BYTES, pg, np, eng_kv_page_bytes(E)};
+        why = pg ? qwc_read(&e->dc_rd, f, &m) : "記憶體不夠";
+        free(pg);
+        *rb = qwc_size(&m);
+    }
     if (!why) {
         memcpy(S->hist, tk + len, sizeof(int32_t) * ((size_t)len + 2));
         S->pos = S->vlen = S->kvlen = len;
@@ -697,24 +746,66 @@ static int dc_load(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
                                  : cudaMemcpyAsync(S->hist_d, S->hist, sizeof(int32_t) * ((size_t)len + 2), cudaMemcpyHostToDevice, E->s) == cudaSuccess);
         if (!ok) why = "上傳位置或 token 失敗";
     }
-    free(tk);
+    free(b);
+    return why;
+}
+// SSD 有比 have 長、而且讀比重算快（dc_worth）的檔就讀最長的進 slot S。回傳讀到的長度（0 = 沒有讀）
+static int dc_load(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int have) {
+    eng *E = &e->E;
+    const double t0 = sm_now();
+    const bool dbg = getenv("SALMON_CACHE_DBG");
+    char bp[1400] = "";
+    dio_fd f = {.d = -1, .p = -1};
+    int len, er = 0;
+    if (dbg) fprintf(stderr, "[cache] 找 SSD 檔：指紋 %08x\n", qwc_fp(e));
+    for (;;) {
+        bool wait;
+        uint64_t h = 0;
+        pthread_mutex_lock(&e->dc_dir); // 找到之後、開檔之前不會被 dc_trim_dir 刪掉
+        len = dc_find(e, prompt, np, have, bp, sizeof bp, &wait, &h);
+        const bool go = len && dc_worth(e, len, have);
+        if (go && !wait && !dio_open(&f, bp, O_RDONLY)) er = errno;
+        pthread_mutex_unlock(&e->dc_dir);
+        if (!go || !wait) break;
+        qwc_wr_wait_for(e->dc_wr, h, len); // 這個檔還在寫：寫完再找一次（寫失敗的話退到次長的）
+    }
+    if (!len) { // 就算有存到 np − 1 個 token 也不值得讀的（RAM 命中、很短的 prompt）不算查不到
+        if (dc_worth(e, np - 1, have)) {
+            dc_add(e, SM_DC_READ_MISSES, 1);
+            dc_miss_log(e, S, prompt, np, have);
+        }
+        return 0;
+    }
+    if (!dc_worth(e, len, have)) {
+        dc_add(e, SM_DC_NOT_READ, 1);
+        fprintf(stderr, "[ssd] 不讀（slot %d）：SSD 有 %d 個 token 的檔，但已有 %d 個（prompt %d），重算其餘的比讀檔快\n", S->id, len, have, np);
+        return 0;
+    }
+    const char *bn = strrchr(bp, '/') ? strrchr(bp, '/') + 1 : bp;
+    if (f.p < 0) {
+        dc_add(e, SM_DC_READ_FAILED, 1);
+        fprintf(stderr, "[ssd] 讀回失敗（slot %d）：%s：開不了檔（%s）\n", S->id, bn, strerror(er));
+        return 0;
+    }
+    size_t rb = 0;
+    const char *why = dc_read(e, S, prompt, len, &f, &rb);
+    dio_close(&f);
+    snap_inval(e, S, 0);
     if (why) {
         dc_add(e, SM_DC_READ_FAILED, 1);
         fprintf(stderr, "[ssd] 讀回失敗（slot %d）：%s：%s\n", S->id, bn, why);
-        if (getenv("SALMON_CACHE_DBG")) fprintf(stderr, "[cache] SSD 檔讀取失敗：%s\n", bp);
-        snap_inval(e, S, 0);
+        if (dbg) fprintf(stderr, "[cache] SSD 檔讀取失敗：%s\n", bp);
         eng_slot_reset(E, S);
         S->kvlen = 0;
         return 0;
     }
-    snap_inval(e, S, 0);
     snap_put(e, S);
     utime(bp, NULL);
     dc_add(e, SM_DC_READ_HITS, 1);
     dc_add(e, SM_DC_READ_TOKENS, len);
-    dc_add(e, SM_DC_READ_BYTES, rb);
-    fprintf(stderr, "[ssd] 讀回（slot %d）：%d 個 token（原本已有 %d，prompt %d），%.2f GB，%.0f ms\n", S->id, len, min_len, np, rb / 1e9, (sm_now() - t0) * 1e3);
-    if (getenv("SALMON_CACHE_DBG")) fprintf(stderr, "[cache] 讀 SSD：%d 個 token\n", len);
+    dc_add(e, SM_DC_READ_BYTES, (long long)rb);
+    fprintf(stderr, "[ssd] 讀回（slot %d）：%d 個 token（原本已有 %d，prompt %d），%.2f GB，%.0f ms\n", S->id, len, have, np, rb / 1e9, (sm_now() - t0) * 1e3);
+    if (dbg) fprintf(stderr, "[cache] 讀 SSD：%d 個 token\n", len);
     return len;
 }
 
@@ -855,7 +946,7 @@ static int restore(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
             const uint64_t h = tok_hash(toks(S), k0);
             char path[1400];
             sm_dc_path(e->cache_dir, h, qwc_fp(e), k0, ".qwc", path, sizeof path);
-            if (access(path, F_OK)) {
+            if (!dc_have(e, path, h, k0, false)) {
                 dc_add(e, SM_DC_TAKEOVER_LOST, 1);
                 dc_lost_put(e, h, k0, 't');
                 fprintf(stderr, "[ssd] slot %d 換 prompt：原本 %d 個 token 的狀態與新 prompt 共同 %d 個，丟掉 %d 個 token（SSD 沒有這個檔）\n", S->id, k0, common,
@@ -874,18 +965,11 @@ static int restore(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
         b = snap_best(S, np, tag); // 複製失敗時快照也已經全部丟掉：之前選的編號不能再用
         have = b >= 0 ? S->snaps[b].pos : 0;
     }
-    if (!no_reuse && e->cache_dir[0] && have < np / 2) {
+    if (!no_reuse && e->cache_dir[0] && have < np - 1) {
         const bool ld = dc_load(e, S, prompt, np, have) > 0;
         b = snap_best(S, np, tag); // 讀到一半失敗時快照也已經全部丟掉
         have = b >= 0 ? S->snaps[b].pos : 0;
         if (ld) { ext = true; eng_vr_note(S->id, "SSD %d; ", have); }
-    } else if (!no_reuse && e->cache_dir[0] && have < np - 1) { // 已有的 ≥ prompt 的一半，不查 SSD：SSD 有更長的檔時寫一行（只用在 log）
-        char bp[1400];
-        const int f = dc_find(e, prompt, np, have, bp, sizeof bp, false);
-        if (f) {
-            dc_add(e, SM_DC_NOT_READ, 1);
-            fprintf(stderr, "[ssd] 不讀（slot %d）：SSD 有 %d 個 token 的檔，但已有 %d 個 ≥ prompt %d 的一半\n", S->id, f, have, np);
-        }
     }
     // MTP：換進來的快照可能不是 slot 原本那條 token 序列的，slot 的 MTP 留著的最後一列（位置 last_pos 的 fc_hidden）作廢
     // （那一格之後不補：只影響猜中率）。只有自己的快照時不必：snap_inval 已經丟掉與 prompt 分岔之後的快照，還原的狀態與留著的列同一條序列
@@ -924,9 +1008,9 @@ int sm_engine_par_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
     for (int i = 0; i < e->E.nslots; i++) if (e->E.slots[i].nimg) c[i] = 0;
     const int x = sm_xs_find(&e->host, &S->meta, c, np, have, &bs, &bk);
     if (x) have = x;
-    if (e->cache_dir[0] && have < np / 2) { // 同 dc_load 的選法（只看檔名與 token 的雜湊，不讀檔）
-        const int f = dc_find(e, prompt, np, have, NULL, 0, false);
-        if (f) have = f;
+    if (e->cache_dir[0] && dc_worth(e, np - 1, have)) { // 同 dc_load 的選法（只看檔名與 token 的雜湊，不讀檔）；存到 np − 1 都不值得讀就不找
+        const int f = dc_find(e, prompt, np, have, NULL, 0, NULL, NULL);
+        if (f && dc_worth(e, f, have)) have = f;
     }
     return have;
 }
@@ -1452,7 +1536,10 @@ double sm_engine_par_cost(sm_engine *e, int B) {
 
 size_t sm_engine_par_mem(sm_engine *e) {
     if (!e) return 0;
-    size_t b = eng_vis_bytes(e->vis); // vision：embedding 快取與 ws（權重常駐，不算在這裡）
+    dc_reap(e);
+    size_t b, ex; // 背景寫 SSD 還留著的頁：slot 也在用的補回分攤掉的那份；只剩寫檔在用的（dc_held）不算，寫完就放掉
+    eng_kv_held(&e->E, &b, &ex);
+    b += eng_vis_bytes(e->vis); // vision：embedding 快取與 ws（權重常駐，不算在這裡）
     for (int i = 0; i < e->E.nslots; i++) {
         if (e->E.slots[i].live) b += eng_slot_bytes(&e->E.slots[i]);
         b += eng_df_slot_bytes(e->df, i); // MTP 的 KV（主 KV 的約 1/10；以前沒算進來、slot 釋放時也沒放，各 slot 停在用過的最長位置）
@@ -1490,7 +1577,7 @@ int sm_engine_par_trim(sm_engine *e, unsigned long long busy, size_t budget, boo
     const double now = sm_now(), idle = env_f("SALMON_SHRINK_IDLE", 60), age = env_f("SALMON_SLOT_AGE", 900);
     if (one || sm_engine_par_mem(e) > budget) {
         const size_t f = eng_vis_trim(e->vis) + sm_engine_par_shrink(e, busy); // 先丟沒人用的圖片 embedding（重算比對話的狀態便宜）
-        if (one && f >= 256u << 20) return 0;
+        if (one && (f >= 256u << 20 || dc_held(e) >= 256u << 20)) return 0; // 上一組還在寫 SSD：寫完就會放掉，先不再放一組
     } else
         for (int i = 0; i < e->E.nslots; i++)
             if (!(busy >> i & 1) && e->E.slots[i].live && now - e->E.slots[i].last > idle) shrink1(e, &e->E.slots[i]);
@@ -1519,6 +1606,7 @@ int sm_engine_par_trim(sm_engine *e, unsigned long long busy, size_t budget, boo
         S->kvlen = 0;
         eng_vr_note(v, "slot evicted; ");
         freed++;
+        while (dc_held(e) > DC_WR_HELD && dc_reclaim(e)) {} // 等背景寫檔放掉一些
     }
     return freed;
 }

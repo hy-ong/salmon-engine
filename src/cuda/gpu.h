@@ -38,6 +38,8 @@ typedef struct {
 } sm_dbuf;
 bool sm_dbuf_new(sm_gpu *g, size_t size, sm_dbuf *out); // 超過預算或 MemAvailable 不夠時失敗
 void sm_dbuf_free(sm_gpu *g, sm_dbuf *b);
+// sm_dbuf_new 配不到時先呼叫 f：放掉了什麼就回傳 true（再試一次），沒有可放的回傳 false。f 裡不能再配置
+void sm_gpu_set_reclaim(sm_gpu *g, bool (*f)(void *ctx), void *ctx);
 
 // ---- pinned host 記憶體（cudaMallocHost；page 對齊，可以直接當 O_DIRECT 的 buffer）
 void *sm_host_alloc(sm_gpu *g, size_t size);

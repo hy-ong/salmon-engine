@@ -184,7 +184,7 @@ What Claude Code sends and how the server handles it (checked with Claude Code 2
 |---|---|
 | `src/core` | backend-independent code: model binding (`model.c`, `model_gguf.c`), file readers (`strata.c`, `gguf.c`, `st.c`), tokenizer, chat template, JSON, speculation policy, image preprocessing, the engine API (`engine.h`), the HTTP server (`serve.c`, `dashboard.html`) and the engine runner (`run.c`) |
 | `src/plat` | platform layer behind `plat.h`: `linux/`, `macos/` (memory, process and system statistics), and the parts both share (`plat_posix.c`, `diag.h`) |
-| `src/cuda` | CUDA engine: `engine_cuda.c` (slots, prefix cache, SSD cache), `eng_core.c`, `eng_pf.c`, `eng_kv.c` (decode, prefill, KV), `eng_spec.c`, `eng_mtp4.c` (MTP), `eng_vis.c`, `vis_dev.c` (vision), `gpu_cuda.cu`, `wload.c` (backend, O_DIRECT weight loader) |
+| `src/cuda` | CUDA engine: `engine_cuda.c` (slots, prefix cache, SSD cache), `eng_core.c`, `eng_pf.c`, `eng_kv.c` (decode, prefill, KV), `qwc_io.c` (SSD cache file I/O), `eng_spec.c`, `eng_mtp4.c` (MTP), `eng_vis.c`, `vis_dev.c` (vision), `gpu_cuda.cu`, `wload.c` (backend, O_DIRECT weight loader) |
 | `src/cuda/kops`, `kq`, `kpf`, `kvis` | decode ops, quantized matvec / GEMM / MoE kernels, prefill kernels, vision kernels |
 | `src/metal` | Metal backend (`gpu_metal.m`), `engine_metal.c` (the engine API), `kernels/` |
 | `mk/` | `cuda.mk`, `metal.mk` and the CUDA kernel libraries |

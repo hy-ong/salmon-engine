@@ -10,6 +10,7 @@ The project is now **salmon-engine**: qwental (Metal, this repository up to 1.8.
 - systemd templates: `deploy/salmon-serve.service`, `deploy/salmon-serve.env.example`.
 - One GPU lock file for every script and make target: `~/salmon-engine-gpu.lock` (before, `~/qwenark/build/gpu.lock` and `~/qwenark-gpu.lock` did not exclude each other).
 - SSD cache files keep their format and fingerprint.
+- CUDA: the SSD cache limit defaults to 300 GB (`SALMON_CACHE_GB`; Metal stays at 20). Files are written in the background, and a cached prefix is read back whenever that is faster than recomputing it.
 
 ## 1.8.0 — 2026-11-26
 

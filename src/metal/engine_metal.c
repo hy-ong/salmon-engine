@@ -45,6 +45,7 @@ int sm_engine_pos(const sm_engine *e) { return e ? e->slots[e->cur]->pos : 0; }
 sm_gpu *sm_engine_gpu(sm_engine *e) { return e ? e->E->g : NULL; }
 double sm_engine_last_gpu_ms(const sm_engine *e) { return e ? e->E->last_ms : 0; }
 void sm_engine_dc_stats(sm_engine *e, long long out[SM_DC_NSTAT]) { sm_dc_read(e ? e->dcs : NULL, out); }
+void sm_engine_ssd_wait(sm_engine *e) { (void)e; } // SSD 快取的寫入是同步的
 void sm_engine_set_cache_dir(sm_engine *e, const char *dir) {
     if (e) cache_dir_set(e->cache_dir, sizeof e->cache_dir, dir);
 }
