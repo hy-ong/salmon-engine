@@ -19,6 +19,7 @@
 //   IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 //
 #include "eng_core.h"
+#include "dio.h"
 #include "plat.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -248,54 +249,45 @@ static bool bind_gguf(eng *E) {
 // 表在獨立的 GGUF（Ultra：sm_ple_tab 的 off 4096 對齊）或 GGUF 主檔裡（off 不對齊），整段放進裝置記憶體，GPU 查表
 // （kops_ple_gather_gpu / _raw）。以前放 cudaMallocHost：GB10 上 GPU 讀 pinned 記憶體用小頁，表 21.8 GB 的隨機查表幾乎每次 TLB miss
 // （4K prefill 的查表 9 ms）；cudaMalloc 用大頁。cudaMalloc 的記憶體 CPU 讀不到：CPU 端不讀這份表（decode 也在 GPU 查表）。
-// 讀對齊的超集 [off − off % 4096, off + len)（O_DIRECT），每個執行緒一塊 PLE_CHUNK 的 pinned 暫存，讀完一塊同步複製到裝置
-// （第一塊略過前面 off % 4096 個位元組）。載入時多用的記憶體 = 暫存 NT × PLE_CHUNK = 256 MiB，載入完就放掉
-typedef struct { const char *path; uint64_t off, len, head; uint8_t *dst; _Atomic uint64_t next; _Atomic int fail; _Atomic int cerr; } ple_job;
-enum { PLE_CHUNK = 32 << 20, PLE_NT = 8 };
+// 讀對齊的超集 [off − off % 4096, off + len)（O_DIRECT），DIO_NT 個執行緒、一塊 DIO_CHUNK，每個執行緒 DIO_NBUF 塊 pinned 暫存輪流：
+// 讀下一塊時上一塊在複製到裝置（同 wload.c；第一塊略過前面 off % 4096 個位元組）。載入時多用的記憶體 = PLE_STAGE = 96 MiB，載入完就放掉
+typedef struct { dio_fd f; uint64_t off, len, head; uint8_t *dst; _Atomic uint64_t next; _Atomic int fail; _Atomic int cerr; } ple_job;
+#define PLE_STAGE ((double)DIO_NT * DIO_NBUF * DIO_CHUNK)
 static void *ple_reader(void *arg) {
     ple_job *j = arg;
     uint8_t *buf = NULL;
     cudaStream_t cs = NULL;
-    cudaError_t ce = cudaMallocHost((void **)&buf, PLE_CHUNK);
+    cudaEvent_t ev[DIO_NBUF] = {0};
+    cudaError_t ce = cudaMallocHost((void **)&buf, (size_t)DIO_NBUF * DIO_CHUNK);
     if (ce == cudaSuccess) ce = cudaStreamCreateWithFlags(&cs, cudaStreamNonBlocking);
-    if (ce != cudaSuccess) { atomic_store(&j->cerr, (int)ce); if (buf) cudaFreeHost(buf); return NULL; }
-    int fd = open(j->path, O_RDONLY | O_DIRECT | O_CLOEXEC);
-    bool direct = fd >= 0;
-    if (fd < 0) fd = open(j->path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) { atomic_store(&j->fail, errno); goto out; }
-    for (;;) {
-        if (atomic_load(&j->fail) || atomic_load(&j->cerr)) break;
-        const uint64_t c = atomic_fetch_add(&j->next, PLE_CHUNK);
+    for (int i = 0; i < DIO_NBUF && ce == cudaSuccess; i++) ce = cudaEventCreateWithFlags(&ev[i], cudaEventDisableTiming);
+    for (int k = 0; ce == cudaSuccess && !atomic_load(&j->fail) && !atomic_load(&j->cerr); k = (k + 1) % DIO_NBUF) {
+        const uint64_t c = atomic_fetch_add(&j->next, DIO_CHUNK);
         if (c >= j->len) break;
-        uint64_t n = j->len - c < PLE_CHUNK ? j->len - c : PLE_CHUNK, done = 0;
-        while (done < n) {
-            ssize_t r = pread(fd, buf + done, n - done, (off_t)(j->off + c + done));
-            if (r < 0 && direct && errno == EINVAL) { // 不支援 O_DIRECT（或尾端不對齊）：改一般讀
-                close(fd);
-                fd = open(j->path, O_RDONLY | O_CLOEXEC);
-                if (fd < 0) { atomic_store(&j->fail, errno); goto out; }
-                direct = false;
-                continue;
-            }
-            if (r <= 0) { atomic_store(&j->fail, r < 0 ? errno : EIO); close(fd); goto out; }
-            done += (uint64_t)r;
-        }
-        const uint64_t skip = c < j->head ? j->head - c : 0; // 只有第一塊（head < 4096 ≤ PLE_CHUNK）
-        ce = cudaMemcpyAsync(j->dst + (c + skip - j->head), buf + skip, n - skip, cudaMemcpyHostToDevice, cs);
-        if (ce == cudaSuccess) ce = cudaStreamSynchronize(cs); // buf 下一塊要重用
-        if (ce != cudaSuccess) { atomic_store(&j->cerr, (int)ce); close(fd); goto out; }
+        uint8_t *b = buf + (size_t)k * DIO_CHUNK;
+        if ((ce = cudaEventSynchronize(ev[k])) != cudaSuccess) break; // 這塊暫存上一次的複製做完了才能覆寫（還沒記過的 event 立刻回來）
+        const uint64_t n = j->len - c < DIO_CHUNK ? j->len - c : DIO_CHUNK;
+        const ssize_t r = dio_rw(&j->f, false, b, (n + DIO_ALIGN - 1) / DIO_ALIGN * DIO_ALIGN, j->off + c); // 最後一塊讀到檔尾為止
+        if (r < 0 || (uint64_t)r < n) { atomic_store(&j->fail, r < 0 ? errno : EIO); break; }
+        const uint64_t skip = c < j->head ? j->head - c : 0; // 只有第一塊（head < DIO_ALIGN）
+        ce = cudaMemcpyAsync(j->dst + (c + skip - j->head), b + skip, n - skip, cudaMemcpyHostToDevice, cs);
+        if (ce == cudaSuccess) ce = cudaEventRecord(ev[k], cs);
     }
-    close(fd);
-out:
-    cudaStreamDestroy(cs);
-    cudaFreeHost(buf);
+    if (cs) {
+        const cudaError_t e = cudaStreamSynchronize(cs);
+        if (ce == cudaSuccess) ce = e;
+    }
+    if (ce != cudaSuccess) atomic_store(&j->cerr, (int)ce);
+    for (int i = 0; i < DIO_NBUF; i++) if (ev[i]) cudaEventDestroy(ev[i]);
+    if (cs) cudaStreamDestroy(cs);
+    if (buf) cudaFreeHost(buf);
     return NULL;
 }
 static bool ple_load(eng *E) {
     const sm_ple_tab *pt = &E->m->ple_tab;
     if (!pt->path || !pt->len) return fail("沒有 PLE 表");
     // 讀的範圍 [lo, pt->off + pt->len)，lo 往下對齊到 4096（Ultra 的 off 已對齊：head = 0）。
-    // 結尾不是 4096 的倍數時，最後一段由 ple_reader 的 EINVAL 退回一般讀
+    // 結尾不是 4096 的倍數時，最後一塊往上對齊著讀（主檔裡表的後面還有資料，或讀到檔尾）
     const uint64_t head = pt->off % 4096, lo = pt->off - head, rlen = head + pt->len;
     const double t0 = sm_now();
     // 記憶體：eng_open 開頭的檢查已經算進表的大小（pleb）；這裡再看一次，表 + 暫存之後系統可用記憶體至少要留 SALMON_GPU_HEADROOM_GB
@@ -303,18 +295,21 @@ static bool ple_load(eng *E) {
     plat_mem pm = {0};
     plat_meminfo(&pm);
     const double hr = getenv("SALMON_GPU_HEADROOM_GB") && *getenv("SALMON_GPU_HEADROOM_GB") ? atof(getenv("SALMON_GPU_HEADROOM_GB")) * 1e9 : 8e9,
-                 needb = (double)pt->len + (double)PLE_NT * PLE_CHUNK + hr;
+                 needb = (double)pt->len + PLE_STAGE + hr;
     if (pm.avail && pm.avail < needb)
         return fail("PLE 表 %.1f GB：系統可用記憶體 %.1f GB，不夠表 + 暫存 %.2f GB + 餘裕 %.0f GB", pt->len / 1e9, pm.avail / 1e9,
-                    (double)PLE_NT * PLE_CHUNK / 1e9, hr / 1e9);
+                    PLE_STAGE / 1e9, hr / 1e9);
     cudaError_t ce = cudaMalloc(&E->ple_dev, pt->len);
     if (ce != cudaSuccess) { E->ple_dev = NULL; return fail("cudaMalloc %.1f GB（PLE 表）失敗：%s", pt->len / 1e9, cudaGetErrorString(ce)); }
-    ple_job j = {pt->path, lo, rlen, head, E->ple_dev, 0, 0, 0};
-    pthread_t th[PLE_NT];
+    ple_job j = {.off = lo, .len = rlen, .head = head, .dst = E->ple_dev};
+    if (!dio_open(&j.f, pt->path, O_RDONLY)) return fail("讀 PLE 表：開不了 %s（%s）", pt->path, strerror(errno));
+    pthread_t th[DIO_NT];
     int nt = 0;
-    for (; nt < PLE_NT; nt++)
+    for (; nt < DIO_NT; nt++)
         if (pthread_create(&th[nt], NULL, ple_reader, &j)) break;
     for (int i = 0; i < nt; i++) pthread_join(th[i], NULL);
+    const bool direct = dio_direct(&j.f);
+    dio_close(&j.f);
     if (!nt) return fail("讀 PLE 表：pthread_create 失敗");
     if (atomic_load(&j.fail)) return fail("讀 PLE 表失敗：%s", strerror(atomic_load(&j.fail)));
     if (atomic_load(&j.cerr)) return fail("PLE 表複製到 GPU 失敗：%s", cudaGetErrorString((cudaError_t)atomic_load(&j.cerr)));
@@ -326,7 +321,7 @@ static bool ple_load(eng *E) {
             return fail("PLE 表比對：cudaMemcpy 失敗");
         if (memcmp(chk[0], pt->tab, 4096) || memcmp(chk[1], pt->tab + pt->len - 4096, 4096)) return fail("PLE 表的內容與 mmap 不符");
     }
-    fprintf(stderr, "[engine] PLE 表 %.2f GB 讀進 GPU（O_DIRECT，cudaMalloc）：%.1f 秒\n", pt->len / 1e9, sm_now() - t0);
+    fprintf(stderr, "[engine] PLE 表 %.2f GB 讀進 GPU（%s，cudaMalloc）：%.1f 秒\n", pt->len / 1e9, direct ? "O_DIRECT" : "一般讀", sm_now() - t0);
     return true;
 }
 
