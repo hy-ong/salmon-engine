@@ -566,6 +566,8 @@ typedef struct job {
     int id;    // 流水號（/status）
     double tc; // 收到請求的時間（/status 的 age_s）
     double pfc_ms; // prefill 實際計算的時間（ms；不含排隊、分段之間等別人）
+    int glim;      // 記憶體（mem_plan）：prompt + 生成的長度到這裡之前的 KV 都預留好了；單獨跑到這裡先讓出，預留之後再接著算（0 = 不限）
+    bool held;     // 記憶體（mem_plan）：再長下去別人可能會配不到，這一輪先不生成
     int est_new;   // 進場時估的要新算的 prompt token 數（admission control、/status 的排隊估計）
     // 合併同時在 prefill、前綴相同的 prompt（coal_plan）：lead = 等著的領頭請求 id（0 = 沒有），lead_at = 交接點（共用前綴，64 的倍數）；
     // coal_copy = 領頭的已經算到交接點、下一段從它的 slot 複製；coal_done = 跟過一次了（不再跟，免得來回）；
@@ -1596,6 +1598,11 @@ static bool solo_cb(void *ctx, int32_t t) { // 要讓出時只設 yield：這一
     job *j = ctx;
     if (!j->got && !j->st.prompt) j->t1st = sm_now();
     j->gen[j->got++] = t;
+static int mem_len(const job *j) { return j->np + j->got + 24; } // 對話現在的長度（還沒算的 prompt 也算；+ engine 配 KV 的餘量）
+static int job_cap(const job *j) { // 最多長到幾個 token
+    const int c = j->np + (j->gp.max_tokens > 0 ? j->gp.max_tokens : 0) + 24;
+    return c < CTX ? c : CTX;
+}
     if (!on_token(&j->g, t)) { j->cbstop = true; return false; }
     // 思考到上限：馬上停（同 serial_cb、一起 decode 的 par_emit）。以前是「這一輪送完才停」：推測解碼一輪接受的其餘 token 也送出，
     // 思考超過上限、收尾插入的位置與單獨跑不同（cache_fuzz：開頭相同、第 100 個字元左右開始不同）
@@ -1624,6 +1631,8 @@ static bool run_solo(job *j, int *ng_out, double *pf_out) {
     g2.yield = &j->yflag;
     g2.pf_yield = solo_pfy;
     sm_gen_stats s2;
+    const bool cut = j->glim && j->glim < job_cap(j); // 記憶體只預留到 glim（mem_plan）：這一段最多生成到那裡（engine 照 max_tokens 配 KV），到了當成讓出
+    if (cut) g2.max_tokens = j->glim - mem_len(j);
     const int got0 = j->got;
     const bool first = !j->st.prompt;
     seg_t0 = sm_now();
@@ -1635,6 +1644,7 @@ static bool run_solo(job *j, int *ng_out, double *pf_out) {
     *pf_out = 0;
     if (fin == SM_FIN_YIELD && s2.pf_done > 0) { // prompt 還沒算完就讓出：之後分段 prefill 接著算（快照在 pf_done）
         j->pfy = true;
+    if (cut && fin == SM_FIN_LENGTH) fin = SM_FIN_YIELD;
         j->pfx = s2.pf_done;
         j->st.cached = s2.cached;
         j->pfc_ms += ms;
@@ -2163,25 +2173,127 @@ static bool pick_alt(int nb, const double *ar, const double *pr, int *cnt, int *
     return best;
 }
 // 這 n 個對話：輪流推測解碼比一起 decode 快嗎（cur = 目前的做法，差不多時不換，免得來回切）
-// ---- 記憶體保護：slot（KV、狀態、快照）合計不超過 SLOT_BUDGET；系統可用記憶體低於 SALMON_MEM_LEVEL_MIN（預設 20%）時再縮小 / 放掉閒置的
-static size_t SLOT_BUDGET;
+// ---- 記憶體保護：slot（KV、狀態、快照）合計不超過 SLOT_BUDGET；系統可用記憶體低於 SALMON_MEM_LEVEL_MIN 時再縮小 / 放掉閒置的
+// （調校值各後端一份：engine.h 的 sm_mem_tune）
+static size_t SLOT_CAP;    // SLOT_BUDGET 的上限（SALMON_SLOT_MEM_GB 或「實體 − 權重 − reserve_gb」）：單獨一個請求超過這個才回 400
+static size_t SLOT_BUDGET; // 現在的預算；sm_engine_mem.grow > 0 的後端由 budget_update 隨系統可用記憶體重算
+static atomic_bool st_qmem; // /status：佇列最前面的請求在等記憶體（par_loop 更新）
 static size_t st_mem; // /status：slot 目前佔的記憶體（mem_guard 更新）
 // 系統記憶體：可用記憶體 %（-1 = 讀不到）、已用 swap（GB）
 static int mem_level(void) { return plat_mem_level(); }
 static double swap_used_gb(void) { return plat_swap_used_gb(); }
-// 可用記憶體低於 MEM_LEVEL_MIN %（SALMON_MEM_LEVEL_MIN，預設 20；以前固定 10：實測 level 14 時 swap 已經 27 GB、
-// Metal buffer 有 42.7 GB 被 swap 出去）就每秒多放一組閒置的 slot
-static int MEM_LEVEL_MIN = 20;
+// 可用記憶體低於 MEM_LEVEL_MIN %（SALMON_MEM_LEVEL_MIN，預設 sm_engine_mem.level_min）就每秒多放一組閒置的 slot
+static int MEM_LEVEL_MIN;
+// slot 用滿時系統可用記憶體還要在 MEM_LEVEL_MIN + level_pad % 之上：slot 最多可以佔多少（現在佔的算回可用的）。讀不到時 pm->total = 0
+static double mem_room(plat_mem *pm) {
+    if (!plat_meminfo(pm)) pm->total = 0;
+    if (!pm->total) return 0;
+    return (double)pm->avail + (double)sm_engine_par_mem(E) - (double)pm->total * (MEM_LEVEL_MIN + sm_engine_mem.level_pad) / 100;
+}
+// 依現在的可用記憶體重算 SLOT_BUDGET（每秒一次；now = 馬上）：別人占著時變小、放掉之後自己恢復，不必重啟。差 1 GB 以上才寫 log
+static void budget_update(bool now) {
+    static double last, logged = -1;
+    if (!sm_engine_mem.grow || (!now && sm_now() - last < 1)) return;
+    last = sm_now();
+    plat_mem pm = {0};
+    double b = mem_room(&pm);
+    if (!pm.total) return; // 讀不到：照原本的
+    if (b < 0) b = 0;
+    if (b > (double)SLOT_CAP) b = (double)SLOT_CAP;
+    SLOT_BUDGET = (size_t)b;
+    if (logged < 0) logged = (double)SLOT_CAP;
+    if (fabs(b - logged) < 1e9) return;
+    fprintf(stderr, "[mem] 系統可用 %.1f GB / %.1f GB：slot 預算 %.1f → %.1f GB（上限 %.1f GB）\n", pm.avail / 1e9, pm.total / 1e9, logged / 1e9, b / 1e9,
+            SLOT_CAP / 1e9);
+    logged = b;
+}
+// 進行中的對話的記憶體：use = 現在佔的 + 已經答應的，cap = 長到 prompt + max_tokens 時
+typedef struct { size_t use, cap; } mem_res;
+// 每個對話都一定做得完嗎（銀行家演算法，只有一種資源）：有一個順序，輪到的對話用剩下的預算就能長到上限，做完把 use 還回來給下一個。
+// 只要一直維持這個條件，就算大家的上限加起來超過預算，也不會有人因為配不到 KV 而失敗：最多是有人先停一下（held）。
+// use = cap（grow = 0 的後端）時就是「上限合計 ≤ 預算」
+static bool mem_safe(const mem_res *r, int n, size_t budget) {
+    size_t used = 0;
+    for (int i = 0; i < n; i++) used += r[i].use;
+    if (used > budget) return false;
+    size_t left = budget - used;
+    unsigned long long done = 0;
+    for (int k = 0; k < n; k++) {
+        int f = -1;
+        for (int i = 0; i < n && f < 0; i++) if (!(done >> i & 1) && r[i].cap - r[i].use <= left) f = i;
+        if (f < 0) return false;
+        done |= 1ull << f;
+        left += r[f].use;
+    }
+    return true;
+}
+// 對話 j 預留到 ntok 個 token（不超過上限）時的記憶體；live = 進行中的對話數。slot 實際佔的比較多時（上一個對話留下的頁）照實際的算
+static mem_res mem_of(const job *j, int ntok, int live) {
+    const int c = job_cap(j);
+    mem_res r = {.cap = sm_engine_par_need(E, c, live)};
+    r.use = ntok < c ? sm_engine_par_need(E, ntok, live) : r.cap;
+    const size_t m = sm_engine_mem.grow && j->sid >= 0 ? sm_engine_par_slot_mem(E, j->sid) : 0;
+    if (r.use < m) r.use = m;
+    if (r.cap < r.use) r.cap = r.use;
+    return r;
+}
+// 新請求 j 現在放得下嗎（閒置 slot 的快取不算：mem_guard 會讓出）
+static bool mem_fits(job **act, int na, const job *j) {
+    mem_res r[SM_PAR_MAX + 1];
+    for (int i = 0; i <= na; i++) {
+        const job *a = i < na ? act[i] : j;
+        r[i] = mem_of(a, sm_engine_mem.grow ? mem_len(a) + sm_engine_mem.grow : INT_MAX, na + 1);
+    }
+    return mem_safe(r, na + 1, SLOT_BUDGET);
+}
+// grow > 0：決定每個對話這一輪可以長到哪（glim）、誰先停一下（held）。回傳 slot 合計（par_mem）要壓在多少以內，
+// 進行中的對話接下來要配的才放得下（呼叫端先放掉閒置的 slot）。全部長到上限也放得下時不限制任何人
+static size_t mem_plan(job **act, int na) {
+    mem_res r[SM_PAR_MAX];
+    size_t mem[SM_PAR_MAX], want = sm_engine_par_mem(E);
+    int ord[SM_PAR_MAX];
+    for (int i = 0; i < na; i++) {
+        job *j = act[i];
+        mem[i] = sm_engine_par_slot_mem(E, j->sid);
+        r[i] = mem_of(j, j->glim > mem_len(j) ? j->glim : mem_len(j), na); // 答應過的算已經用掉
+        want += r[i].cap - mem[i];
+        int k = i; // 離上限最近的在前
+        for (; k > 0 && r[ord[k - 1]].cap - r[ord[k - 1]].use > r[i].cap - r[i].use; k--) ord[k] = ord[k - 1];
+        ord[k] = i;
+    }
+    if (want <= SLOT_BUDGET) {
+        for (int i = 0; i < na; i++) { act[i]->held = false; act[i]->glim = 0; }
+        return SLOT_BUDGET;
+    }
+    for (int k = 0; k < na; k++) {
+        const int i = ord[k];
+        job *j = act[i];
+        const bool was = j->held;
+        j->held = false;
+        // prompt 進場時就整段預留了；上次答應的還夠下一輪（一輪最多送出 8 個）就不用再問：不會每輪換人停
+        if (j->pfing || j->glim >= mem_len(j) + 16) continue;
+        const mem_res r0 = r[i];
+        j->glim = mem_len(j) + sm_engine_mem.grow;
+        r[i] = mem_of(j, j->glim, na);
+        // 離上限最近的一定讓它跑：條件成立時它本來就放得下；預算剛變小、條件不成立時也要有人往前，做完才有記憶體還回來
+        if (k && !mem_safe(r, na, SLOT_BUDGET)) { r[i] = r0; j->held = true; j->glim = 0; }
+        if (j->held != was) fprintf(stderr, "[mem] #%d %s（%d 個 token，slot 預算 %.1f GB）\n", j->id, was ? "接著生成" : "先停一下，等別的對話做完", j->np + j->got, SLOT_BUDGET / 1e9);
+    }
+    size_t grow = 0;
+    for (int i = 0; i < na; i++) grow += r[i].use - mem[i];
+    return grow < SLOT_BUDGET ? SLOT_BUDGET - grow : 0;
+}
 static void mem_guard(job **act, int na) {
     unsigned long long busy = 0;
     for (int i = 0; i < na; i++) busy |= 1ull << act[i]->sid;
-    if (sm_engine_par_mem(E) > SLOT_BUDGET) { // 先縮閒置 slot 的 KV 容量（不丟快取的內容），還是超過才整組釋放
+    const size_t lim = sm_engine_mem.grow ? mem_plan(act, na) : SLOT_BUDGET;
+    if (sm_engine_par_mem(E) > lim) { // 先縮閒置 slot 的 KV 容量（不丟快取的內容），還是超過才整組釋放
         const size_t f = sm_engine_par_shrink(E, busy);
-        if (f) { fprintf(stderr, "[mem] slot 超過 %.1f GB：縮小閒置 slot 的 KV，放掉 %.2f GB\n", SLOT_BUDGET / 1e9, f / 1e9); diag_mem("[mem] 縮小 KV 之後"); }
+        if (f) { fprintf(stderr, "[mem] slot 超過 %.1f GB：縮小閒置 slot 的 KV，放掉 %.2f GB\n", lim / 1e9, f / 1e9); diag_mem("[mem] 縮小 KV 之後"); }
     }
-    const int n = sm_engine_par_trim(E, busy, SLOT_BUDGET, false);
+    const int n = sm_engine_par_trim(E, busy, lim, false);
     st_mem = sm_engine_par_mem(E);
-    if (n) { fprintf(stderr, "[mem] slot 超過 %.1f GB：釋放 %d 組閒置的\n", SLOT_BUDGET / 1e9, n); diag_mem("[mem] 釋放 slot 之後"); }
+    if (n) { fprintf(stderr, "[mem] slot 超過 %.1f GB：釋放 %d 組閒置的\n", lim / 1e9, n); diag_mem("[mem] 釋放 slot 之後"); }
     static double last;
     if (sm_now() - last > 1) {
         last = sm_now();
@@ -2680,11 +2792,11 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
     }
     if (PAR > 1) {
         pthread_mutex_lock(&st_mu);
-        // queue_reason：為什麼有請求在排隊。進場只看並發上限（engine 每輪開頭收到 PAR 個為止），不看記憶體：
-        //   "limit" = 已經有 PAR 個在跑；"busy" = 還沒到上限，engine 正在跑一段工作（一段 prefill、輪流的時間片、加入 batch、SSD 寫入），
-        //   下一個排程點就收；null = 沒有排隊
+        // queue_reason：為什麼有請求在排隊。進場看並發上限（engine 每輪開頭收到 PAR 個為止）與記憶體（mem_fits）：
+        //   "limit" = 已經有 PAR 個在跑；"memory" = 還沒到上限，但佇列最前面的請求放不進 slot 預算，等進行中的做完；
+        //   "busy" = engine 正在跑一段工作（一段 prefill、輪流的時間片、加入 batch、SSD 寫入），下一個排程點就收；null = 沒有排隊
         sb_printf(&o, ",\"queue_reason\":%s,\"live_output_tokens\":%lld,\"prefill_backlog_tokens\":%lld",
-                  !queued ? "null" : st_n >= PAR ? "\"limit\"" : "\"busy\"", live, backlog);
+                  !queued ? "null" : st_n >= PAR ? "\"limit\"" : atomic_load(&st_qmem) ? "\"memory\"" : "\"busy\"", live, backlog);
         sb_printf(&o, ",\"coalesced_tokens\":%lld,\"coalesced_requests\":%lld", __atomic_load_n(&st_coal, __ATOMIC_RELAXED),
                   __atomic_load_n(&st_coal_n, __ATOMIC_RELAXED));
         sb_printf(&o, ",\"mode\":\"%s\",\"slot_mem_gb\":%.2f,\"slot_budget_gb\":%.1f,\"active\":[", st_n ? st_mode : "idle", st_mem / 1e9,
@@ -2815,22 +2927,24 @@ static void *par_loop(void *arg) {
         double pf_ms = 0; // 這一輪花在 prefill 的時間（輪流速度的實測扣掉）
         for (int k = 0; k < nadm; k++) { // 新請求：選 slot
             job *j = adm[k];
-            { // 記憶體：執行中的對話各自長到 prompt + max_tokens 的上限，加上這一個，合計要在 SLOT_BUDGET 以內（閒置 slot 的快取由 mem_guard 讓出）；
-              // 放不下就照順序留在佇列前頭等別人做完，單獨一個就放不下的回 400
-                const int cap = j->np + (j->gp.max_tokens > 0 ? j->gp.max_tokens : 0) + 24;
-                const size_t need = sm_engine_par_need(E, cap < CTX ? cap : CTX, na + 1);
-                size_t use = 0;
-                for (int i = 0; i < na; i++) {
-                    const int c = act[i]->np + (act[i]->gp.max_tokens > 0 ? act[i]->gp.max_tokens : 0) + 24;
-                    use += sm_engine_par_need(E, c < CTX ? c : CTX, na + 1);
-                }
-                if (need > SLOT_BUDGET) {
+            { // 記憶體：加上這一個之後，每個對話都還要保證長得到 prompt + max_tokens（mem_safe；閒置 slot 的快取由 mem_guard 讓出）；
+              // 放不下就照順序留在佇列前頭等別人做完。單獨一個就超過上限的回 400；只是現在的預算放不下（系統記憶體被別人占著）的回 529，重試就好
+                const size_t need = sm_engine_par_need(E, job_cap(j), na + 1);
+                if (need > SLOT_CAP) {
                     snprintf(j->vmsg, sizeof j->vmsg, "prompt + max_tokens needs %.1f GB of KV memory, over the server's slot memory limit (%.1f GB)",
-                             need / 1e9, SLOT_BUDGET / 1e9);
+                             need / 1e9, SLOT_CAP / 1e9);
                     par_fail(j, 400, j->vmsg);
                     continue;
                 }
-                if (na && use + need > SLOT_BUDGET) {
+                const bool fits = mem_fits(act, na, j);
+                if (!fits && !na) {
+                    snprintf(j->vmsg, sizeof j->vmsg, "overloaded: prompt + max_tokens needs %.1f GB of KV memory, %.1f GB available now; retry later",
+                             need / 1e9, SLOT_BUDGET / 1e9);
+                    par_fail(j, 529, j->vmsg);
+                    continue;
+                }
+                if (!fits) {
+                    qmem = true;
                     pthread_mutex_lock(&q_mu);
                     for (int r = nadm - 1; r >= k; r--) {
                         adm[r]->next = q_head;
@@ -2855,7 +2969,7 @@ static void *par_loop(void *arg) {
         }
         par_na = na;
         if (!na) continue;
-        mem_guard(act, na);
+        mem_guard(act, na); // 選好 slot、開始載入（SSD 讀回、prefill）之前：grow > 0 時先放掉閒置的，騰出這些請求要配的
         // 新請求：有別人在跑時分段 prefill（每輪一段，其他對話照常前進）
         for (int i = 0; i < na; i++) {
             job *j = act[i];
@@ -2863,7 +2977,7 @@ static void *par_loop(void *arg) {
         }
         { // 兩段之間至少讓其他對話生成 max(上一段的時間, DEC_MIN_MS)（pf_gap_ms；沒有別人可以生成時直接下一段）
             int nready = 0;
-            for (int i = 0; i < na; i++) nready += !act[i]->pfing;
+            for (int i = 0; i < na; i++) nready += !act[i]->pfing && !act[i]->held;
             const bool go = nready == 0 || (sm_now() - pf_last) * 1e3 >= pf_gap_ms();
             const double now = sm_now();
             coal_plan(act, na); // 前綴相同的：誰等誰、誰可以複製了
@@ -2881,6 +2995,8 @@ static void *par_loop(void *arg) {
             for (int i = 0; i < na; i++) if (!cb_ok(act[i])) oj[no++] = act[i];
             job *pj = go ? pf_pick(oj, no, now) : NULL;
             // 分段 prefill（pf_chunk）與連續批次（pfstep）共用同一個節奏（pf_last）：這一段給剩最少的（連續批次裡剩最少的比較少時讓它，
+        bool qmem = false; // 有請求因為記憶體留在佇列
+        budget_update(nadm > 0);
             // 這一輪的 pfstep 接著算；以前 pfstep 每輪都算，不受節奏限制）
             for (int i = 0; pj && !pj->coal_copy && i < na; i++)
                 if (cb_ok(act[i]) && act[i]->cbs && act[i]->np - act[i]->pfd < pj->np - pj->pfd) pj = NULL;
@@ -2891,9 +3007,9 @@ static void *par_loop(void *arg) {
                 if (ok || act[i] != pj) act[keep++] = act[i];
             na = keep;
         }
-        job *rd[SM_PAR_MAX]; // 可以生成的（不在分段 prefill 中）
+        job *rd[SM_PAR_MAX]; // 可以生成的（不在分段 prefill 中、沒有因為記憶體先停著）
         int nr = 0, ncb = 0;
-        for (int i = 0; i < na; i++) if (!act[i]->pfing) rd[nr++] = act[i];
+        for (int i = 0; i < na; i++) if (!act[i]->pfing && !act[i]->held) rd[nr++] = act[i];
         for (int i = 0; i < na; i++) ncb += cb_ok(act[i]) && act[i]->cbs;
         if (!nr && !ncb) continue;
         bool s2 = nr ? want_slice(rd, nr, slice) : false;
@@ -2922,6 +3038,7 @@ static void *par_loop(void *arg) {
             const bool alive = run_solo(j, &ng, &spf);
             par_others = 0;
             par_pfwait = false;
+        atomic_store(&st_qmem, qmem);
             if (nr > 1) { // 輪流的總速度：牆鐘（含切換、快照、排程），扣掉 prefill；每量滿 1 秒更新一次
                 rr_tok += ng;
                 rr_ms += (sm_now() - t_it) * 1e3 - pf_ms - spf;
@@ -2941,7 +3058,7 @@ static void *par_loop(void *arg) {
         }
         job *pf[SM_PAR_MAX], *bj[SM_PAR_MAX]; // 一起 decode：還沒加入的先接上（結束的請求之後不能再碰：連線執行緒會釋放）
         int npf = 0, nb = 0;
-        for (int i = 0; i < na; i++) if (act[i]->pfing) pf[npf++] = act[i];
+        for (int i = 0; i < na; i++) if (act[i]->pfing || act[i]->held) pf[npf++] = act[i];
         for (int i = 0; i < nr; i++) {
             job *j = rd[i];
             if (j->inb || join_batch(j)) bj[nb++] = j;
@@ -3343,7 +3460,7 @@ int main(int argc, char **argv) {
     MTP = PAR > 1 && sm_engine_par_mtp(E, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL) == 0;
     sm_engine_set_cache_dir(E, cache_dir);
     SYS_CACHE_DIR = cache_dir;
-    { // slot 的記憶體預算：SALMON_SLOT_MEM_GB，或「實體記憶體 − 權重檔 − 24 GB」（至少 4 GB；16 GB 時實測 swap 用滿）
+    { // slot 的記憶體預算：SALMON_SLOT_MEM_GB，或「實體記憶體 − 權重檔 − sm_engine_mem.reserve_gb」（至少 4 GB）
         // 權重檔 = engine 實際開的檔：GGUF = 主檔 + MTP sidecar（主檔含留在 CPU 的 PLE 表）；
         // Ultra = *Ultra.strata + *MTP.strata + *PLE-Q8_0.gguf（v1.8.0 照 MLX 目錄算 *.safetensors，Ultra 目錄沒有，會算成 0）
         const unsigned long long mem = plat_mem_total();
@@ -3353,8 +3470,8 @@ int main(int argc, char **argv) {
             struct stat ws;
             if (wf[i] && !stat(wf[i], &ws)) w += (size_t)ws.st_size;
         }
-        const double gb = getenv("SALMON_SLOT_MEM_GB") ? atof(getenv("SALMON_SLOT_MEM_GB")) : ((double)mem - (double)w - 24e9) / 1e9;
-        SLOT_BUDGET = (size_t)((gb < 4 ? 4 : gb) * 1e9);
+        const double gb = getenv("SALMON_SLOT_MEM_GB") ? atof(getenv("SALMON_SLOT_MEM_GB")) : ((double)mem - (double)w) / 1e9 - sm_engine_mem.reserve_gb;
+        SLOT_BUDGET = SLOT_CAP = (size_t)((gb < 4 ? 4 : gb) * 1e9);
     }
     // 後端還不能生成（M0 的 CUDA engine 是空殼）時跳過所有預熱；server 照常啟動，生成請求回報錯誤原因
     const char *backend_err = sm_engine_backend_error(E);
@@ -3376,6 +3493,7 @@ int main(int argc, char **argv) {
             sm_engine_reset(E);
             fprintf(stderr, "推測解碼驗證 kernel 預熱（%d 種寬度）%.1f 秒\n", nk, sm_now() - tw);
         }
+    MEM_LEVEL_MIN = sm_engine_mem.level_min;
     }
     if (!backend_err && PAR > 1) { // 並發：slot 至少要有並發數那麼多；各個並發數的 kernel 先編好
         const double tw = sm_now();
@@ -3403,17 +3521,18 @@ int main(int argc, char **argv) {
         fprintf(stderr, "並發最多 %d 個（自動選推測解碼或一起 decode）：kernel 預熱 %.1f 秒；一步 B=1 %.1f ms、B=%d %.1f ms；slot 記憶體上限 %.0f GB\n", PAR,
                 sm_now() - tw, sm_engine_par_cost(E, 1), WB, sm_engine_par_cost(E, WB), SLOT_BUDGET / 1e9);
     }
-    { // slot 預算與 MEM_LEVEL_MIN 要一致：slot 用滿預算時，系統可用記憶體還要在 MEM_LEVEL_MIN + 2 %（餘量給 host 端隨 slot 長的小東西）之上。
-        // 否則 slot 還沒到預算、可用記憶體就先低於門檻，mem_guard 每秒放掉一組閒置的 slot，預算形同虛設
-        // （Spark：權重 38.5 + PLE 表 21.8 GB 之後可用 61 GB，SALMON_SLOT_MEM_GB=40 用滿時只剩 16%）。預熱的 slot 還在，算回可用的
-        plat_mem pm;
-        if (plat_meminfo(&pm) && pm.total) {
-            const double room = (double)pm.avail + (double)sm_engine_par_mem(E) - (double)pm.total * (MEM_LEVEL_MIN + 2) / 100;
+    // slot 預算與 MEM_LEVEL_MIN 要一致：slot 用滿預算時，系統可用記憶體還要在 MEM_LEVEL_MIN + level_pad %（餘量給 host 端隨 slot 長的小東西）之上。
+    // 否則 slot 還沒到預算、可用記憶體就先低於門檻，mem_guard 每秒放掉一組閒置的 slot，預算形同虛設。預熱的 slot 還在，算回可用的
+    if (sm_engine_mem.grow) budget_update(true); // 之後執行中也會重算
+    else {
+        plat_mem pm = {0};
+        const double room = mem_room(&pm);
+        if (pm.total) {
             if (room < (double)SLOT_BUDGET) {
                 const size_t nb = (size_t)(room < 4e9 ? 4e9 : room);
                 fprintf(stderr, "[mem] slot 預算 %.1f GB 用滿時系統可用記憶體會低於 %d%%（現在可用 %.1f GB / %.1f GB）：slot 預算改成 %.1f GB\n",
                         SLOT_BUDGET / 1e9, MEM_LEVEL_MIN, pm.avail / 1e9, pm.total / 1e9, nb / 1e9);
-                SLOT_BUDGET = nb;
+                SLOT_BUDGET = SLOT_CAP = nb;
             }
         }
     }

@@ -302,10 +302,10 @@ static bool ple_load(eng *E) {
     // （同 sm_dbuf_new 的規則；表不經 sm_dbuf_new，不算進 SALMON_GPU_MAX_GB 的計數，與以前 pinned 時相同）
     plat_mem pm = {0};
     plat_meminfo(&pm);
-    const double hr = getenv("SALMON_GPU_HEADROOM_GB") && *getenv("SALMON_GPU_HEADROOM_GB") ? atof(getenv("SALMON_GPU_HEADROOM_GB")) * 1e9 : 8e9,
+    const double hr = getenv("SALMON_GPU_HEADROOM_GB") && *getenv("SALMON_GPU_HEADROOM_GB") ? atof(getenv("SALMON_GPU_HEADROOM_GB")) * 1e9 : SM_GPU_HEADROOM_GB * 1e9,
                  needb = (double)pt->len + (double)PLE_NT * PLE_CHUNK + hr;
     if (pm.avail && pm.avail < needb)
-        return fail("PLE 表 %.1f GB：系統可用記憶體 %.1f GB，不夠表 + 暫存 %.2f GB + 餘裕 %.0f GB", pt->len / 1e9, pm.avail / 1e9,
+        return fail("PLE 表 %.1f GB：系統可用記憶體 %.1f GB，不夠表 + 暫存 %.2f GB + 餘裕 %.1f GB", pt->len / 1e9, pm.avail / 1e9,
                     (double)PLE_NT * PLE_CHUNK / 1e9, hr / 1e9);
     cudaError_t ce = cudaMalloc(&E->ple_dev, pt->len);
     if (ce != cudaSuccess) { E->ple_dev = NULL; return fail("cudaMalloc %.1f GB（PLE 表）失敗：%s", pt->len / 1e9, cudaGetErrorString(ce)); }
@@ -1354,7 +1354,7 @@ bool eng_open(eng *E, const char *model_dir, int max_ctx, int nslots, char *err,
     E->slots = calloc((size_t)nslots, sizeof(eng_slot));
     for (int i = 0; i < nslots; i++) E->slots[i].id = i;
     plat_meminfo(&pm);
-    // slot 的記憶體上限由 serve 決定（SLOT_BUDGET：SALMON_SLOT_MEM_GB，再照 SALMON_MEM_LEVEL_MIN 調整）；engine 不另算
+    // slot 的記憶體上限由 serve 決定（SLOT_BUDGET：SALMON_SLOT_MEM_GB 以內，隨系統可用記憶體與 SALMON_MEM_LEVEL_MIN 重算）；engine 不另算
     fprintf(stderr, "[engine] 開好：%.1f 秒；MemAvailable %.1f GB\n", sm_now() - t0, pm.avail / 1e9);
     return true;
 }

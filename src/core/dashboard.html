@@ -724,10 +724,10 @@ function renderParallel(s, L) {
   const sr = spec.reduce((n, a) => n + a.rounds, 0), sa = spec.reduce((n, a) => n + a.accepted, 0);
   const rd = s.round || {};
   const cell = (k, v, u, tip) => `<div title="${esc(tip || "")}"><span class="k">${esc(k)}</span><span class="v">${esc(v)}${u ? `<small>${esc(u)}</small>` : ""}</span></div>`;
-  const reason = s.queue_reason === "limit" ? "all slots busy" : s.queue_reason === "busy" ? "engine busy" : "";
+  const reason = s.queue_reason === "limit" ? "all slots busy" : s.queue_reason === "memory" ? "waiting for memory" : s.queue_reason === "busy" ? "engine busy" : "";
   $("par-sum").innerHTML = [
     cell("Running", `${L.act.length} / ${par}`, "", "Requests that have a KV slot now, of the --parallel limit."),
-    cell("Queued", fmt(L.queued), reason, "Requests waiting for a slot. 'all slots busy': --parallel requests are running; 'engine busy': the engine takes it at its next step."),
+    cell("Queued", fmt(L.queued), reason, "Requests waiting for a slot. 'all slots busy': --parallel requests are running; 'waiting for memory': the slot memory budget is taken by running requests; 'engine busy': the engine takes it at its next step."),
     cell("Throughput", fmt(liveRate || 0, 1), "tok/s", "Answer tokens all requests together wrote per second, between the last two polls (about 1 s): Δ(answer tokens of finished + running requests) ÷ Δt. Not a sum of per-request speeds."),
     cell("This round", L.act.length && rd.rows != null ? `${rd.rows} rows` : "–", L.act.length && rd.mode ? MODE[rd.mode] || rd.mode : "",
          "The latest scheduler round: how many requests were decoded together in one step, and how."),
