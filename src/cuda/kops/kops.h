@@ -227,6 +227,12 @@ int kops_attn_prep_nq(kops_stream s, int nb, const int32_t *pos, const float *k,
                       kops_w iq_norm, kops_w ik_norm, const kops_kv *kv, float *iq, const float *rt);
 // prefill：rope 的 cos / sin 表 rt [n][32][2] FP32（第 t 列 = 位置 *pos + t；值同 rope_cs），各層共用
 int kops_rope_tab(kops_stream s, int n, const int32_t *pos, float *rt);
+// decode：rope 的 cos / sin 表 rt [列][2][32][2] FP32，每步算一次、各 attention 層共用（值同 rope_cs）。每列（一個 token）前 32 對是它的位置，
+// 後 32 對是它所在區塊的起點（位置 / 4·4，區塊 key 用）。第 t 列 = 位置 *pos + t
+int kops_rope_dec(kops_stream s, int nb, const int32_t *pos, float *rt);
+// 同 kops_attn_prep，rope 讀 kops_rope_dec 的表 rt（同一個 pos、nb），與現算的逐位元相同；rt = NULL：現算（= kops_attn_prep）
+int kops_attn_prep_rt(kops_stream s, int nb, const int32_t *pos, const float *qg, const float *k, const float *v, const float *iqk,
+                      kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, const kops_kv *kv, float *q, float *iq, const float *rt);
 // vision（有圖的 slot）：rope 位置與 KV 列號拆開（Qwen4 的 3D M-RoPE，HF get_rope_index / recomposition_frequencies）。
 // 表 vt（裝置）：vt[0].r0 = 圖片數 m，vt[1 … m] = 各圖，依 r0 遞增、不重疊：列 [r0, r0 + n) 是圖片，每列 gw 格，rope 起點 s。
 // 列 r 的 (t, h, w)：在第 i 張圖裡（k = r − r0）是 (s, s + k / gw, s + k % gw)；第 i 張圖之後的文字是 t = h = w = s + max(n / gw, gw) + (r − r0 − n)；
@@ -400,7 +406,12 @@ int kops_gdn_step_ms(kops_stream s, int ns, const kops_seq *sq, int li, const fl
                      float *gy, int rot, const kops_qx *yq);
 int kops_attn_prep_ms(kops_stream s, int ns, const kops_seq *sq, int ai, const float *qg, const float *k, const float *v, const float *iqk,
                       kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq);
-// 同上，rope 位置照各序列的 sq[i].vt（kops_attn_prep_v；vt = NULL 的序列與 kops_attn_prep_ms 逐位元相同）
+// kops_rope_dec 的多序列版：nmax = 0 時每個序列 1 個 token（第 sq[i].row 列），nmax > 0（驗證的 *_vms）時序列 i 有 sq[i].n 個（第 sq[i].row 列起）
+int kops_rope_dec_ms(kops_stream s, int ns, int nmax, const kops_seq *sq, float *rt);
+// 同 kops_attn_prep_ms，rope 讀 kops_rope_dec_ms（nmax = 0）的表；rt = NULL：現算
+int kops_attn_prep_ms_rt(kops_stream s, int ns, const kops_seq *sq, int ai, const float *qg, const float *k, const float *v, const float *iqk,
+                         kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq, const float *rt);
+// 同 kops_attn_prep_ms，rope 位置照各序列的 sq[i].vt（kops_attn_prep_v；vt = NULL 的序列與 kops_attn_prep_ms 逐位元相同）
 int kops_attn_prep_ms_v(kops_stream s, int ns, const kops_seq *sq, int ai, const float *qg, const float *k, const float *v, const float *iqk,
                         kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq);
 // cap_max：各序列 KV 容量的上限（score 的 smax ≥ cap_max / 4；ws 每個序列 kops_attn_ms_ws_stride(cap_max) 位元組）
@@ -421,6 +432,9 @@ int kops_ple_vms(kops_stream s, int ns, const kops_seq *sq, float *h, const floa
                  kops_w conv_w);
 int kops_attn_prep_vms(kops_stream s, int ns, int nmax, const kops_seq *sq, int ai, const float *qg, const float *k, const float *v,
                        const float *iqk, kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq);
+// 同上，rope 讀 kops_rope_dec_ms（同一個 nmax）的表；rt = NULL：現算
+int kops_attn_prep_vms_rt(kops_stream s, int ns, int nmax, const kops_seq *sq, int ai, const float *qg, const float *k, const float *v,
+                          const float *iqk, kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq, const float *rt);
 int kops_attn_prep_vms_v(kops_stream s, int ns, int nmax, const kops_seq *sq, int ai, const float *qg, const float *k, const float *v,
                          const float *iqk, kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq);
 // sq[i].sp->J = 0（同 kops_spec_clear，所有序列一次）
