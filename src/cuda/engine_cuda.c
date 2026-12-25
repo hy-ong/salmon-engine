@@ -371,9 +371,9 @@ double sm_engine_last_gpu_ms(const sm_engine *e) { return e ? e->E.last_ms : 0; 
 int sm_engine_par_slots(sm_engine *e) { return e ? e->E.nslots : 0; }
 
 // ================================================================ 前綴快取（同 v1.8.0 的 slot / 快照 / SSD；見 engine.c）
-// PF：單獨跑的長 prompt 每幾個 token 問一次讓不讓（新來的請求最壞約等一段，8192 約 2.2 秒；16K 分 2 段）= kpf 一段的上限（eng_pf_tmax
-// 的預設）；SALMON_PF_CHUNK 設得更小時跟著小（6144 = 以前的段長）。PF_TAIL：讓出之後至少剩這麼多個 token（見 pf_next）
-enum { CK = SM_CK, PF = 8192, PF_TAIL = 768 };
+// PF：單獨跑的長 prompt 每幾個 token 問一次讓不讓（新來的請求最壞約等一段，6144 約 1.8 秒；16K 分 3 段）。PF_TAIL：見 pf_next。
+// 設了 SALMON_PF_CHUNK 時改成跟著 kpf 一段的上限、最多 PF_LONG（8192：約 2.2 秒，16K 分 2 段）。分段的位置不同，輸出不保證逐位元相同，所以不是預設
+enum { CK = SM_CK, PF = 6144, PF_LONG = 8192, PF_TAIL = PF / 8 };
 // 快照的判定、份數、淘汰、挑選在 src/core/eng_slots.c（sm_snap_*）
 static bool sn_cross(const sm_snap_meta *n) { return sm_snap_cross(n); }
 static bool sn_cont(const sm_snap_meta *n, int np, int tag) { return sm_snap_cont(n, np, tag); }
@@ -706,7 +706,12 @@ static int dc_find(sm_engine *e, const int32_t *prompt, int np, int min_len, cha
 #define DC_RD_BPS 8e9
 #define DC_RD_FIX 0.03
 #define DC_PF_TPS 4200.0
-static bool dc_worth(const sm_engine *e, int len, int have) { return DC_RD_FIX + qwc_bytes(e, len) / DC_RD_BPS < (len - have) / DC_PF_TPS; }
+// SALMON_SSD_WORTH=0：以前的規則（A/B 用）：已有的不到 prompt 的一半就讀
+static bool dc_worth(const sm_engine *e, int len, int have, int np) {
+    static int on = -1;
+    if (on < 0) on = env_f("SALMON_SSD_WORTH", 1) != 0;
+    return on ? DC_RD_FIX + qwc_bytes(e, len) / DC_RD_BPS < (len - have) / DC_PF_TPS : have < np / 2;
+}
 // SSD 沒有可用的檔：這個 prompt 的前綴（比 have 長的）有沒有在 dc_lost 裡，寫進 log（沒有 = 沒存過：新內容，或那段狀態太久以前離開）
 static void dc_miss_log(sm_engine *e, const eng_slot *S, const int32_t *prompt, int np, int have) {
     int ll;
@@ -769,22 +774,22 @@ static int dc_load(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
         uint64_t h = 0;
         pthread_mutex_lock(&e->dc_dir); // 找到之後、開檔之前不會被 dc_trim_dir 刪掉
         len = dc_find(e, prompt, np, have, bp, sizeof bp, &wait, &h);
-        const bool go = len && dc_worth(e, len, have);
+        const bool go = len && dc_worth(e, len, have, np);
         if (go && !wait && !dio_open(&f, bp, O_RDONLY)) er = errno;
         pthread_mutex_unlock(&e->dc_dir);
         if (!go || !wait) break;
         qwc_wr_wait_for(e->dc_wr, h, len); // 這個檔還在寫：寫完再找一次（寫失敗的話退到次長的）
     }
     if (!len) { // 就算有存到 np − 1 個 token 也不值得讀的（RAM 命中、很短的 prompt）不算查不到
-        if (dc_worth(e, np - 1, have)) {
+        if (dc_worth(e, np - 1, have, np)) {
             dc_add(e, SM_DC_READ_MISSES, 1);
             dc_miss_log(e, S, prompt, np, have);
         }
         return 0;
     }
-    if (!dc_worth(e, len, have)) {
+    if (!dc_worth(e, len, have, np)) {
         dc_add(e, SM_DC_NOT_READ, 1);
-        fprintf(stderr, "[ssd] 不讀（slot %d）：SSD 有 %d 個 token 的檔，但已有 %d 個（prompt %d），重算其餘的比讀檔快\n", S->id, len, have, np);
+        fprintf(stderr, "[ssd] 不讀（slot %d）：SSD 有 %d 個 token 的檔，但已有 %d 個（prompt %d），讀檔不划算\n", S->id, len, have, np);
         return 0;
     }
     const char *bn = strrchr(bp, '/') ? strrchr(bp, '/') + 1 : bp;
@@ -877,11 +882,17 @@ static bool pf_range(sm_engine *e, eng_slot *S, const int32_t *prompt, int end, 
     return true;
 }
 
-// 單獨跑的 prompt 還剩 r 個 token：這次算到幾個之後問讓不讓（r = 算到底）。剩下不到 PF_TAIL 個的尾巴不單獨留一段：一次 forward 就要讀一遍
-// 全部權重（6 個 token 也要 ~0.1 秒），而且 GGUF 的 prefill 在 T < PF_HQ（384，eng_pf.c）時殘差流的格式不同、數值不同。kpf 一段放得下
-// （pf_cap）就併進來，放不下就從這段勻一些過去（forward 的次數不變）
+// 單獨跑的 prompt 還剩 r 個 token：這次算到幾個之後問讓不讓（r = 算到底）。
+// 預設：每 PF 個；最後剩 ≤ PF_TAIL 個、併起來也不超過 kpf 一段（pf_cap）時不在那裡切：尾巴單獨一次 forward 也要讀一遍全部權重
+// （6150 個 token 切成 6144 + 6 時，那 6 個要 ~0.1 秒），而讓出最多只晚這幾百個 token。
+// 設了 SALMON_PF_CHUNK：每 min(pf_cap, PF_LONG) 個。剩下不到 PF_TAIL 個的尾巴也不單獨留一段（GGUF 的 prefill 在 T < PF_HQ（384，eng_pf.c）
+// 時殘差流的格式不同、數值也不同）：kpf 一段放得下就併進來，放不下就從這段勻一些過去（forward 的次數不變）
 static int pf_next(const sm_engine *e, int r) {
-    const int cap = pf_cap(e), pf = cap < PF ? cap : PF;
+    static int chunk = -1;
+    if (chunk < 0) chunk = getenv("SALMON_PF_CHUNK") != NULL;
+    const int cap = pf_cap(e);
+    if (!chunk) return r > PF && (r - PF > PF_TAIL || r > cap) ? PF : r;
+    const int pf = cap < PF_LONG ? cap : PF_LONG;
     if (r <= pf || (r <= cap && r - pf <= PF_TAIL)) return r;
     return r - pf < PF_TAIL && pf > 2 * PF_TAIL ? pf - PF_TAIL : pf;
 }
@@ -1014,9 +1025,9 @@ int sm_engine_par_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
     for (int i = 0; i < e->E.nslots; i++) if (e->E.slots[i].nimg) c[i] = 0;
     const int x = sm_xs_find(&e->host, &S->meta, c, np, have, &bs, &bk);
     if (x) have = x;
-    if (e->cache_dir[0] && dc_worth(e, np - 1, have)) { // 同 dc_load 的選法（只看檔名與 token 的雜湊，不讀檔）；存到 np − 1 都不值得讀就不找
+    if (e->cache_dir[0] && dc_worth(e, np - 1, have, np)) { // 同 dc_load 的選法（只看檔名與 token 的雜湊，不讀檔）；存到 np − 1 都不值得讀就不找
         const int f = dc_find(e, prompt, np, have, NULL, 0, NULL, NULL);
-        if (f && dc_worth(e, f, have)) have = f;
+        if (f && dc_worth(e, f, have, np)) have = f;
     }
     return have;
 }
@@ -1049,8 +1060,9 @@ static int gen_run1(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, co
     S->used = ++e->clk;
     S->last = sm_now();
     // KV 只配 prompt 的（加一點餘量，同 par_prefill_to1）：生成的部分由每次 forward（fwd_main）與裝置端的迴圈（eng_loop_launch）自己配。
-    // 以前這裡就配滿 max_tokens（32K 個 token 約 64 次 cudaMalloc、0.75 GB），多半用不到
-    if (!eng_kv_reserve(E, S, np + 2 * E_TMAX + 8 < E->max_ctx ? np + 2 * E_TMAX + 8 : E->max_ctx)) { note("kv"); return SM_FIN_ERROR; }
+    // 以前這裡就配滿 max_tokens（32K 個 token 約 64 次 cudaMalloc、0.75 GB），多半用不到；SALMON_KV_PREALLOC=1 照以前的（A/B 用）
+    const int need = np + (env_f("SALMON_KV_PREALLOC", 0) != 0 ? g->max_tokens + 24 : 2 * E_TMAX + 8);
+    if (!eng_kv_reserve(E, S, need < E->max_ctx ? need : E->max_ctx)) { note("kv"); return SM_FIN_ERROR; }
     if (D) { eng_df_begin(D, E, S, prompt, start, np, common); e->dfa = true; } // gen_run 收尾時 eng_df_end
     // prefill（pf_yield：每 PF 個 token 問一次，見 pf_next）
     int ck[24];
