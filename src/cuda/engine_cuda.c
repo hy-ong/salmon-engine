@@ -350,9 +350,9 @@ double sm_engine_last_gpu_ms(const sm_engine *e) { return e ? e->E.last_ms : 0; 
 int sm_engine_par_slots(sm_engine *e) { return e ? e->E.nslots : 0; }
 
 // ================================================================ 前綴快取（同 v1.8.0 的 slot / 快照 / SSD；見 engine.c）
-// PF：單獨跑的長 prompt 每幾個 token 問一次讓不讓（新來的請求最壞約等一段，6144 約 1.8 秒；16K 分 3 段）。
-// PF_TAIL：讓出的分段之後剩這麼多以內的尾巴併進前一段（見 gen_run1 的 prefill）
-enum { CK = SM_CK, PF = SM_PF, PF_TAIL = SM_PF_TAIL };
+// PF：單獨跑的長 prompt 每幾個 token 問一次讓不讓（新來的請求最壞約等一段，8192 約 2.2 秒；16K 分 2 段）= kpf 一段的上限（eng_pf_tmax
+// 的預設）；SALMON_PF_CHUNK 設得更小時跟著小（6144 = 以前的段長）。PF_TAIL：讓出之後至少剩這麼多個 token（見 pf_next）
+enum { CK = SM_CK, PF = 8192, PF_TAIL = 768 };
 // 快照的判定、份數、淘汰、挑選在 src/core/eng_slots.c（sm_snap_*）
 static bool sn_cross(const sm_snap_meta *n) { return sm_snap_cross(n); }
 static bool sn_cont(const sm_snap_meta *n, int np, int tag) { return sm_snap_cont(n, np, tag); }
@@ -780,6 +780,14 @@ static bool pf_range(sm_engine *e, eng_slot *S, const int32_t *prompt, int end, 
     return true;
 }
 
+// 單獨跑的 prompt 還剩 r 個 token：這次算到幾個之後問讓不讓（r = 算到底）。剩下不到 PF_TAIL 個的尾巴不單獨留一段：一次 forward 就要讀一遍
+// 全部權重（6 個 token 也要 ~0.1 秒），而且 GGUF 的 prefill 在 T < PF_HQ（384，eng_pf.c）時殘差流的格式不同、數值不同。kpf 一段放得下
+// （pf_cap）就併進來，放不下就從這段勻一些過去（forward 的次數不變）
+static int pf_next(const sm_engine *e, int r) {
+    const int cap = pf_cap(e), pf = cap < PF ? cap : PF;
+    if (r <= pf || (r <= cap && r - pf <= PF_TAIL)) return r;
+    return r - pf < PF_TAIL && pf > 2 * PF_TAIL ? pf - PF_TAIL : pf;
+}
 // 檢查點（sched_calc.h）；persist / snapat 對齊後的位置記成 pin（淘汰時最後才丟）
 static int pf_plan(sm_engine *e, int s0, int start, int np, int *out) {
     pf_pins *p = &e->pp;
@@ -952,8 +960,7 @@ static int gen_run1(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, co
     S->last = sm_now();
     if (!eng_kv_reserve(E, S, (np + g->max_tokens + 24 < E->max_ctx ? np + g->max_tokens + 24 : E->max_ctx))) { note("kv"); return SM_FIN_ERROR; }
     if (D) { eng_df_begin(D, E, S, prompt, start, np, common); e->dfa = true; } // gen_run 收尾時 eng_df_end
-    // prefill（pf_yield：每 PF 個 token 問一次）。最後剩 ≤ PF_TAIL 個、併起來也不超過 kpf 一段（eng_pf_tmax）時不在那裡切：
-    // 尾巴單獨一次 forward 也要讀一遍全部權重（6150 個 token 切成 6144 + 6 時，那 6 個要 ~0.1 秒），而讓出最多只晚這幾百個 token
+    // prefill（pf_yield：每 PF 個 token 問一次，見 pf_next）
     int ck[24];
     const int nck = pf_plan(e, start, start, np, ck);
     const unsigned lf = e->par && eng_vr_on() ? EF_LOGITS | EF_LAST : 0; // 第一個 token 在裝置上取樣；SALMON_VERIFY_REUSE 要 host 的 logits
@@ -963,8 +970,7 @@ static int gen_run1(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, co
     } else {
         int i = start;
         while (i < np) {
-            const int r = np - i;
-            const int end = g->pf_yield && r > PF && (r - PF > PF_TAIL || r > pf_cap(e)) ? i + PF : np;
+            const int end = g->pf_yield ? i + pf_next(e, np - i) : np;
             if (!pf_range(e, S, prompt, end, ck, nck, end == np, lf, g, &rng)) return SM_FIN_ERROR;
             i = end;
             S->kvlen = i;

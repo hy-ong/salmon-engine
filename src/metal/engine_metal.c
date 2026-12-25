@@ -155,8 +155,8 @@ int sm_engine_generate(sm_engine *e, int n, int32_t *out, double *gpu_ms) {
 }
 
 // ================================================================ generate_ex
-// PF：長 prompt 每幾個 token 問一次讓不讓（pf_yield）；剩 PF_TAIL 以內的尾巴併進前一段（同 CUDA）
-enum { PF = SM_PF, PF_TAIL = SM_PF_TAIL };
+// PF：長 prompt 每幾個 token 問一次讓不讓（pf_yield）；剩 PF_TAIL 以內的尾巴併進前一段
+enum { PF = 6144, PF_TAIL = PF / 8 };
 int sm_mgen_run(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, const sm_gen *g, sm_tok_cb cb, void *ctx, sm_gen_stats *st) {
     sm_meng *E = e->E;
     sm_gen_stats dummy;
