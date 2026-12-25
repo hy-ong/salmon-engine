@@ -47,6 +47,8 @@ typedef struct {
     void *gy;
     kpf_gdn_snap sn;
     kpf_gdn_qout qo;
+    int32_t *nf; // 不是 NULL：這段之後的 S、conv_st 有 NaN / inf 時 *nf = 1（沒有就不寫；檢查點不看），省掉另外掃一次狀態。只在整批都有 qo、
+                 // 沒有 KPF_GDN_IN16 時可用（否則 KPF_EARG）
 } kpf_gdn_seq;
 int kpf_gdn(kpf_stream s, int n, const kpf_gdn_seq *q, int ldab, kops_w conv_w, const float *A_neg, kops_w dt_bias, kops_w norm_w, int flags);
 size_t kpf_gdn_ws_bytes(int T);

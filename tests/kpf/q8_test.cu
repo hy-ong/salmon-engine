@@ -1380,20 +1380,23 @@ static void prod_gdn(int T, bool in16, std::mt19937 &rng) {
     EXPECT(one_same(v4, v5) && same_bits(C1.data(), c2.down(c2.n).data(), C1.size()) && same_bits(S1.data(), s2.down(s2.n).data(), S1.size()),
            "gdn QNR T %d in16 %d：單片 qo 與 kpf_q8_qa1(gy) 不同或狀態變了", T, (int)in16);
     if (in16) return;
-    // 分段版（kpf_gdn_sp）：兩個序列（T 與約 T / 3 個 token，第一個有段中檢查點）的 qo、S、conv、檢查點與 kpf_gdn 逐位元相同
+    // 分段版（kpf_gdn_sp）與 nf：兩個序列（T 與約 T / 3 個 token，第一個有段中檢查點）的 qo、S、conv、檢查點與 kpf_gdn 逐位元相同；
+    // 第二輪在第二個序列的 S 放一個 NaN：只有它的 nf 變 1
     const int T2 = std::max(1, T / 3), ns = T > 64 ? 1 : 0;
     struct Out {
         DBuf<float> c, s, mc, ms;
         DBuf<uint8_t> q;
+        DBuf<int32_t> nf;
         kpf_q4a v;
-        Out(int T, int T2) : c(2 * 3 * 8192), s(2 * 32 * 128 * 128), mc(3 * 8192), ms(32 * 128 * 128), q(kpf_q4_qa_bytes(T + T2, 4096)) {
+        Out(int T, int T2) : c(2 * 3 * 8192), s(2 * 32 * 128 * 128), mc(3 * 8192), ms(32 * 128 * 128), q(kpf_q4_qa_bytes(T + T2, 4096)), nf(2) {
             kpf_q4_qa_view(q.p, T + T2, 4096, &v);
         }
     };
     DBuf<uint8_t> ws(kpf_gdn_sp_bytes(4));
-    auto run2 = [&](Out &o, int nq, bool one, int B) { // B = 0：kpf_gdn；> 0：kpf_gdn_sp
+    auto run2 = [&](Out &o, int nq, bool one, bool nan, int B) { // B = 0：kpf_gdn（不帶 nf）；−1：kpf_gdn 帶 nf；> 0：kpf_gdn_sp
         for (DBuf<float> *b : {&o.c, &o.s, &o.mc, &o.ms}) CK(cudaMemset(b->p, 0, b->n * 4));
         CK(cudaMemset(o.q.p, 0, o.q.n));
+        CK(cudaMemset(o.nf.p, 0, 8));
         kpf_gdn_seq q[2] = {};
         for (int i = 0; i < nq; i++) {
             float *c = o.c.p + (size_t)i * 3 * 8192, *st = o.s.p + (size_t)i * 32 * 128 * 128;
@@ -1402,8 +1405,13 @@ static void prod_gdn(int T, bool in16, std::mt19937 &rng) {
             const size_t r = i ? T : 0;
             q[i].T = i ? T2 : T, q[i].qkv = dq.p, q[i].a = dab.p, q[i].b = dab.p + 32, q[i].z = dz.p, q[i].conv_st = c, q[i].S = st, q[i].gy = gy2.p;
             q[i].qo = {(int8_t *)o.v.q1 + r * 4096, one ? nullptr : (int8_t *)o.v.q2 + r * 4096, (float *)o.v.sc + r * 128};
+            q[i].nf = B ? o.nf.p + i : nullptr;
         }
         if (ns) q[0].sn = {1, {64}, {o.ms.p}, {o.mc.p}};
+        if (nan) {
+            const float x = NAN;
+            CK(cudaMemcpy(q[nq - 1].S + 12345, &x, 4, cudaMemcpyHostToDevice));
+        }
         if (B > 0) KF(kpf_gdn_sp(0, nq, q, 64, {dcw.p, KOPS_F32}, dA.p, {ddt.p, KOPS_F32}, {dnw.p, KOPS_F32}, KPF_GDN_QNR, ws.p, B));
         else KF(kpf_gdn(0, nq, q, 64, {dcw.p, KOPS_F32}, dA.p, {ddt.p, KOPS_F32}, {dnw.p, KOPS_F32}, KPF_GDN_QNR));
         CK(cudaDeviceSynchronize());
@@ -1411,14 +1419,20 @@ static void prod_gdn(int T, bool in16, std::mt19937 &rng) {
     for (int nq : {1, 2}) {
         Out ref(T, T2), o(T, T2);
         for (bool one : {false, true}) {
-            run2(ref, nq, one, 0);
-            for (int B : {1, 3, 4}) {
+            run2(ref, nq, one, false, 0);
+            for (int B : {-1, 1, 3, 4}) {
                 if (B == 1 && nq == 2) continue;
-                run2(o, nq, one, B);
+                run2(o, nq, one, false, B);
                 bool same = ref.q.down(ref.q.n) == o.q.down(o.q.n);
                 for (auto m : {&Out::c, &Out::s, &Out::mc, &Out::ms}) same = same && same_bits((ref.*m).down((ref.*m).n).data(), (o.*m).down((o.*m).n).data(), (o.*m).n);
-                EXPECT(same, "gdn T %d %d 個序列 B %d 單片 %d：與 kpf_gdn 不同", T, nq, B, (int)one);
+                const auto f = o.nf.down(2);
+                EXPECT(same && !f[0] && !f[1], "gdn T %d %d 個序列 B %d 單片 %d：與 kpf_gdn 不同或 nf 誤報（%d %d）", T, nq, B, (int)one, f[0], f[1]);
             }
+        }
+        for (int B : {-1, 4}) {
+            run2(o, nq, true, true, B);
+            const auto f = o.nf.down(2);
+            EXPECT(f[nq - 1] == 1 && (nq == 1 || !f[0]), "gdn T %d %d 個序列 B %d：S 有 NaN 時 nf = %d %d", T, nq, B, f[0], f[1]);
         }
     }
 }

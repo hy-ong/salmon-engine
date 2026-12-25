@@ -24,6 +24,7 @@
 // SALMON_PF_CHUNK：一段最多幾個 token（預設 8192，64 的倍數）。
 // 下面幾個開關各換一段 launch 的切法，每列的算式與順序不變（設計上與預設路徑逐位元相同）；預設都關，還沒在 GPU 上驗證與量測：
 //   SALMON_PF_PK2=1：attention 的 k 與 v、shared expert 的 gate 與 up 各併成一次 launch（kpf_q8pk_gemm2，預排複本的形狀才用）
+//   SALMON_PF_NF=1：狀態的非有限值檢查併進寫狀態的 kernel（kpf_gdn 的 nf），PLE 狀態、殘差流與位置更新所有序列一次 launch（eng_pf_tail）
 //   SALMON_PF_GDN=B（1 … 8，0 = 關）：最多兩個序列、最長的 ≥ PF_GDN_SPT 個 token 時 DeltaNet 走分段版（kpf_gdn_sp，一批 B 個 chunk；環借用 gy）
 // 段中檢查點（nmid 個）：同一次 forward 裡由 kpf_gdn（DeltaNet 的 S / conv）與 PLE 那組之後的複製寫到 eng_pf_mid（切開各自 forward 時每段都要多讀一次權重）。
 // exact（「分段 prefill == 一次 prefill」）：DeltaNet 的 chunk 與 kops 的 8 個一組都從段首算，段首是 64 的倍數時才維持
@@ -103,7 +104,7 @@ struct eng_pf {
     sm_dbuf vb;
     bool vin; // 這段有圖片列（pf_mtp 給 hook 的 ve）
     // 開關（檔頭；eng_pf_open 讀一次）
-    bool o_pk2;
+    bool o_pk2, o_nf;
     int o_gdn;
 };
 
@@ -272,6 +273,7 @@ bool eng_pf_open(eng *E) {
     CU(cudaMallocHost((void **)&P->tok_h, (size_t)(P->tmax + E_BMAX) * 4));
     CU(cudaMallocHost((void **)&P->pos_h, (size_t)(P->tmax / PF_G + E_BMAX) * 4));
     P->o_pk2 = envi("SALMON_PF_PK2") > 0;
+    P->o_nf = envi("SALMON_PF_NF") > 0;
     P->o_gdn = envi("SALMON_PF_GDN");
     if (P->o_gdn < 0) P->o_gdn = 0;
     if (P->o_gdn > KPF_GDN_SP_BMAX) P->o_gdn = KPF_GDN_SP_BMAX;
@@ -603,7 +605,8 @@ static bool encode(eng *E, pf_sq *q, int nq, int T) {
                 }
                 gq[i] = (kpf_gdn_seq){q[i].n, P->qkv + r * E_QKV, P->ab + r * 2 * E_VH, P->ab + r * 2 * E_VH + E_VH, P->z + r * E_Z,
                                       S->conv + (size_t)li * 3 * E_QKV, S->S + (size_t)li * E_VH * 128 * 128, P->gy + r * E_Z, sn,
-                                      {(int8_t *)a.q1 + r * E_Z, one ? NULL : (int8_t *)a.q2 + r * E_Z, (float *)a.sc + r * (E_Z / 64) * 2}};
+                                      {(int8_t *)a.q1 + r * E_Z, one ? NULL : (int8_t *)a.q2 + r * E_Z, (float *)a.sc + r * (E_Z / 64) * 2},
+                                      P->o_nf ? P->nf + i : NULL};
                 if (q[i].n > nmax) nmax = q[i].n;
             }
             // SALMON_PF_GDN：分段版的環借用 gy（都有 qo 時 kpf_gdn 不讀不寫 gy）
@@ -680,7 +683,13 @@ static bool encode(eng *E, pf_sq *q, int nq, int T) {
     }
     if (P->hqon) KF(kpf_bf_q2h(s, (long)T * E_HCD, P->hq, P->hs, P->h)); // h-i16：MTP、非有限值、mixer 用 FP32 的 h
     if (!pf_mtp(E, q, nq, ji)) return false;
-    for (int i = 0; i < nq; i++) { // 非有限值：各序列的狀態（S、conv、PLE 的 conv 狀態連續放）與殘差流 h 的那幾列
+    if (P->o_nf) { // S、conv 在 kpf_gdn 裡檢查過（gq[i].nf）；其餘與位置更新所有序列一次 launch
+        static_assert((int)ENG_TAIL_NQ == (int)E_BMAX && (int)ENG_TAIL_HCD == (int)E_HCD, "eng_nf.h 的常數");
+        eng_tailseq ts[E_BMAX];
+        for (int i = 0; i < nq; i++) ts[i] = (eng_tailseq){q[i].S->plest, q[i].S->pos_d, P->nf + i, q[i].r0, q[i].n};
+        EK(eng_pf_tail(s, nq, ts, P->h, P->hqon ? P->hs : NULL));
+    }
+    for (int i = 0; i < nq && !P->o_nf; i++) { // 非有限值：各序列的狀態（S、conv、PLE 的 conv 狀態連續放）與殘差流 h 的那幾列
         EK(eng_nf_scan(s, q[i].S->S, E_S_ELEMS, P->nf + i));                         // S
         EK(eng_nf_scan(s, q[i].S->conv, E_CONV_FLOATS + E_PLEST_FLOATS, P->nf + i)); // conv、PLE 的 conv 狀態
         EK(eng_nf_scan(s, P->h + (size_t)q[i].r0 * E_HCD, (size_t)q[i].n * E_HCD, P->nf + i));

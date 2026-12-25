@@ -40,6 +40,8 @@ static_assert(SMEM <= 101376, "smem");
 constexpr int FL_NG = 64, YS = 132;
 static_assert(OK + CH * YS * 4 <= OKL, "sY");
 static_assert(CH * LS * 4 >= CH * 64 * 4, "sV");
+// NF（seq.nf 不是 NULL 時）：寫回 S 時順便檢查有沒有非有限值（= 之後另外掃一次 S，不必重讀）
+constexpr int FL_NF = 128;
 
 // ---- 分段版（k_gdn_sp；kpf_gdn_sp）：一個 chunk 的計算拆成兩半，一次 launch 裡同時有兩種 block：
 //   prep（一個 block = 一個 chunk × 一個 key head = 兩個 value head）：conv-in、正規化、KKᵀ、QKᵀ、三角求逆：都跟 S 無關，任意 chunk 可以同時做。
@@ -859,6 +861,15 @@ __device__ __forceinline__ void gdn_body(const kpf_gdn_seq &Q, int hv, int c0_, 
     for (int nt = 0; nt < 16; nt++)
 #pragma unroll
         for (int e = 0; e < 4; e++) Sh[(size_t)(8 * nt + 2 * q + (e & 1)) * DV + d0 + g + (e >> 1) * 8] = st[nt][e];
+    if constexpr (FL & FL_NF)
+        if (Q.nf && cb1 == nch) { // 這段最後的 S（中間幾次 launch 的不看：同段尾掃一次）
+            bool bad = false;
+#pragma unroll
+            for (int nt = 0; nt < 16; nt++)
+#pragma unroll
+                for (int e = 0; e < 4; e++) bad |= !isfinite(st[nt][e]);
+            if (bad) *Q.nf = 1;
+        }
 }
 // 整段一個 kernel：grid VH（value head）× 序列數
 template <int MODE, int FL>
@@ -976,7 +987,7 @@ __global__ void __launch_bounds__(NT, 1) k_gdn_sp(const __grid_constant__ SpArg 
     const int b = blockIdx.x, nsb = P.ns * VH;
     if (b < nsb) {
         const int k = b / VH;
-        gdn_body<15, FL | FL_NG | FL_SC>(P.q[P.si[k]], b % VH, P.sc0[k], P.sc1[k], P.rd + (size_t)P.ss[k] * SLOT, P.prof, ldab, cw, An, dtb, nw);
+        gdn_body<15, FL | FL_NG | FL_SC | FL_NF>(P.q[P.si[k]], b % VH, P.sc0[k], P.sc1[k], P.rd + (size_t)P.ss[k] * SLOT, P.prof, ldab, cw, An, dtb, nw);
         return;
     }
     int r = b - nsb, k = 0;
@@ -995,6 +1006,7 @@ template <bool IN16> __global__ void k_gdn_convst(const __grid_constant__ Seqs P
     gdep_wait();
     const int gi = blockIdx.x * blockDim.x + threadIdx.x;
     if (gi >= C) return;
+    bool bad = false;
     for (int k = 0; k < sn.n; k++) // 段中檢查點：前 q 個 token 的最後 3 列（q ≥ 64，都在這段裡）
 #pragma unroll
         for (int r = 0; r < 3; r++) {
@@ -1005,10 +1017,13 @@ template <bool IN16> __global__ void k_gdn_convst(const __grid_constant__ Seqs P
     for (int r = 0; r < 3; r++) {
         const int src = T - 3 + r; // qkv 的列；< 0 時是舊狀態的第 T + r 列（T + r > r，還沒被蓋掉）
         const size_t o = (size_t)src * C + gi;
-        st[(size_t)r * C + gi] = src < 0 ? st[(size_t)(T + r) * C + gi]
-                                 : IN16  ? __half2float(((const __half *)qkv)[o])
-                                         : ((const float *)qkv)[o];
+        const float v = src < 0 ? st[(size_t)(T + r) * C + gi]
+                        : IN16  ? __half2float(((const __half *)qkv)[o])
+                                : ((const float *)qkv)[o];
+        st[(size_t)r * C + gi] = v;
+        bad |= !isfinite(v);
     }
+    if (bad && Q.nf) *Q.nf = 1; // 同 FL_NF：寫狀態時順便檢查
 }
 
 static int launch_convst(kpf_stream s, int n, const Seqs &P, int flags) {
@@ -1045,6 +1060,7 @@ static int chk(const kpf_gdn_seq &q, int ldab, const float *An, int flags) {
     if (((uintptr_t)q.qkv | (uintptr_t)q.z | (uintptr_t)q.conv_st | (uintptr_t)q.gy | (uintptr_t)q.S) & 15) return KPF_EALIGN;
     if (q.qo.q1 && (!q.qo.sc || // q2 = NULL：單片
  (((uintptr_t)q.qo.q1 | (uintptr_t)q.qo.q2 | (uintptr_t)q.qo.sc) & 7))) return KPF_EARG;
+    if ((uintptr_t)q.nf & 3) return KPF_EARG;
     if (q.sn.n < 0 || q.sn.n > KPF_GDN_SNAP_MAX) return KPF_EARG;
     for (int k = 0; k < q.sn.n; k++)
         if (q.sn.q[k] < CH || q.sn.q[k] >= q.T || q.sn.q[k] % CH || !q.sn.S[k] || !q.sn.conv[k] || q.sn.S[k] == q.S || q.sn.conv[k] == q.conv_st)
@@ -1079,9 +1095,11 @@ extern "C" int kpf_gdn(kpf_stream s, int nq, const kpf_gdn_seq *q, int ldab, kop
         const int n = nq - i0 < GB ? nq - i0 : GB;
         Seqs P;
         for (int i = 0; i < n; i++) P.q[i] = q[ord[i0 + i]];
-        bool ng = true; // 這批序列都有 qo：gy 不讀不寫（NG）
-        for (int i = 0; i < n; i++) ng &= P.q[i].qo.q1 != nullptr;
-        const int r = ng && flags == (KPF_GDN_IN16 | KPF_GDN_QNR) ? RUN(15, KPF_GDN_IN16 | KPF_GDN_QNR | FL_NG)
+        bool ng = true, nf = false; // ng：這批序列都有 qo：gy 不讀不寫（NG）；nf：有序列要順便檢查非有限值
+        for (int i = 0; i < n; i++) ng &= P.q[i].qo.q1 != nullptr, nf |= P.q[i].nf != nullptr;
+        if (nf && (!ng || (flags & KPF_GDN_IN16))) return KPF_EARG; // 只有這兩種有 FL_NF 的實例（見 kpf_gdn.h）
+        const int r = nf                                            ? (flags & KPF_GDN_QNR ? RUN(15, KPF_GDN_QNR | FL_NG | FL_NF) : RUN(15, FL_NG | FL_NF))
+                      : ng && flags == (KPF_GDN_IN16 | KPF_GDN_QNR) ? RUN(15, KPF_GDN_IN16 | KPF_GDN_QNR | FL_NG)
                       : ng && flags == KPF_GDN_QNR                  ? RUN(15, KPF_GDN_QNR | FL_NG)
                       : ng && flags == KPF_GDN_IN16                 ? RUN(15, KPF_GDN_IN16 | FL_NG)
                       : ng && !flags                                ? RUN(15, FL_NG)
@@ -1144,7 +1162,7 @@ extern "C" int kpf_gdn_part(kpf_stream s, int T, const void *qkv, const float *a
                             kops_w conv_w, const float *A_neg, kops_w dt_bias, kops_w norm_w, const float *conv_st, float *S, void *gy,
                             int flags, int mask) {
     Seqs P;
-    P.q[0] = kpf_gdn_seq{T, qkv, a, b, z, (float *)conv_st, S, gy, {}, {}};
+    P.q[0] = kpf_gdn_seq{T, qkv, a, b, z, (float *)conv_st, S, gy, {}, {}, nullptr};
     const int n = 1;
     int r = chk(P.q[0], ldab, A_neg, flags);
     if (r) return r;
