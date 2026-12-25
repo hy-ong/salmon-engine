@@ -22,6 +22,8 @@
 // 每列只跟該列有關的性質不變（切段、多序列與單獨跑逐位元相同）；prefill 與 decode 不逐位元相同（官方也一樣）。
 //
 // SALMON_PF_CHUNK：一段最多幾個 token（預設 8192，64 的倍數）。
+// 下面幾個開關各換一段 launch 的切法，每列的算式與順序不變（設計上與預設路徑逐位元相同）；預設都關，還沒在 GPU 上驗證與量測：
+//   SALMON_PF_PK2=1：attention 的 k 與 v、shared expert 的 gate 與 up 各併成一次 launch（kpf_q8pk_gemm2，預排複本的形狀才用）
 // 段中檢查點（nmid 個）：同一次 forward 裡由 kpf_gdn（DeltaNet 的 S / conv）與 PLE 那組之後的複製寫到 eng_pf_mid（切開各自 forward 時每段都要多讀一次權重）。
 // exact（「分段 prefill == 一次 prefill」）：DeltaNet 的 chunk 與 kops 的 8 個一組都從段首算，段首是 64 的倍數時才維持
 // （GEMM、router、MoE 每列的結果跟 T 無關）。
@@ -99,6 +101,8 @@ struct eng_pf {
     // 第一次有圖片列又有 MTP 時配置 [tmax][D]
     sm_dbuf vb;
     bool vin; // 這段有圖片列（pf_mtp 給 hook 的 ve）
+    // 開關（檔頭；eng_pf_open 讀一次）
+    bool o_pk2;
 };
 
 #define pfail eng_fail
@@ -108,6 +112,7 @@ struct eng_pf {
 #define EK(x) do { int e_ = (x); if (e_) return pfail("%s:%d %s：%s", __FILE__, __LINE__, #x, cudaGetErrorString((cudaError_t)e_)); } while (0)
 
 static size_t al(size_t n) { return (n + 255) / 256 * 256; }
+static int envi(const char *k) { const char *v = getenv(k); return v ? atoi(v) : 0; }
 
 // ---------------------------------------------------------------- 設定
 static int cfg_tmax(void) {
@@ -264,6 +269,7 @@ bool eng_pf_open(eng *E) {
     if (cats(E, P, P->cat.dev) != cb) return pfail("prefill 權重複本：%s", cudaGetErrorString(cudaGetLastError()));
     CU(cudaMallocHost((void **)&P->tok_h, (size_t)(P->tmax + E_BMAX) * 4));
     CU(cudaMallocHost((void **)&P->pos_h, (size_t)(P->tmax / PF_G + E_BMAX) * 4));
+    P->o_pk2 = envi("SALMON_PF_PK2") > 0;
     CU(cudaEventCreate(&P->ev[0]));
     CU(cudaEventCreate(&P->ev[1]));
     fprintf(stderr, "[engine] prefill%s：tensor core GEMM + chunked DeltaNet，一段最多 %d 個 token；工作區 %.2f GB、權重複本 %.2f GB\n",
@@ -301,6 +307,16 @@ static bool gemm(eng *E, const kpf_q4a *a, const kpf_gw *w, float *y, int ldy, i
     if (w->sh && w->type == KQ_Q8_0 && kpf_q8pk_ok(a->T, w->N, w->K)) KF(kpf_q8pk_gemm(E->s, a, w->sh, w->N, y, ldy, mode, g, 0));
     else KF(kpf_q4_gemm(E->s, a, w->w, w->type, w->N, y, ldy, mode, g));
     return true;
+}
+
+// 同一份 activation 的兩個同形狀的 GEMM（STORE）。SALMON_PF_PK2：兩個都有預排複本時一次 launch（逐位元同分開做）
+static bool gemm2(eng *E, const kpf_q4a *a, const kpf_gw *w1, float *y1, const kpf_gw *w2, float *y2, int ldy) {
+    if (E->pf->o_pk2 && w1->sh && w2->sh && w1->type == KQ_Q8_0 && w2->type == KQ_Q8_0 && w1->N == w2->N && w1->K == w2->K &&
+        kpf_q8pk_ok(a->T, w1->N, w1->K)) {
+        KF(kpf_q8pk_gemm2(E->s, a, w1->sh, w2->sh, w1->N, y1, y2, ldy));
+        return true;
+    }
+    return gemm(E, a, w1, y1, ldy, KPF_GM_STORE, NULL) && gemm(E, a, w2, y2, ldy, KPF_GM_STORE, NULL);
 }
 
 // hyper-connection over T（同 eng_core.c 的 hc）：out 不是 NULL 時先套用延後的殘差。輸出 x（FP32）與給 GEMM 的
@@ -591,8 +607,8 @@ static bool encode(eng *E, pf_sq *q, int nq, int T) {
             // q8_test exp-qg 實測 gemm + prep + qsa 每個 T 都快 3–5%）。有圖片時 vision 的 prep 只吃 FP32
             bool qh = P->gg;
             for (int i = 0; i < nq && qh; i++) qh = !q[i].S->nimg;
-            if (!gemm(E, &a, &L->q, P->qg, E_QG, qh ? KPF_GM_F16 : KPF_GM_STORE, NULL) || !gemm(E, &a, &L->k, P->kk, 512, KPF_GM_STORE, NULL) ||
-                !gemm(E, &a, &L->v, P->vv, 512, KPF_GM_STORE, NULL))
+            if (!gemm(E, &a, &L->q, P->qg, E_QG, qh ? KPF_GM_F16 : KPF_GM_STORE, NULL) ||
+                !gemm2(E, &a, &L->k, P->kk, &L->v, P->vv, 512))
                 return false;
             if (P->gg) KF(kpf_bf_gemm(s, T, E_D, P->x, E_D, W->idx.p, E_IQK, P->iqk, E_IQK)); // GGUF：indexer BF16 [q 512 | k 128]，吃 FP32 的 x
             else if (!gemm(E, &a, &L->idx, P->iqk, E_IQK, KPF_GM_STORE, NULL)) return false;
@@ -641,7 +657,7 @@ static bool encode(eng *E, pf_sq *q, int nq, int T) {
         if (P->gg && !one && (L->sg.sh ? T > PF_SHGU_PK : T >= PF_SHGU)) KF(kpf_q8_shared_gu(s, &a, L->sg.w, L->su.w, T, E_D, E_FF, P->mw, P->qa2, &a3));
         else {
             const kpf_q4a *ag = one ? &a1 : &a;
-            if (!gemm(E, ag, &L->sg, P->shg, E_FF, KPF_GM_STORE, NULL) || !gemm(E, ag, &L->su, P->shu, E_FF, KPF_GM_STORE, NULL)) return false;
+            if (!gemm2(E, ag, &L->sg, P->shg, &L->su, P->shu, E_FF)) return false;
             // silu(g)·u → FWHT-128 → 量化（同 kops_silu_mul_fwht + kpf_q4_qa）；GGUF：不 FWHT（shared down 原始基底），
             // shg、shu 之後不再讀：讀完從 L2 丟掉（不寫回 DRAM）
             if (P->gg) KF(kpf_q8_qa_silu_dc1(s, T, E_FF, P->shg, P->shu, E_FF, P->qa2, &a3, one));

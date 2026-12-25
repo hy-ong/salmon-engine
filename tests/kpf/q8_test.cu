@@ -255,6 +255,32 @@ struct Shape { const char *name; int N, K; };
 
 // 一個矩陣（W：N 列 Q8_0 原始位元組）：Tmax 列的 activation，GPU 全部列 vs CPU 抽樣列逐位元；
 // 各 T（含小 T / 大 T 分支的邊界）× 各條強制路徑 × 段的起點，與 Tmax 一次做完的同一列逐位元；ACC / ROWS 模式
+// kpf_q8pk_gemm2（k 與 v、gate 與 up 一次 launch）：第二個權重 = W 的列轉一格；兩個輸出與各自的 kpf_q8pk_gemm 逐位元相同
+static void gemm2_case(const kpf_q4a &a, const std::vector<uint8_t> &W, int N, int K, int Tmax) {
+    const size_t rb = row_bytes(8, K);
+    std::vector<uint8_t> W2(W.begin(), W.begin() + (long)(rb * N));
+    std::rotate(W2.begin(), W2.begin() + (long)rb, W2.end());
+    DBuf<uint8_t> d1(rb * N), d2(rb * N), p1(kpf_q8pk_bytes(N, K)), p2(kpf_q8pk_bytes(N, K));
+    d1.up(W.data(), rb * N);
+    d2.up(W2);
+    KF(kpf_q8pk_pack(0, d1.p, N, K, p1.p));
+    KF(kpf_q8pk_pack(0, d2.p, N, K, p2.p));
+    for (int T : {1, 209, 1024, Tmax}) {
+        if (T > Tmax) continue;
+        const size_t n = (size_t)T * N;
+        DBuf<float> r1(n), r2(n), y1(n), y2(n);
+        kpf_q4a s = a;
+        s.T = T;
+        KF(kpf_q8pk_gemm(0, &s, p1.p, N, r1.p, N, KPF_GM_STORE, nullptr, 0));
+        KF(kpf_q8pk_gemm(0, &s, p2.p, N, r2.p, N, KPF_GM_STORE, nullptr, 0));
+        CK(cudaMemset(y1.p, 0xff, n * 4));
+        CK(cudaMemset(y2.p, 0xff, n * 4));
+        KF(kpf_q8pk_gemm2(0, &s, p1.p, p2.p, N, y1.p, y2.p, N));
+        CK(cudaDeviceSynchronize());
+        EXPECT(same_bits(r1.down(n).data(), y1.down(n).data(), n) && same_bits(r2.down(n).data(), y2.down(n).data(), n),
+               "gemm2 N %d K %d T %d %s：與分開做不同", N, K, T, a.q2 ? "兩片" : "單片");
+    }
+}
 static void gemm_case(const char *name, const std::vector<uint8_t> &W, int N, int K, int Tmax, std::mt19937 &rng, bool quick) {
     printf("[gemm] %s N %d K %d Tmax %d\n", name, N, K, Tmax);
     DBuf<uint8_t> dW(W.size());
@@ -375,6 +401,7 @@ static void gemm_case(const char *name, const std::vector<uint8_t> &W, int N, in
             }
         }
     }
+    if (N % 128 == 0 && K % 128 == 0 && N <= 640) gemm2_case(a, W, N, K, Tmax);
     // ACC / ROWS（ldy > N）
     {
         const int T = std::min(Tmax, 209), ldy = N + 6;
@@ -2297,6 +2324,7 @@ static void one_case(const char *name, const std::vector<uint8_t> &W, int N, int
         }
     }
     kpf_q4_gemm_path(0);
+    if (pk && K % 128 == 0 && N <= 640) gemm2_case(a, W, N, K, Tmax);
     // ACC / ROWS / F16（T 209、Tmax；kpf_q4_gemm 與 kpf_q8pk）：= 由 STORE 的結果在 host 算出（ACC：y + 原值；ROWS：y·g；F16：half_rn(y)）
     std::normal_distribution<float> nd(0.f, 1.f);
     std::vector<float> pre((size_t)Tmax * N), gv(Tmax);

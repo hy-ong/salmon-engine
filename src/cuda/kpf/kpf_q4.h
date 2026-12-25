@@ -53,6 +53,8 @@ int kpf_q8pk_pack(kpf_stream s, const void *W, int N, int K, void *pk);
 int kpf_q8pk_gemm(kpf_stream s, const kpf_q4a *a, const void *pk, int N, float *y, int ldy, int mode, const float *g, int variant);
 // variant 0 = 自動（主迴圈見 q8pk.cu）；kpf_q8pk_ok：這個形狀用複本比較快（否則呼叫端用 kpf_q4_gemm）
 int kpf_q8pk_ok(int T, int N, int K);
+// 兩個同形狀的複本（N、K 相同）吃同一份 activation、一次 launch：y1 = pk1 · a、y2 = pk2 · a（STORE；與各自呼叫逐位元相同）
+int kpf_q8pk_gemm2(kpf_stream s, const kpf_q4a *a, const void *pk1, const void *pk2, int N, float *y1, float *y2, int ldy);
 // routed expert（Strata 目錄定址，kq.h 的 kq_sxmoe；算式同 kq_sxmoe_gate_up → kq_sxmoe_fwht_down 的 KQ_ACC，activation 是兩片 int8，
 // 跟 decode 的 kq_sxmoe（KQ_QX_NS 片）不逐位元相同）：
 //   out [T][ldo] += Σ_k w10[t·topk + k] · W_dn[e]·FWHT(silu(g)·u / S_xd)，k 由小到大；e = ids[t·topk + k]（不在 [0, E) 的格子跳過）。
