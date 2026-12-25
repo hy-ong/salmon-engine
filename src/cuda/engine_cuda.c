@@ -958,7 +958,9 @@ static int gen_run1(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, co
     st->cached = start;
     S->used = ++e->clk;
     S->last = sm_now();
-    if (!eng_kv_reserve(E, S, (np + g->max_tokens + 24 < E->max_ctx ? np + g->max_tokens + 24 : E->max_ctx))) { note("kv"); return SM_FIN_ERROR; }
+    // KV 只配 prompt 的（加一點餘量，同 par_prefill_to1）：生成的部分由每次 forward（fwd_main）與裝置端的迴圈（eng_loop_launch）自己配。
+    // 以前這裡就配滿 max_tokens（32K 個 token 約 64 次 cudaMalloc、0.75 GB），多半用不到
+    if (!eng_kv_reserve(E, S, np + 2 * E_TMAX + 8 < E->max_ctx ? np + 2 * E_TMAX + 8 : E->max_ctx)) { note("kv"); return SM_FIN_ERROR; }
     if (D) { eng_df_begin(D, E, S, prompt, start, np, common); e->dfa = true; } // gen_run 收尾時 eng_df_end
     // prefill（pf_yield：每 PF 個 token 問一次，見 pf_next）
     int ck[24];
