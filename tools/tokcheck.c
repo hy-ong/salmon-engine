@@ -1,8 +1,9 @@
 // from v1.8.0 (tools/tokcheck.c, tag v1.8.0 = 7ca8eec).
-// tokenizer 對照：把檔案編碼成 token id（逗號分隔印出），並檢查解碼後是否還原原文
+// tokenizer 對照：把檔案編碼成 token id（逗號分隔印出），並檢查解碼後是否還原原文、多個執行緒同時編碼的結果是否與單獨編碼相同
 // 用法：build/tokcheck 檔案 [-q]（SALMON_TOK_GGUF=GGUF 檔或目錄，或 tokenizer.json 所在 / Strata 模型目錄，預設 models/qwen4-iq3s）
 // 比對模式 build/tokcheck --cmp GGUF檔 tokenizer.json [語料檔…]：GGUF metadata 的 tokenizer 對官方 tokenizer.json，
 //   比 vocab（每個 id 的位元組）、merges（逐條）、特殊 token（added_tokens 的 id 與 token_type）、語料的編碼結果；只報差異，不決定用哪個
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -143,6 +144,22 @@ static int cmp_main(int argc, char **argv) {
 #undef DIFF
 }
 
+// 多個執行緒共用一個剛開好的 tokenizer 同時編碼（serve 的連線執行緒沒有鎖）
+enum { NTHR = 8 };
+typedef struct {
+    const sm_tok *t;
+    const char *s;
+    size_t n;
+    int32_t *ids;
+    int cnt;
+} enc_arg;
+static void *enc_main(void *p) {
+    enc_arg *a = p;
+    a->ids = malloc(sizeof(int32_t) * (a->n + 1));
+    a->cnt = sm_tok_encode(a->t, a->s, a->n, a->ids, (int)a->n + 1);
+    return NULL;
+}
+
 int main(int argc, char **argv) {
     if (argc >= 4 && !strcmp(argv[1], "--cmp")) return cmp_main(argc, argv); // 比對模式
     if (argc < 2) { fprintf(stderr, "用法：%s 檔案 [-q]\n", argv[0]); return 2; }
@@ -159,19 +176,31 @@ int main(int argc, char **argv) {
     char *s = malloc((size_t)n + 1);
     if (fread(s, 1, (size_t)n, f) != (size_t)n) return 1;
     fclose(f);
+    enc_arg ea[NTHR]; // 先跑：tokenizer 第一次使用就是同時的
+    pthread_t th[NTHR];
+    for (int i = 0; i < NTHR; i++) {
+        ea[i] = (enc_arg){.t = t, .s = s, .n = (size_t)n};
+        if (pthread_create(&th[i], NULL, enc_main, &ea[i])) return 1;
+    }
+    for (int i = 0; i < NTHR; i++) pthread_join(th[i], NULL);
     t0 = sm_now();
     const int cnt = sm_tok_encode(t, s, (size_t)n, NULL, 0);
     int32_t *ids = malloc(sizeof(int32_t) * (size_t)(cnt + 1));
     sm_tok_encode(t, s, (size_t)n, ids, cnt);
     const double te = sm_now() - t0;
+    int par_same = 1;
+    for (int i = 0; i < NTHR; i++) {
+        par_same &= ea[i].cnt == cnt && !memcmp(ea[i].ids, ids, sizeof(int32_t) * (size_t)cnt);
+        free(ea[i].ids);
+    }
     char *back = malloc((size_t)cnt * 256 + 1);
     size_t bl = 0;
     for (int i = 0; i < cnt; i++) bl += (size_t)sm_tok_decode1(t, ids[i], back + bl);
     const int same = bl == (size_t)n && !memcmp(back, s, (size_t)n);
     if (argc < 3)
         for (int i = 0; i < cnt; i++) printf("%d%s", ids[i], i + 1 < cnt ? "," : "\n");
-    fprintf(stderr, "載入 %.2f 秒；%ld bytes → %d 個 token（%.1f ms，%.1f MB/s）；解碼還原：%s\n", tl, n, cnt, te * 1e3,
-            n / te / 1e6, same ? "相同" : "不同");
+    fprintf(stderr, "載入 %.2f 秒；%ld bytes → %d 個 token（%.1f ms，%.1f MB/s）；解碼還原：%s；%d 個執行緒同時編碼：%s\n", tl, n, cnt, te * 1e3,
+            n / te / 1e6, same ? "相同" : "不同", NTHR, par_same ? "相同" : "不同");
     sm_tok_close(t);
-    return 0;
+    return !par_same;
 }

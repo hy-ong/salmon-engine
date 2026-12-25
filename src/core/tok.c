@@ -33,6 +33,7 @@ struct sm_tok {
     size_t mhcap;
     int32_t byte_id[256]; // 單一 byte 的 token id
     uint8_t ch2byte[512]; // byte-level 字元（碼位 < 512）→ byte
+    uint32_t b2c[256];    // byte → byte-level 字元（碼位）
     special sp[64];
     int nsp;
     bool nfc; // 編碼前做 NFC（Qwen4 的 tiktoken tokenizer 不做）
@@ -176,13 +177,12 @@ static bool tok_index(sm_tok *t, char *err, size_t errlen) {
     memset(t->sh, 0xff, t->shcap * sizeof(int32_t));
     for (int i = 0; i < t->nvocab; i++)
         if (t->str[i]) str_put(t, i);
-    uint32_t b2c[256];
-    byte_map(b2c);
+    byte_map(t->b2c);
     for (int b = 0; b < 256; b++) {
         char o[4];
-        const int n = utf8_put(o, b2c[b]);
+        const int n = utf8_put(o, t->b2c[b]);
         t->byte_id[b] = str_find(t, o, n);
-        t->ch2byte[b2c[b]] = (uint8_t)b;
+        t->ch2byte[t->b2c[b]] = (uint8_t)b;
         if (t->byte_id[b] < 0) { snprintf(err, errlen, "vocab 缺少 byte %d", b); return false; }
     }
     return true;
@@ -734,16 +734,11 @@ static char *nfc(const uint8_t *s, size_t n, size_t *olen) {
 // 一段 bytes 做 BPE，寫到 out（cap 不夠時只計數）
 static int bpe(const sm_tok *t, const uint8_t *s, size_t n, int32_t *out, int cap, int pos) {
     // 整段剛好是一個 token：直接用（常見情況）
-    uint32_t b2c[256];
-    static uint32_t map_ready = 0;
-    static uint32_t b2c_s[256];
-    if (!map_ready) { byte_map(b2c_s); map_ready = 1; }
-    memcpy(b2c, b2c_s, sizeof b2c);
     {
         char tmp[1024];
         int m = 0;
         if (n * 2 < sizeof tmp) {
-            for (size_t i = 0; i < n; i++) m += utf8_put(tmp + m, b2c[s[i]]);
+            for (size_t i = 0; i < n; i++) m += utf8_put(tmp + m, t->b2c[s[i]]);
             const int32_t id = str_find(t, tmp, m);
             if (id >= 0) {
                 if (out && pos < cap) out[pos] = id;

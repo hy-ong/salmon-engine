@@ -57,9 +57,6 @@ static const char dashboard_html[] = { // GET /dashboard（與 /）：即時狀�
 };
 
 static const char *MODEL_DIR = "models/qwen4-ultra";
-static pthread_mutex_t tok_mu = PTHREAD_MUTEX_INITIALIZER; // --parallel：連線執行緒 tokenize、engine 執行緒 decode 共用 tokenizer
-static void tok_lock(void) { pthread_mutex_lock(&tok_mu); }
-static void tok_unlock(void) { pthread_mutex_unlock(&tok_mu); }
 static sm_engine *E;
 // engine 失敗的原因：logits 出現非有限值（NaN / inf）時 engine 已經把那個對話的狀態丟掉，重送會從頭算
 static const char NF_MSG[] = "non-finite logits (NaN/inf); conversation state discarded, retry the request";
@@ -509,9 +506,7 @@ static bool on_token(void *ctx, int32_t t) {
     }
     char buf[300];
     memcpy(buf, g->u8, (size_t)g->u8n);
-    tok_lock();
     int n = g->u8n + sm_tok_decode1(TK, t, buf + g->u8n);
-    tok_unlock();
     // 尾巴的不完整字元留到下次
     int cut = n, k = n - 1;
     while (k >= 0 && k >= n - 4 && ((unsigned char)buf[k] & 0xC0) == 0x80) k--;
@@ -790,9 +785,7 @@ static int vis_encode_prompt(const sbuf *prompt, int nimg, const int32_t *vid, c
     sm_tok_img *ti = malloc(sizeof(sm_tok_img) * (size_t)nimg);
     if (!ti) return -1;
     for (int k = 0; k < nimg; k++) ti[k] = (sm_tok_img){.vid = vid ? vid[k] : -1, .n = gh[k] * gw[k]};
-    tok_lock();
     const int n = sm_tok_encode_img(TK, prompt->p ? prompt->p : "", prompt->n, ti, nimg, ids, cap);
-    tok_unlock();
     for (int k = 0; r0 && k < nimg; k++) r0[k] = ti[k].r0;
     free(ti);
     return n;
@@ -987,11 +980,9 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
     int np = 0;
     int32_t *ids = NULL;
     if (!r.nimg) { // 純文字（與加入圖片之前完全相同）
-        tok_lock();
         np = sm_tok_encode(TK, prompt.p, prompt.n, NULL, 0);
         ids = np > 0 ? malloc(sizeof(int32_t) * (size_t)np) : NULL;
         if (ids) sm_tok_encode(TK, prompt.p, prompt.n, ids, np);
-        tok_unlock();
     } else if (!vis_begin(j, c, &r, &prompt, &np, &ids)) { // 圖片（錯誤已回應）
         sb_free(&prompt);
         chat_free(&r);
@@ -1069,7 +1060,6 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
             size_t acc = 0;
             char tb[300];
             int k = 0;
-            tok_lock();
             for (int i = 0; i < np && k < no; i++) {
                 // 圖片的虛擬 id（負數）在拿掉標記的文字裡是一個 "<|image_pad|>"（13 個位元組）：算在每張圖的第一個 id
                 const size_t l = ids[i] < 0 ? (i && ids[i - 1] == ids[i] ? 0 : 13) : (size_t)sm_tok_decode1(TK, ids[i], tb);
@@ -1079,7 +1069,6 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
                 }
                 acc += l;
             }
-            tok_unlock();
         }
         for (int i = 0, ns = lead_sys_turns(&r); i < np && npersist < PERSIST_MAX; i++)
             if (ids[i] == IM_END && !--ns) {
@@ -3122,9 +3111,7 @@ static void handle_count(conn *c, const char *body, size_t blen) {
     log_prompt(&prompt);
     int np;
     if (!r.nimg) {
-        tok_lock(); // engine 執行緒同時在 decode（tokenizer 有共用的快取）
         np = sm_tok_encode(TK, prompt.p, prompt.n, NULL, 0);
-        tok_unlock();
     } else { // 圖片：每張 N + 2 個（N 由檔頭算，不必解碼像素）
         const int n = r.nimg;
         uint8_t **bytes = calloc((size_t)n, sizeof *bytes);

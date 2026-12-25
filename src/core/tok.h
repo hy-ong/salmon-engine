@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// 開好之後只讀：encode / decode 可以在多個執行緒同時呼叫，不用鎖
 typedef struct sm_tok sm_tok;
 
 sm_tok *sm_tok_open(const char *model_dir, char *err, size_t errlen);
