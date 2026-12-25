@@ -1,6 +1,7 @@
 // kops：Gated DeltaNet 的 decode（同 v1.8.0 kernels/gdn_decode.metal 的 gdn_fstep 與 dn_proj.metal 的收尾：
 // conv + SiLU、衰減 / β、q / k 正規化、遞迴、gated RMSNorm）。head 順序是 HF 的（Strata 檔）：value head h → key head h / (VH / KH) = h >> 1。
 #include "common.cuh"
+#include <stdio.h>
 #include <stdlib.h>
 
 namespace kops {
@@ -13,7 +14,8 @@ static_assert(VH % KH == 0 && DV == 128, "GDN 形狀");
 //   0 = 每個 kernel 一進來就 wait、不提早放行（預設）
 //   1 = k_gdn_in* 在自己的 wait 之後就放行 k_gdn_step*；k_gdn_step* 在 wait 之前先讀狀態並重放待重放的步數
 //   2 = 1，再加上 k_gdn_step* 在自己的 wait 之後就放行下一個 kernel
-// 1 的前提：k_gdn_step* 的前一個 kernel 不寫這一層的狀態 S、pend、sp、sq（引擎與測試裡都是同一層的 k_gdn_in*，只寫 conv、cv、gab）。
+// 1 的前提：k_gdn_step* 的前一個 kernel 不寫這一層的狀態 S、pend、sp、sq。k_gdn_in* 只寫 conv、cv、gab，所以只有緊接在同一條 stream 的
+// k_gdn_in* 後面時才成立（引擎都是；測試有連續送 k_gdn_step* 的）：gdn_ep_step 檢查，不是就用 0 並印一行。
 // 更早的 kernel 在 k_gdn_in* 的 wait 時都已完成（先 wait 才放行），所以 wait 之前讀到的是上一個 forward 寫完的值。寫入一律在 wait 之後。
 // 2 的前提：下一個 kernel 在自己的 wait 之前不讀 gy / yq（out_proj 的 kq_gemm_qx 只先讀權重；下一個 slot 的 k_gdn_in 先 wait）
 __device__ __forceinline__ void gdep_trigger() {
@@ -29,6 +31,16 @@ static int gdn_ep() {
         v = v < 0 ? 0 : v > 2 ? 2 : v;
     }
     return g_pdl ? v : 0;
+}
+static kops_stream g_in; // 上一個 gdn 的 kernel 是送到這條 stream 的 k_gdn_in*（NULL = 不是）
+static int gdn_ep_step(kops_stream s) { // k_gdn_step* 用幾
+    const bool in = g_in && g_in == s;
+    g_in = nullptr;
+    if (!gdn_ep() || in) return gdn_ep();
+    static bool said = false;
+    if (!said) fprintf(stderr, "[kops] SALMON_GDN_PDL=%d：k_gdn_step 前面不是 k_gdn_in，照 0 送（等前一個 kernel 做完才讀狀態）\n", gdn_ep());
+    said = true;
+    return 0;
 }
 
 // ---------------------------------------------------------------- conv1d + SiLU、la / β。一個執行緒一個通道（最後 VH 個執行緒做 a / b）
@@ -332,15 +344,16 @@ __global__ void k_gdn_lz_adv_ms(int ns, const kops_seq *sq, int k) {
 
 using namespace kops;
 
-// EP 是樣板參數：依 gdn_ep() 選一份
+// k_gdn_step* 的 EP 是樣板參數：依 gdn_ep_step(s) 選一份（一次呼叫只能用一次）
 #define GDN_EP_SWITCH(F)                                                                                                          \
-    switch (gdn_ep()) {                                                                                                           \
+    switch (gdn_ep_step(s)) {                                                                                                     \
     case 0: F(0) case 1: F(1) default: F(2)                                                                                       \
     }
 
 extern "C" int kops_gdn_in(kops_stream s, int nb, const float *qkv, const float *a, const float *b, int ldab, kops_w conv_w, float *conv_st,
                            const float *A_neg, kops_w dt_bias, float *cv, float *gab, const kops_spec *sp, float *pend, int defer) {
     if ((sp || defer) && !pend) return (int)cudaErrorInvalidValue;
+    g_in = s;
 #define G(NB, EP) launch(s, dim3((C + VH + 255) / 256), dim3(256), 0, k_gdn_in<NB, EP>, qkv, a, b, ldab, conv_w, conv_st, A_neg, dt_bias, cv, gab, sp, pend, defer)
 #define F(NB) (gdn_ep() ? G(NB, true) : G(NB, false))
     KOPS_NB_SWITCH(nb, F)
@@ -366,6 +379,7 @@ extern "C" int kops_gdn_step(kops_stream s, int nb, const float *cv, const float
 extern "C" int kops_gdn_in_ms(kops_stream s, int ns, const kops_seq *sq, int li, const float *qkv, const float *a, const float *b, int ldab,
                               kops_w conv_w, const float *A_neg, kops_w dt_bias, float *cv, float *gab) {
     if (ns < 1 || ns > 65535) return (int)cudaErrorInvalidValue;
+    g_in = s;
     return launch(s, dim3((C + VH + 255) / 256, ns), dim3(256), 0, gdn_ep() ? k_gdn_in_ms<true> : k_gdn_in_ms<false>, sq, li, qkv, a, b, ldab, conv_w, A_neg,
                   dt_bias, cv, gab);
 }
@@ -385,6 +399,7 @@ extern "C" int kops_gdn_step_ms(kops_stream s, int ns, const kops_seq *sq, int l
 extern "C" int kops_gdn_in_vms(kops_stream s, int ns, int nmax, const kops_seq *sq, int li, const float *qkv, const float *a, const float *b, int ldab,
                                kops_w conv_w, const float *A_neg, kops_w dt_bias, float *cv, float *gab) {
     if (ns < 1 || ns > 65535) return (int)cudaErrorInvalidValue;
+    g_in = s;
 #define G(NB, EP) launch(s, dim3((C + VH + 255) / 256, ns), dim3(256), 0, k_gdn_in_vms<NB, EP>, sq, li, qkv, a, b, ldab, conv_w, A_neg, dt_bias, cv, gab)
 #define F(NB) (gdn_ep() ? G(NB, true) : G(NB, false))
     KOPS_NB_SWITCH(nmax, F)
