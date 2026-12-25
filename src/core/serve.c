@@ -1581,6 +1581,18 @@ static double pf_seg_ms; // 上一段分段 prefill 實際花的時間（ms）
 static double pf_last;   // 上一段分段 prefill（pf_chunk 或連續批次的 pfstep）結束的時間：兩段之間至少隔 pf_gap_ms
 static void st_live(job *j); // /status：生成中的 token 數即時更新（下面）
 static double pf_gap_ms(void) { return pf_seg_ms > DEC_MIN_MS ? pf_seg_ms : DEC_MIN_MS; } // 兩段 prefill 之間至少讓生成跑多久
+static job *vw[SM_PAR_MAX]; // 等圖片編碼的請求（engine 執行緒；已經離開佇列、還沒選 slot）
+static int nvw;
+// 單獨跑的途中推進圖片編碼（encoder 只在 poll 時送出下一段，每次最多排兩段；沒有做完的段時只是查一次 event）。
+// 回傳 true = 有請求的圖片都好了或失敗了：要讓出，par_loop 才能收進來 / 回報。以前單獨跑時不推進也不讓出，圖片請求要等別人整個生成完
+static bool vw_step(void) {
+    bool ready = false;
+    for (int i = 0; i < nvw; i++) {
+        int code = 0;
+        ready |= vis_step(vw[i], &code) != 0; // 失敗的：par_loop 再呼叫一次會得到同樣的錯誤，在那裡結束請求
+    }
+    return ready;
+}
 static bool solo_cb(void *ctx, int32_t t) { // 要讓出時只設 yield：這一輪的 token 送完才停（模型狀態停在最後一個 token 之前）
     job *j = ctx;
     if (!j->got && !j->st.prompt) j->t1st = sm_now();
@@ -1589,19 +1601,21 @@ static bool solo_cb(void *ctx, int32_t t) { // 要讓出時只設 yield：這一
     // 思考到上限：馬上停（同 serial_cb、一起 decode 的 par_emit）。以前是「這一輪送完才停」：推測解碼一輪接受的其餘 token 也送出，
     // 思考超過上限、收尾插入的位置與單獨跑不同（cache_fuzz：開頭相同、第 100 個字元左右開始不同）
     if (j->g.wrap) return false;
+    const bool vrdy = vw_step();
     const double ms = (sm_now() - seg_t0) * 1e3;
-    if (!j->yflag && ms >= MIN_SLICE_MS && ((par_others && ms > (par_pfwait ? pf_gap_ms() : SLICE_MS)) || q_admit())) j->yflag = true;
+    if (!j->yflag && ms >= MIN_SLICE_MS && ((par_others && ms > (par_pfwait ? pf_gap_ms() : SLICE_MS)) || vrdy || q_admit())) j->yflag = true;
     st_live(j);
     return true;
 }
 static double ema(double o, double x, double w) { return o > 0 ? (1 - w) * o + w * x : x; }
 static void pf_rate_note(int n, double ms) { if (n >= 256 && ms > 1) pf_rate = ema(pf_rate, n / ms, 0.3); } // n 個 token 花了 ms
-// 單獨跑的長 prompt：每段 prefill 之間，用戶端斷線就停；有進得來的新請求（且這段至少跑了 MIN_SLICE_MS）就讓出。
+// 單獨跑的長 prompt：每段 prefill 之間，用戶端斷線就停；有進得來的新請求、或等圖片的請求編好了（且這段至少跑了 MIN_SLICE_MS）就讓出。
 // 讓出時 engine 在段界記快照（st->pf_done），之後接著算；取消的請求重試時也從這裡接續
 static bool solo_pfy(void *ctx) {
     job *j = ctx;
     if (conn_dead(j->c)) return true;
-    return (sm_now() - seg_t0) * 1e3 >= MIN_SLICE_MS && q_admit();
+    const bool vrdy = vw_step();
+    return (sm_now() - seg_t0) * 1e3 >= MIN_SLICE_MS && (vrdy || q_admit());
 }
 // 推測解碼跑一段（到結束、有新請求、或時間片用完）。回傳 true = 還沒結束（狀態留在 slot，下次從 prompt + 已生成接續）
 // *ng = 這一段生成了幾個 token、*pf = 其中花在 prefill 的 ms（呼叫端量輪流速度用；j 結束後就不能再碰，所以從這裡帶出來）
@@ -2723,8 +2737,6 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
     respond(c, 200, "application/json", o.p, o.n);
     sb_free(&o);
 }
-static job *vw[SM_PAR_MAX]; // 等圖片編碼的請求（engine 執行緒；已經離開佇列、還沒選 slot）
-static int nvw;
 static void *par_loop(void *arg) {
     (void)arg;
     job *act[SM_PAR_MAX];
@@ -2778,7 +2790,7 @@ static void *par_loop(void *arg) {
             if (!q_head) q_tail = NULL;
         }
         pthread_mutex_unlock(&q_mu);
-        { // 帶圖片的請求先編碼（每圈推進一點，別人照常 decode / prefill）；都好了才選 slot、開始 prefill
+        { // 帶圖片的請求先編碼（每圈推進一點，別人照常 decode / prefill；單獨跑的途中由 vw_step 推進）；都好了才選 slot、開始 prefill
             job *in[2 * SM_PAR_MAX];
             int nin = 0, keep = 0;
             for (int i = 0; i < nvw; i++) in[nin++] = vw[i];
