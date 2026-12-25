@@ -12,6 +12,7 @@
 //   kpf_gemm.h  FP16 tensor core GEMM（權重在 kernel 內解碼；另有 INT8 / FP8 / FP4 activation 與影子權重）
 //   kpf_gdn.h   chunked Gated DeltaNet（WY、chunk 64、tensor core），含 conv1d / 衰減 / β over T
 //   kpf_q4.h    Qwen4（Strata Ultra）：S_K 權重的精確 INT8 GEMM、routed expert、HC、PLE、router、QSA attention
+//   kpf_ms.h    多序列 prefill 一次 launch 做所有序列（PLE、rope、QSA 的序列表版；用的人自己 include）
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
