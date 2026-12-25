@@ -127,6 +127,11 @@ struct eng_mtp4 {
     int g1_sid;
     unsigned g1_gen;
     bool g1_vis; // capture 時 slot 有圖（attn_prep 走 _v）
+    // 並發的一輪（B ≥ 2；SALMON_GRAPH_MTP）：[B][有沒有 vision 的 slot]。round_enc 的 sq 路徑只用 B、sqv 與固定位址的緩衝區，
+    // 各 slot 的 KV、位置、第 j 列都從 graph 外上傳的表（sq_d、rt_d）與裝置上的 jn 讀，所以不分 slot
+    cudaGraphExec_t gb[WR + 1][2];
+    long long gb_hit, gb_cap;
+    double gb_ms; // 擷取 + instantiate 合計
     // GGUF（gg）：Q8_0 矩陣、kq_gemm 的工作區（gws，第一次用前清 0：整塊 wsb 開啟時清 0）、量化好的 activation（kq_qx）：
     // qxg = x（HR 列，kops_hcb 寫）、qay = attention 輸出（WR 列，K = E_AY，kops_attn 寫）、qsh = silu(g)·u（WR 列，K = E_FF）
     bool gg;
@@ -231,6 +236,8 @@ void eng_mtp4_reset(eng_mtp4 *M, int sid) {
 void eng_mtp4_close(eng_mtp4 *M) {
     if (!M) return;
     if (M->g1) cudaGraphExecDestroy(M->g1);
+    for (int i = 0; i <= WR; i++)
+        for (int v = 0; v < 2; v++) if (M->gb[i][v]) cudaGraphExecDestroy(M->gb[i][v]);
     if (M->rep_h) cudaFreeHost(M->rep_h);
     if (M->rt_h) cudaFreeHost(M->rt_h);
     if (M->sq_h) cudaFreeHost(M->sq_h);
@@ -894,6 +901,31 @@ static bool capture1(eng_mtp4 *M, eng *E, eng_slot *const *sv, cudaGraph_t *out)
     return true;
 }
 
+// 並發一輪（B ≥ 2，表已上傳）走 graph：這個 (B, sqv) 第一次用時擷取
+static bool round_graph(eng_mtp4 *M, eng *E, int B, eng_slot *const *sv, const kops_seq *sq) {
+    cudaGraphExec_t *G = &M->gb[B][M->sqv];
+    if (*G) M->gb_hit++;
+    else {
+        const double t0 = sm_now();
+        CU(cudaStreamBeginCapture(E->s, cudaStreamCaptureModeThreadLocal));
+        const bool ok = round_enc(M, E, B, sv, sq, M->K);
+        cudaGraph_t g = NULL;
+        const cudaError_t ce = cudaStreamEndCapture(E->s, &g);
+        if (!ok) { if (g) cudaGraphDestroy(g); cudaGetLastError(); return false; }
+        if (ce != cudaSuccess) return fail("MTP capture（B = %d）：%s", B, cudaGetErrorString(ce));
+        const cudaError_t ie = cudaGraphInstantiate(G, g, 0);
+        cudaGraphDestroy(g);
+        if (ie != cudaSuccess) { *G = NULL; return fail("MTP graph（B = %d）：%s", B, cudaGetErrorString(ie)); }
+        M->gb_cap++;
+        M->gb_ms += (sm_now() - t0) * 1e3;
+    }
+    CU(cudaGraphLaunch(*G, E->s));
+    return true;
+}
+void eng_mtp4_prof(const eng_mtp4 *M) {
+    fprintf(stderr, "[graph] 並發猜測：重用 %lld、擷取 %lld（平均 %.2f ms）\n", M->gb_hit, M->gb_cap, M->gb_cap ? M->gb_ms / M->gb_cap : 0.);
+}
+
 bool eng_mtp4_round(eng_mtp4 *M, eng *E, int B, eng_slot *const *sv, const mtp4_row *rows) {
     if (B < 1 || B > WR) return fail("MTP：B = %d", B);
     for (int i = 0; i < B; i++) {
@@ -907,13 +939,14 @@ bool eng_mtp4_round(eng_mtp4 *M, eng *E, int B, eng_slot *const *sv, const mtp4_
         M->sl[sid].last_pos = -1; // 位置 p0 + j 的 KV 這輪寫（下一段的起點是 p0 + j + 1，不必再補）
     }
     CU(cudaMemcpyAsync(M->rt_d, M->rt_h, sizeof(int32_t) * 2 * (size_t)B, cudaMemcpyHostToDevice, E->s));
-    if (B > 1) { // 並發：不用 graph（每輪的 slot 組合都不同）
+    static int ng = -1, gm = -1;
+    if (ng < 0) ng = !(getenv("SALMON_NO_GRAPH") && atoi(getenv("SALMON_NO_GRAPH")));
+    if (gm < 0) gm = getenv("SALMON_GRAPH_MTP") && atoi(getenv("SALMON_GRAPH_MTP"));
+    if (B > 1) { // 並發：預設直接送 kernel
         const kops_seq *sq = seq_tab(M, E, B, sv, M->posk);
-        return sq && round_enc(M, E, B, sv, sq, M->K);
+        return sq && (ng && gm ? round_graph(M, E, B, sv, sq) : round_enc(M, E, B, sv, sq, M->K));
     }
     const int sid = sv[0]->id;
-    static int ng = -1;
-    if (ng < 0) ng = !(getenv("SALMON_NO_GRAPH") && atoi(getenv("SALMON_NO_GRAPH")));
     if (!ng) return round_enc(M, E, 1, sv, NULL, M->K);
     const bool vis = sv[0]->nimg > 0;
     if (M->g1 && (M->g1_sid != sid || M->g1_gen != M->sl[sid].gen || M->g1_vis != vis)) { cudaGraphExecDestroy(M->g1); M->g1 = NULL; }

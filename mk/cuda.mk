@@ -9,6 +9,11 @@ CFLAGS  ?= -O2
 CFLAGS  += -std=$(CSTD) -Wall -Wextra -fopenmp -D_GNU_SOURCE -Isrc -Isrc/core -Isrc/plat -Isrc/plat/linux -Isrc/cuda -Itools -I$(BUILD) -I$(CUDA)/include
 NVFLAGS ?= -O3 -lineinfo
 NVFLAGS += -std=c++17 -arch=$(ARCH) -Isrc -Isrc/core -Isrc/cuda -Xcompiler -Wall
+# 一次 forward 最多幾列（預設 72，見 kops.h 的 SM_BMAX）。改了要用另一個 BUILD 目錄（物件檔不會因為它重編）：make BMAX=128 BUILD=build-b128
+ifdef BMAX
+CFLAGS  += -DSM_BMAX=$(BMAX)
+NVFLAGS += -DSM_BMAX=$(BMAX)
+endif
 LDLIBS  := -fopenmp -L$(CUDA)/lib64 -lcudart_static -lstdc++ -ldl -lrt -lpthread -lm -lzstd
 LDCPU   := -fopenmp -ldl -lpthread -lm -lzstd
 # vision 的 JPEG 解碼：系統的 libjpeg-turbo（libjpeg.so.8；標頭在 src/third_party/libjpeg-turbo）。用到的目標才檢查，

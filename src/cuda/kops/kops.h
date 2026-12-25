@@ -40,6 +40,10 @@ typedef struct {
     float *xs;
 } kops_qx;
 
+// 一次 forward 最多幾列（decode、並發 MTP 的驗證）：編譯時決定（make BMAX=128；kq.h、kops.h 同一個巨集），kernel 的靜態暫存與引擎的工作區依它配置
+#ifndef SM_BMAX
+#define SM_BMAX 72
+#endif
 #ifndef KOPS_ATT_NCH_
 #define KOPS_ATT_NCH_ 64
 #endif
@@ -149,7 +153,7 @@ int kops_hc_mix(kops_stream s, int nb, const float *hn, const float *u, float *x
 // nb ≤ 2 是 2 個 kernel，其餘 4 個（每個 (token, 流) 的 rot 只算一次，權重只讀一次）；兩種的每個 token 運算與加總順序相同。
 // 數值與通用路徑差在 GEMV / 平方和的加總順序；每個 token 的結果與 nb 無關（任何 nb 都與 nb = 1 逐位元相同）。
 // 用模組內的靜態暫存與計數器：同時只能在一條 stream 上跑。
-enum { KOPS_HCF_NBMAX = 72 };
+enum { KOPS_HCF_NBMAX = SM_BMAX };
 int kops_hcf(kops_stream s, int nb, float *h, const float *out, const float *inj, const float *norm, const void *down, const void *inject,
              const void *up, float *inj_out, float *x, float *xr, const kops_qx *xq);
 // BF16 權重的融合版（hc_bf16.cu；GGUF 的 hc_*_down_inject [LR + HC][HCD]、hc_*_up [HCD][LR]、output_hc_down [LR][HCD]，原始基底、沒有 FWHT）。
@@ -157,7 +161,7 @@ int kops_hcf(kops_stream s, int nb, float *h, const float *out, const float *inj
 // GGUF 的 down_inject 直接傳 down = 起點、inject = 起點 + LR·HCD（零複製）；mixer：inject = NULL（inj_out 不寫）。nb ≤ KOPS_HCB_NBMAX，
 // nb ≤ 2 是 2 個 kernel，其餘 4 個；每個 token 的運算與加總順序固定（見 hc_bf16.cu 開頭的數值定義），任何 nb 都與 nb = 1 逐位元相同。
 // FP32 CUDA core、BF16 權重原值（不轉換成其他格式）。用模組內的靜態暫存與計數器：同時只能在一條 stream 上跑
-enum { KOPS_HCB_NBMAX = 72 };
+enum { KOPS_HCB_NBMAX = SM_BMAX };
 int kops_hcb(kops_stream s, int nb, float *h, const float *out, const float *inj, const float *norm, const uint16_t *down,
              const uint16_t *inject, const uint16_t *up, float *inj_out, float *x, const kops_qx *xq);
 
