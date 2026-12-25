@@ -11,12 +11,14 @@
 #include "plat.h"
 #include "qwc_io.h"
 #include "sched_calc.h"
+#include <dirent.h>
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <utime.h>
@@ -1180,8 +1182,33 @@ int sm_engine_generate_ex(sm_engine *e, const int32_t *prompt, int np, const sm_
     return gen_run(e, cur(e), prompt, np, g, cb, ctx, st);
 }
 
+// 上次寫到一半就結束的暫存檔（dc_write 的 <雜湊>_<指紋>_<長度>.qwc.tmp）：不算進快取的上限，也沒有別人會刪。10 秒內
+// 還在寫的不動：可能是共用這個目錄的另一個程式
+static void dc_tmp_clean(const char *dir) {
+    DIR *d = opendir(dir);
+    int n = 0;
+    double sz = 0;
+    for (struct dirent *t; d && (t = readdir(d));) {
+        unsigned long long h;
+        unsigned fp;
+        int len;
+        char want[64], p[1400];
+        if (sscanf(t->d_name, "%16llx_%8x_%d.qwc.tmp", &h, &fp, &len) != 3) continue;
+        snprintf(want, sizeof want, "%016llx_%08x_%d.qwc.tmp", h, fp, len);
+        if (strcmp(t->d_name, want)) continue;
+        snprintf(p, sizeof p, "%s/%s", dir, t->d_name);
+        struct stat st;
+        if (stat(p, &st) || time(NULL) - st.st_mtime < 10 || unlink(p)) continue;
+        n++;
+        sz += (double)st.st_size;
+    }
+    if (d) closedir(d);
+    if (n) fprintf(stderr, "[ssd] 刪掉上次沒寫完的暫存檔 %d 個（%.2f GB）\n", n, sz / 1e9);
+}
 void sm_engine_set_cache_dir(sm_engine *e, const char *dir) {
-    if (e) cache_dir_set(e->cache_dir, sizeof e->cache_dir, dir);
+    if (!e) return;
+    cache_dir_set(e->cache_dir, sizeof e->cache_dir, dir);
+    if (e->cache_dir[0]) dc_tmp_clean(e->cache_dir);
 }
 
 // ================================================================ 並發
