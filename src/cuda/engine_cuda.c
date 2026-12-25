@@ -732,6 +732,7 @@ static const char *dc_read(sm_engine *e, eng_slot *S, const int32_t *prompt, int
     else if (memcmp(tk, prompt, (size_t)len * 4)) why = "token 與 prompt 不同（雜湊碰撞）";
     else if (hd->magic[3] != '5' && !qwc_img_same(b + fix, (size_t)got - fix, S, len)) why = "圖片表不同";
     else if (!eng_kv_own(E, S, 0, len)) why = "配置 KV 失敗";
+    else if (!eng_spec_drop(E, S)) why = "清掉待重放的步數失敗"; // 狀態整個換掉；清除排在 E->s，下面的同步等它做完
     else if (cudaStreamSynchronize(E->s) != cudaSuccess) why = "CUDA 同步失敗"; // 讀檔走自己的 stream：還在用 S 的 kernel 與複製先做完
     else {
         const int np = len / KOPS_KV_PAGE;

@@ -146,7 +146,7 @@ static void job_op(const kvis_job *j, int st, int &rows, int &gran, double &ms) 
     case 0: case 5: rows = Np, gran = 8, ms = 4.1e-5; return;
     case 1: return gm(Np, 3 * KVIS_D, KVIS_D);
     case 2: rows = Np, gran = 8, ms = 1.6e-4; return;
-    case 3: rows = (Np + ATTN_QT - 1) / ATTN_QT, gran = attention_wave_qt(), ms = 12.0 * ATTN_QT * KVIS_HD * KVIS_HEADS / 81e9 * Np; return;
+    case 3: rows = (Np + attn_qt() - 1) / attn_qt(), gran = attention_wave_qt(), ms = 12.0 * attn_qt() * KVIS_HD * KVIS_HEADS / 81e9 * Np; return;
     case 4: return gm(Np, KVIS_D, KVIS_D);
     case 6: return gm(Np, KVIS_FF, KVIS_D);
     default: return gm(Np, KVIS_D, KVIS_FF);

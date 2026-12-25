@@ -578,6 +578,7 @@ static void vf_ctx(sm_engine *e, const char *name, const int32_t *ids, int n) {
         if (!(lg = sm_engine_step(e, g[k], NULL))) { printf("step 失敗\n"); FAILS++; return; }
         memcpy(R + (size_t)k * V, lg, (size_t)V * 4);
         g[k + 1] = argmax(lg);
+        if (!eng_spec_commit(E, S)) { printf("重放失敗：%s\n", eng_err()); FAILS++; return; } // SALMON_GDN_LAZY > 1：累積的步數先寫回再比
         Sr[k] = st_copy(S);
     }
     printf("### %s（%d 個 token）\n| nb | 驗證的 logits 列（過門檻 / 比較，逐位元） | KL 最大 | 接受 j、下一個 token 正確 | 接受後的狀態（逐位元 / 比較，max |Δ|） | 之後的 logits 列（過門檻 / 比較，逐位元） |\n|---|---|---|---|---|---|\n", name, n);

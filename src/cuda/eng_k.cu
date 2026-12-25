@@ -131,10 +131,13 @@ __global__ void __launch_bounds__(256) k_replay_ple(const int32_t *sp, float *st
     }
     for (int q = 0; q < 9; q++) st[q * HCD + c] = cs[q];
 }
+extern "C" int eng_spec_replay_S(eng_stream s, const int32_t *sp, float *S, const float *gdn_pend) {
+    return launch(s, dim3(rp::VH, rp::NL), dim3(256), k_replay_S, sp, S, gdn_pend);
+}
 extern "C" int eng_spec_replay(eng_stream s, const int32_t *sp, float *S, float *conv, float *plest, const float *gdn_pend, const float *conv_pend,
                                const float *ple_pend) {
     using namespace rp;
-    int e = launch(s, dim3(VH, NL), dim3(256), k_replay_S, sp, S, gdn_pend);
+    int e = eng_spec_replay_S(s, sp, S, gdn_pend);
     if (!e) e = launch(s, dim3(C / 256, NL), dim3(256), k_replay_conv, sp, conv, conv_pend);
     if (!e) e = launch(s, dim3(HCD / 256), dim3(256), k_replay_ple, sp, plest, ple_pend);
     return e;
