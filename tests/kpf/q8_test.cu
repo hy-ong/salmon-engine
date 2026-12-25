@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include <vector>
 #include "kpf.h"
+#include "kpf_ms.h"
 
 #define CK(x)                                                                                                                          \
     do {                                                                                                                               \
@@ -1541,6 +1542,122 @@ static void prod_qsa(int T, int P0, std::mt19937 &rng) {
         EXPECT(one_same(a4, a3), "qsa 單片 T %d：切點 %d 與一次做完不同", T, c);
     }
 }
+// kpf_ms.h：幾個序列（起點、長度不同，跨過 2048 的稀疏界線）一次 launch 與逐序列呼叫逐位元相同（查表、rope、PLE 與檢查點、KV、iq、QSA）
+static void prod_ms(std::mt19937 &rng) {
+    constexpr int NQ = 5, CAP = 8192, SMAX = CAP / 4;
+    const int n[NQ] = {209, 1, 700, 77, 130}, p0[NQ] = {0, 5, 1700, 2046, 6001};
+    int r0[NQ], T = 0;
+    for (int i = 0; i < NQ; i++) r0[i] = T, T += n[i];
+    std::normal_distribution<float> nd(0.f, 1.f);
+    auto rnd = [&](size_t k, float sc) {
+        std::vector<float> v(k);
+        for (auto &x : v) x = nd(rng) * sc;
+        return v;
+    };
+    auto up = [&](DBuf<float> &d, float sc) { d.up(rnd(d.n, sc)); };
+    // 每個序列一份 KV（隨機內容），兩份複本
+    const int np = CAP / 64;
+    const size_t kvb = (size_t)NQ * np * KOPS_KV_LBYTES;
+    DBuf<uint16_t> kvA(kvb / 2), kvB(kvb / 2);
+    {
+        std::vector<uint16_t> v(kvb / 2);
+        for (auto &x : v) x = __half_as_ushort(__float2half_rn(nd(rng) * 0.5f));
+        kvA.up(v), kvB.up(v);
+    }
+    DBuf<uint64_t> ptA((size_t)NQ * np), ptB((size_t)NQ * np);
+    {
+        std::vector<uint64_t> a(ptA.n), b(ptB.n);
+        for (size_t i = 0; i < a.size(); i++) a[i] = (uint64_t)(uintptr_t)kvA.p + i * KOPS_KV_LBYTES, b[i] = (uint64_t)(uintptr_t)kvB.p + i * KOPS_KV_LBYTES;
+        ptA.up(a), ptB.up(b);
+    }
+    // token 歷史（混一些 eos）、查表的小表、位置
+    DBuf<int32_t> hist((size_t)NQ * (CAP + 2)), pos(NQ);
+    {
+        std::vector<int32_t> h(hist.n);
+        for (auto &x : h) x = rng() % 17 == 0 ? 248044 : (int32_t)(rng() % 248000);
+        hist.up(h);
+        pos.up(p0, NQ);
+    }
+    kops_ple_tab tab = {};
+    const uint64_t rows = 16 * 1009;
+    const std::vector<uint8_t> tv = rnd_q8((long)rows, 128, rng);
+    DBuf<uint8_t> dtab(tv.size());
+    dtab.up(tv);
+    tab.tab = dtab.p, tab.nrows = rows, tab.eos = 248044, tab.fmt = KOPS_Q8_0, tab.dim = 128;
+    tab.mult[0] = 1000003, tab.mult[1] = 998244353, tab.mult[2] = 19260817;
+    for (int h = 0; h < 16; h++) tab.off[h] = h * 1009, tab.size[h] = 1009;
+    DBuf<float> h0((size_t)T * KOPS_HCD), key((size_t)T * KOPS_HCD), val((size_t)T * KOPS_D), w1(KOPS_HCD), cw(KOPS_HCD * 4), st0((size_t)NQ * 9 * KOPS_HCD);
+    up(h0, 1.f), up(key, 1.f), up(val, 1.f), up(w1, 1.f), up(cw, 0.3f), up(st0, 0.5f);
+    DBuf<float> kk((size_t)T * 512), vv((size_t)T * 512), iqk((size_t)T * 640), kn(256);
+    up(kk, 1.f), up(vv, 1.f), up(iqk, 1.f), up(kn, 1.f);
+    DBuf<uint16_t> qg((size_t)T * 8192);
+    {
+        std::vector<uint16_t> v(qg.n);
+        for (auto &x : v) x = __half_as_ushort(__float2half_rn(nd(rng)));
+        qg.up(v);
+    }
+    const kops_w W1 = {w1.p, KOPS_F32}, CW = {cw.p, KOPS_F32}, KN = {kn.p, KOPS_F32};
+    const int mid[NQ] = {64, 0, 128, 0, 0};
+    struct Out {
+        DBuf<float> e, rt, h, st, ms, iq, cn;
+        DBuf<uint8_t> y;
+        Out(int T) : e((size_t)T * KOPS_D), rt((size_t)T * 64), h((size_t)T * KOPS_HCD), st((size_t)NQ * 9 * KOPS_HCD), ms(st.n), iq((size_t)T * 512),
+                     cn((size_t)T * KOPS_HCD), y(kpf_q4_qa_bytes(T, 4096)) {}
+    } R(T), M(T);
+    for (Out *o : {&R, &M}) {
+        CK(cudaMemcpy(o->h.p, h0.p, h0.n * 4, cudaMemcpyDeviceToDevice));
+        CK(cudaMemcpy(o->st.p, st0.p, st0.n * 4, cudaMemcpyDeviceToDevice));
+        CK(cudaMemset(o->ms.p, 0, o->ms.n * 4));
+        CK(cudaMemset(o->y.p, 0, o->y.n));
+    }
+    DBuf<uint8_t> ws(kpf_q4_qsa_ws_bytes(T, SMAX)), mdev(kpf_ms_bytes(T));
+    void *mh = nullptr;
+    CK(cudaMallocHost(&mh, kpf_ms_bytes(T)));
+    kpf_mseq sq[NQ] = {};
+    for (int i = 0; i < NQ; i++) {
+        const size_t r = (size_t)r0[i];
+        const int32_t *hi = hist.p + (size_t)i * (CAP + 2);
+        float *st = R.st.p + (size_t)i * 9 * KOPS_HCD;
+        const kops_kv kv = {ptA.p + (size_t)i * np, 0, CAP};
+        KF(kops_ple_gather_raw_pf(0, n[i], &tab, hi, pos.p + i, R.e.p + r * KOPS_D, nullptr));
+        KF(kops_rope_tab(0, n[i], pos.p + i, R.rt.p + r * 64));
+        for (int a = 0; a < n[i];) {
+            const int b = a < mid[i] ? mid[i] : n[i];
+            KF(kpf_q4_ple(0, b - a, R.h.p + (r + a) * KOPS_HCD, key.p + (r + a) * KOPS_HCD, val.p + (r + a) * KOPS_D, W1, W1, W1, CW, st, R.cn.p));
+            if (b == mid[i]) CK(cudaMemcpy(R.ms.p + (size_t)i * 9 * KOPS_HCD, st, 9 * KOPS_HCD * 4, cudaMemcpyDeviceToDevice));
+            a = b;
+        }
+        KF(kops_attn_prep_nq(0, n[i], pos.p + i, kk.p + r * 512, vv.p + r * 512, iqk.p + r * 640, KN, KN, KN, &kv, R.iq.p + r * 512, R.rt.p + r * 64));
+        sq[i].n = n[i], sq[i].r0 = r0[i], sq[i].p0 = p0[i], sq[i].hist = hi, sq[i].plest = M.st.p + (size_t)i * 9 * KOPS_HCD;
+        sq[i].kv = {ptB.p + (size_t)i * np, 0, CAP};
+        if (mid[i]) sq[i].nmid = 1, sq[i].mid[0] = mid[i], sq[i].mst[0] = M.ms.p + (size_t)i * 9 * KOPS_HCD;
+    }
+    kpf_ms m;
+    KF(kpf_ms_build(0, NQ, sq, T, mh, mdev.p, &m));
+    KF(kpf_ms_gather(0, &m, &tab, M.e.p));
+    KF(kpf_ms_rope(0, &m, M.rt.p));
+    KF(kpf_ms_ple(0, &m, M.h.p, key.p, val.p, W1, W1, W1, CW, M.cn.p));
+    KF(kpf_ms_prep(0, &m, 0, kk.p, vv.p, iqk.p, KN, KN, KN, M.iq.p, M.rt.p));
+    CK(cudaDeviceSynchronize());
+    auto eq = [](const DBuf<float> &a, const DBuf<float> &b) { return same_bits(a.down(a.n).data(), b.down(b.n).data(), a.n); };
+    EXPECT(eq(R.e, M.e), "ms：PLE 查表不同");
+    EXPECT(eq(R.rt, M.rt), "ms：rope 表不同");
+    EXPECT(eq(R.h, M.h) && eq(R.st, M.st) && eq(R.ms, M.ms), "ms：PLE 的 h / 狀態 / 檢查點不同");
+    EXPECT(eq(R.iq, M.iq) && kvA.down(kvA.n) == kvB.down(kvB.n), "ms：prep 的 iq / KV 不同");
+    for (int one : {0, 1}) {
+        kpf_q4a a1, a2;
+        for (int i = 0; i < NQ; i++) {
+            const size_t r = (size_t)r0[i];
+            const kops_kv kv = {ptA.p + (size_t)i * np, 0, CAP};
+            KF(kpf_q8_qsa_fq1(0, n[i], p0[i], KN, R.iq.p + r * 512, qg.p + r * 8192, 1, &kv, SMAX, T, ws.p, R.y.p, T, r0[i], &a1, nullptr, R.rt.p + r * 64, one));
+        }
+        KF(kpf_ms_qsa(0, &m, 0, KN, M.iq.p, qg.p, SMAX, T, ws.p, M.y.p, &a2, M.rt.p, one));
+        CK(cudaDeviceSynchronize());
+        EXPECT(one ? one_same(a1, a2) : qa_same(a1, a2, T, 4096), "ms：QSA（單片 %d）不同", one);
+    }
+    CK(cudaFreeHost(mh));
+    printf("[prod] 多序列（kpf_ms）：%d 個序列、T %d 比過\n", NQ, T);
+}
 static void grp_prod(bool quick) {
     std::mt19937 rng(4242);
     std::vector<int> Ts = {1, 8, 64, 209, 2048};
@@ -1553,6 +1670,7 @@ static void grp_prod(bool quick) {
         prod_gdn(T, true, rng);
     }
     printf("[prod] hc_post / qa_silu / gdn QNR：T %s 都比過\n", quick ? "1 64 209" : "1 8 64 209 2048");
+    prod_ms(rng);
     prod_qsa(209, 3000, rng);
     if (!quick) prod_qsa(2048, 5000, rng);
 }

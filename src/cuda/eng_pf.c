@@ -25,6 +25,7 @@
 // 下面幾個開關各換一段 launch 的切法，每列的算式與順序不變（設計上與預設路徑逐位元相同）；預設都關，還沒在 GPU 上驗證與量測：
 //   SALMON_PF_PK2=1：attention 的 k 與 v、shared expert 的 gate 與 up 各併成一次 launch（kpf_q8pk_gemm2，預排複本的形狀才用）
 //   SALMON_PF_NF=1：狀態的非有限值檢查併進寫狀態的 kernel（kpf_gdn 的 nf），PLE 狀態、殘差流與位置更新所有序列一次 launch（eng_pf_tail）
+//   SALMON_PF_MS=1：GGUF、兩個以上的序列、都沒有圖片時，PLE 查表與投影、rope 表、attention 的 prep 與 QSA 所有序列一次 launch（kpf_ms.h）
 //   SALMON_PF_GDN=B（1 … 8，0 = 關）：最多兩個序列、最長的 ≥ PF_GDN_SPT 個 token 時 DeltaNet 走分段版（kpf_gdn_sp，一批 B 個 chunk；環借用 gy）
 // 段中檢查點（nmid 個）：同一次 forward 裡由 kpf_gdn（DeltaNet 的 S / conv）與 PLE 那組之後的複製寫到 eng_pf_mid（切開各自 forward 時每段都要多讀一次權重）。
 // exact（「分段 prefill == 一次 prefill」）：DeltaNet 的 chunk 與 kops 的 8 個一組都從段首算，段首是 64 的倍數時才維持
@@ -48,6 +49,7 @@
 #include "eng_core.h"
 #include "eng_nf.h"
 #include "kpf/kpf.h"
+#include "kpf/kpf_ms.h"
 #include "plat.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -104,8 +106,10 @@ struct eng_pf {
     sm_dbuf vb;
     bool vin; // 這段有圖片列（pf_mtp 給 hook 的 ve）
     // 開關（檔頭；eng_pf_open 讀一次）
-    bool o_pk2, o_nf;
+    bool o_pk2, o_nf, o_ms;
     int o_gdn;
+    sm_dbuf msb; // kpf_ms 的表（裝置；o_ms 才配）
+    void *ms_h;  // 同上的 pinned host 那份
 };
 
 #define pfail eng_fail
@@ -274,9 +278,15 @@ bool eng_pf_open(eng *E) {
     CU(cudaMallocHost((void **)&P->pos_h, (size_t)(P->tmax / PF_G + E_BMAX) * 4));
     P->o_pk2 = envi("SALMON_PF_PK2") > 0;
     P->o_nf = envi("SALMON_PF_NF") > 0;
+    P->o_ms = P->gg && envi("SALMON_PF_MS") > 0;
     P->o_gdn = envi("SALMON_PF_GDN");
     if (P->o_gdn < 0) P->o_gdn = 0;
     if (P->o_gdn > KPF_GDN_SP_BMAX) P->o_gdn = KPF_GDN_SP_BMAX;
+    if (P->o_ms) {
+        const size_t mb = kpf_ms_bytes(P->tmax);
+        if (!sm_dbuf_new(E->g, mb, &P->msb)) return pfail("多序列 prefill 的表：%s", sm_gpu_error());
+        CU(cudaMallocHost(&P->ms_h, mb));
+    }
     CU(cudaEventCreate(&P->ev[0]));
     CU(cudaEventCreate(&P->ev[1]));
     fprintf(stderr, "[engine] prefill%s：tensor core GEMM + chunked DeltaNet，一段最多 %d 個 token；工作區 %.2f GB、權重複本 %.2f GB\n",
@@ -291,6 +301,8 @@ void eng_pf_close(eng *E) {
     sm_dbuf_free(E->g, &P->mid);
     sm_dbuf_free(E->g, &P->cat);
     sm_dbuf_free(E->g, &P->vb);
+    sm_dbuf_free(E->g, &P->msb);
+    if (P->ms_h) cudaFreeHost(P->ms_h);
     if (P->tok_h) cudaFreeHost(P->tok_h);
     if (P->pos_h) cudaFreeHost(P->pos_h);
     if (P->ev[0]) cudaEventDestroy(P->ev[0]);
@@ -519,6 +531,23 @@ static bool embed_vis(eng *E, int T, int nv) {
     return true;
 }
 
+// SALMON_PF_MS：這段的序列表（kpf_ms.h）。段中檢查點的 PLE 狀態寫到 mid_st 的同一個位置
+static bool ms_build(eng *E, const pf_sq *q, int nq, kpf_ms *m) {
+    eng_pf *P = E->pf;
+    static_assert((int)KPF_MS_NQ >= (int)E_BMAX && (int)KPF_MS_MID == (int)E_PF_MID, "kpf_ms 的上限");
+    kpf_mseq sq[E_BMAX];
+    for (int i = 0; i < nq; i++) {
+        const eng_slot *S = q[i].S;
+        sq[i] = (kpf_mseq){.n = q[i].n, .r0 = q[i].r0, .p0 = S->pos, .nmid = q[i].nmid, .hist = S->hist_d, .plest = S->plest, .kv = S->kvl[0]};
+        for (int k = 0; k < q[i].nmid; k++) {
+            sq[i].mid[k] = q[i].mid[k];
+            sq[i].mst[k] = (float *)((char *)mid_st(P, q[i].m0 + k) + E_S_BYTES + E_CONV_FLOATS * 4);
+        }
+    }
+    KF(kpf_ms_build(E->s, nq, sq, P->tmax, P->ms_h, P->msb.dev, m));
+    return true;
+}
+
 static bool encode(eng *E, pf_sq *q, int nq, int T) {
     eng_pf *P = E->pf;
     cudaStream_t s = E->s;
@@ -539,13 +568,20 @@ static bool encode(eng *E, pf_sq *q, int nq, int T) {
     for (int i = 0; i < nq; i++)
         CU(cudaMemcpyAsync(q[i].S->hist_d + q[i].S->pos + 2, P->tok + q[i].r0, (size_t)q[i].n * 4, cudaMemcpyDeviceToDevice, s));
     kpf_q4a a, a3;
+    const bool ms = P->o_ms && nq > 1 && !vis; // 每個序列自己的步驟改成一次 launch（kpf_ms.h）
+    kpf_ms mt;
+    if (ms) {
+        if (!ms_build(E, q, nq, &mt)) return false;
+        KF(kpf_ms_gather(s, &mt, &E->ple, P->ple_e));
+        KF(kpf_ms_rope(s, &mt, P->rt));
+    }
     // PLE 的查表（每個序列一次 launch，n 個 token；位置 posv[g0] = S->pos）與投影（第 1 層用）
-    for (int i = 0; i < nq; i++) {
+    for (int i = 0; i < nq && !ms; i++) {
         if (P->gg) KO(kops_ple_gather_raw_pf(s, q[i].n, &E->ple, q[i].S->hist_d, P->posv + q[i].g0, P->ple_e + (size_t)q[i].r0 * E_D, NULL)); // GGUF：不旋轉
         else KO(kops_ple_gather_gpu_pf(s, q[i].n, &E->ple, q[i].S->hist_d, P->posv + q[i].g0, P->ple_e + (size_t)q[i].r0 * E_D));
     }
     // GGUF、沒有圖片的序列：rope 的 cos / sin 表（每個序列一次，10 個 attention 層的 prep 與 attention 共用）
-    for (int i = 0; i < nq && P->gg; i++)
+    for (int i = 0; i < nq && P->gg && !ms; i++)
         if (!q[i].S->nimg) KO(kops_rope_tab(s, q[i].n, P->posv + q[i].g0, P->rt + (size_t)q[i].r0 * 64));
     if (!act(E, T, P->ple_e, E_D, P->qa, &a) || !gemm(E, &a, &P->ple_key, P->ple_k, E_HCD, KPF_GM_STORE, NULL) ||
         !gemm(E, &a, &P->ple_val, P->ple_v, E_D, KPF_GM_STORE, NULL))
@@ -565,7 +601,8 @@ static bool encode(eng *E, pf_sq *q, int nq, int T) {
             pending = false;
             // PLE over T（同 kops_ple，逐位元相同），每個序列用自己的 conv 狀態，在段中檢查點切開（切不切逐位元相同），
             // 切點之後的 conv 狀態寫到 mid_st。cn 的暫存借 qkv（E_QKV = E_HCD，DeltaNet 還沒用到）
-            for (int i = 0; i < nq; i++) {
+            if (ms) KF(kpf_ms_ple(s, &mt, P->h, P->ple_k, P->ple_v, E->ple_nk, E->ple_nq, E->ple_nc, E->ple_cw, P->qkv));
+            for (int i = 0; i < nq && !ms; i++) {
                 const size_t r = (size_t)q[i].r0;
                 for (int k = 0, a0 = 0; k <= q[i].nmid; k++) {
                     const int a1 = k < q[i].nmid ? q[i].mid[k] : q[i].n;
@@ -628,7 +665,11 @@ static bool encode(eng *E, pf_sq *q, int nq, int T) {
             else if (!gemm(E, &a, &L->idx, P->iqk, E_IQK, KPF_GM_STORE, NULL)) return false;
             // 每個序列：prep 一次 n 個（位置 posv[g0] …），選取 + attention（kpf_q4_qsa：輸出 FWHT-128 之後直接量化成 o_proj 的 activation，
             // 寫在 qa 的第 r0 … 列）
-            for (int i = 0; i < nq; i++) {
+            if (ms) { // 沒有圖片：qh 一定是 true
+                KF(kpf_ms_prep(s, &mt, ai, P->kk, P->vv, P->iqk, W->kn, W->iqn, W->ikn, P->iq, P->rt));
+                KF(kpf_ms_qsa(s, &mt, ai, W->qn, P->iq, P->qg, E->smax, P->tmax, P->qsa, P->qa, &a, P->rt, one));
+            }
+            for (int i = 0; i < nq && !ms; i++) {
                 const kops_kv *kv = &q[i].S->kvl[ai];
                 const size_t r = (size_t)q[i].r0;
                 if (q[i].S->nimg) // vision：rope 位置照 slot 的位置表

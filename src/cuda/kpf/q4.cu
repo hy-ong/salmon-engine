@@ -1,5 +1,6 @@
 // kpf：Qwen4 prefill 用的小 op（kpf_q4.h）。
 #include "kpf_q4.h"
+#include "kpf_ms.h"
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -134,14 +135,25 @@ __global__ void __launch_bounds__(PT) k_ple_a(float *__restrict__ h, const float
         h[c] = __fadd_rn(hv[j], vv[j]);
     }
 }
-__global__ void __launch_bounds__(256) k_ple_c(int T, float *__restrict__ h, const float *__restrict__ cn, const float *__restrict__ st, kops_w cw) {
-    const size_t e = (size_t)blockIdx.x * 256 + threadIdx.x;
-    if (e >= (size_t)T * HCD) return;
-    const int t = (int)(e / HCD), c = (int)(e % HCD);
+__device__ __forceinline__ void ple_conv(float *he, int t, int c, const float *__restrict__ cn, const float *__restrict__ st, const kops_w &cw) {
     auto xa = [&](int u) { return u >= 0 ? cn[(size_t)u * HCD + c] : st[(9 + u) * HCD + c]; }; // u ≥ −9
     const float o = __fmaf_rn(kops::ldw(cw, c * 4 + 3), xa(t), __fmaf_rn(kops::ldw(cw, c * 4 + 2), xa(t - 3),
                               __fmaf_rn(kops::ldw(cw, c * 4 + 1), xa(t - 6), __fmul_rn(kops::ldw(cw, c * 4), xa(t - 9)))));
-    h[e] = __fadd_rn(h[e], kops::silu(o));
+    *he = __fadd_rn(*he, kops::silu(o));
+}
+__global__ void __launch_bounds__(256) k_ple_c(int T, float *__restrict__ h, const float *__restrict__ cn, const float *__restrict__ st, kops_w cw) {
+    const size_t e = (size_t)blockIdx.x * 256 + threadIdx.x;
+    if (e >= (size_t)T * HCD) return;
+    ple_conv(h + e, (int)(e / HCD), (int)(e % HCD), cn, st, cw);
+}
+// 多序列（kpf_ms_ple）：第 e / HCD 列屬於序列 rs[…]，時間從那個序列的第 0 列起算、t < 0 讀它自己的狀態
+__global__ void __launch_bounds__(256) k_ple_c_ms(int T, const kpf_mseq *__restrict__ sq, const int32_t *__restrict__ rs, float *__restrict__ h,
+                                                  const float *__restrict__ cn, kops_w cw) {
+    const size_t e = (size_t)blockIdx.x * 256 + threadIdx.x;
+    if (e >= (size_t)T * HCD) return;
+    const int r = (int)(e / HCD);
+    const kpf_mseq *s = sq + rs[r];
+    ple_conv(h + e, r - s->r0, (int)(e % HCD), cn + (size_t)s->r0 * HCD, s->plest, cw);
 }
 __global__ void __launch_bounds__(256) k_ple_st(int T, const float *__restrict__ cn, float *__restrict__ st) {
     const int c = blockIdx.x * 256 + threadIdx.x;
@@ -154,6 +166,23 @@ __global__ void __launch_bounds__(256) k_ple_st(int T, const float *__restrict__
     }
 #pragma unroll
     for (int q = 0; q < 9; q++) st[q * HCD + c] = v[q];
+}
+// 多序列：grid (HCD / 256, 份數)，第 y 份 = 序列 j.seq 前 j.a1 個 token 之後的狀態寫到 j.dst（段中檢查點 a1 ≥ 9 不讀舊狀態，
+// 所以跟就地更新 plest 的那份同一次 launch 做也沒有先後問題）
+__global__ void __launch_bounds__(256) k_ple_st_ms(const kpf_mseq *__restrict__ sq, const kpf_msst *__restrict__ js, const float *__restrict__ cn) {
+    const int c = blockIdx.x * 256 + threadIdx.x;
+    if (c >= HCD) return;
+    const kpf_msst j = js[blockIdx.y];
+    const kpf_mseq *s = sq + j.seq;
+    const float *st = s->plest, *cs = cn + (size_t)s->r0 * HCD;
+    float v[9];
+#pragma unroll
+    for (int q = 0; q < 9; q++) {
+        const int u = j.a1 - 9 + q;
+        v[q] = u >= 0 ? cs[(size_t)u * HCD + c] : st[(9 + u) * HCD + c];
+    }
+#pragma unroll
+    for (int q = 0; q < 9; q++) j.dst[q * HCD + c] = v[q];
 }
 
 // router logits，FP32（x FP32 × BF16 權重、FP32 累加）：選 expert 是離散的，FP16 activation 的誤差會換掉排名接近的 expert。
@@ -490,6 +519,15 @@ extern "C" int kpf_q4_ple(kpf_stream s, int T, float *h, const float *key, const
     const size_t ne = (size_t)T * KOPS_HCD;
     kq4::k_ple_c<<<(unsigned)((ne + 255) / 256), 256, 0, cs>>>(T, h, cn, st, conv_w);
     kq4::k_ple_st<<<(KOPS_HCD + 255) / 256, 256, 0, cs>>>(T, cn, st);
+    return (int)cudaGetLastError();
+}
+// 多序列（kpf_ms.h）：k_ple_a 每列獨立，T 列一次；conv 與狀態依表查序列
+extern "C" int kpf_ms_ple(kpf_stream s, const kpf_ms *m, float *h, const float *key, const float *val, kops_w nk, kops_w nq, kops_w nc, kops_w conv_w,
+                          float *cn) {
+    const cudaStream_t cs = (cudaStream_t)s;
+    kq4::k_ple_a<<<dim3(KOPS_HC, m->T), kq4::PT, 0, cs>>>(h, key, val, nk, nq, nc, cn);
+    kq4::k_ple_c_ms<<<(unsigned)(((size_t)m->T * KOPS_HCD + 255) / 256), 256, 0, cs>>>(m->T, m->sq, m->rs, h, cn, conv_w);
+    kq4::k_ple_st_ms<<<dim3((KOPS_HCD + 255) / 256, m->nst), 256, 0, cs>>>(m->sq, m->st, cn);
     return (int)cudaGetLastError();
 }
 template <int BT, int BN, int TT, int TN, int BK, int NS>
