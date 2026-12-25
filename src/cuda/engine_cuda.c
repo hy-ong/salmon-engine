@@ -542,8 +542,9 @@ static double qwc_bytes(const sm_engine *e, int len) { // len 個 token 的檔�
 // ---- 背景寫檔（qwc_io.c）。引擎執行緒只留住來源就回來：KV 的頁 refcount + 1（eng_kv_hold；之後要改寫的 slot 會先複製），狀態是
 // 快照 buffer 本身（slot 釋放時接管）或在 E->s 上複製的一份（persist 點：快照之後可能被蓋掉）。寫完的由引擎執行緒收回（dc_reap）
 enum { DC_WR_MAX = 16 };          // 最多幾個檔還沒寫完（persist 點的狀態複本一份約 66 MB）
-#define DC_WR_HELD ((size_t)8e9) // slot 已經放掉、只等寫檔的記憶體上限：超過就等到低於它。約 33 萬個 token 的對話；預設的 slot 預算
-                                 // 用滿時系統還有 20%（26 GB）可用，多佔這些仍在 SALMON_GPU_HEADROOM_GB 之上
+#define DC_WR_HELD ((size_t)8e9) // slot 已經放掉、只等寫檔的記憶體上限：超過就等到低於它。約 33 萬個 token 的對話。serve 的預算把這些算回可用的
+                                 // （sm_engine_ssd_held）；slot 用滿預算時系統剩 14.4 GB（11%，見 sm_engine_mem），離 SALMON_GPU_HEADROOM_GB
+                                 // （11.5 GB）只有 2.9 GB：還沒寫完的比這多、又要配新的時，sm_dbuf_new 會等寫完的放掉再配（dc_reclaim）
 static const char *dc_src(const qwc_job *j) { return j->ev ? "釋放" : "persist"; }
 static void dc_wrote(void *ctx, qwc_job *j) { // 一個檔寫完或失敗（背景執行緒）
     sm_engine *e = ctx;
@@ -601,11 +602,8 @@ void sm_engine_ssd_wait(sm_engine *e) {
     if (w) qwc_wr_wait(w, 0);
 }
 // slot 已經放掉、只等寫檔的記憶體
-static size_t dc_held(const sm_engine *e) {
-    size_t sh, ex;
-    eng_kv_held(&e->E, &sh, &ex);
-    return ex + e->dc_stb;
-}
+static size_t dc_held(const sm_engine *e) { return eng_kv_held(&e->E) + e->dc_stb; }
+size_t sm_engine_ssd_held(sm_engine *e) { return e ? dc_held(e) : 0; }
 // 雜湊 h、長度 len 的檔：寫好了，或還在寫（ev：同 qwc_wr_has）
 static bool dc_have(sm_engine *e, const char *path, uint64_t h, int len, bool ev) {
     return (e->dc_wr && qwc_wr_has(e->dc_wr, h, len, ev)) || !access(path, F_OK);
@@ -1546,9 +1544,10 @@ double sm_engine_par_cost(sm_engine *e, int B) {
 //   < SM_GPU_HEADROOM_GB（11.5 GB，gpu.h）：sm_dbuf_new 拒絕配置；差的 1.05 GB 給不經 sm_dbuf_new 的（request body、圖片解碼、pinned 暫存）
 //   < level_min 10%（13.07 GB）：放閒置的 slot
 //   < level_min + level_pad 11%（14.37 GB）：slot 用滿預算時剩的；差的 1.3 GB 給第一張圖才載入的 vision 權重（0.9 GB）與下次重算預算前的變動。
-//     到 11.5 GB 還有 2.9 GB：MTP 的 KV 長大時新舊兩份同時在（mkv_need），最長的 1M 對話約 2.5 GB
+//     到 11.5 GB 還有 2.9 GB：MTP 的 KV 長大時新舊兩份同時在（mkv_need），最長的 1M 對話約 2.5 GB。
+//     長大時多配的 25% 算在 sm_engine_par_need 裡（eng_mtp4_kv_bytes），不靠這個餘量
 // reserve_gb：載入後 slot 以外用掉 130.66 − 58.15（可用 + 預熱的 slot）= 72.5 GB，其中權重檔 61.4 GB，加上 14.37 GB → 25.5
-// stop_s：salmon-serve.service 的 TimeoutStopSec 是 60 秒；45 GB 以實測約 2.5 GB/s 寫要 18 秒
+// stop_s：salmon-serve.service 的 TimeoutStopSec 是 60 秒；45 GB 以實測約 2.5 GB/s 寫要 18 秒。背景寫檔的等待也算在 stop_s 裡
 const sm_mem_tune sm_engine_mem = {.level_min = 10, .level_pad = 1, .reserve_gb = 25.5, .grow = 1024, .stop_s = 45};
 size_t sm_engine_par_slot_mem(sm_engine *e, int sid) {
     if (!e || sid < 0 || sid >= e->E.nslots) return 0;
@@ -1558,9 +1557,7 @@ size_t sm_engine_par_slot_mem(sm_engine *e, int sid) {
 size_t sm_engine_par_mem(sm_engine *e) {
     if (!e) return 0;
     dc_reap(e);
-    size_t b, ex; // 背景寫 SSD 還留著的頁：slot 也在用的補回分攤掉的那份；只剩寫檔在用的（dc_held）不算，寫完就放掉
-    eng_kv_held(&e->E, &b, &ex);
-    b += eng_vis_bytes(e->vis); // vision：embedding 快取與 ws（權重常駐，不算在這裡）
+    size_t b = eng_vis_bytes(e->vis); // 只剩背景寫檔在用的（dc_held）不算，寫完就放掉。vision：embedding 快取與 ws（權重常駐，不算在這裡）
     for (int i = 0; i < e->E.nslots; i++) b += sm_engine_par_slot_mem(e, i);
     return b;
 }

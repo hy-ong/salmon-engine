@@ -290,9 +290,13 @@ static bool mkv_need(eng_mtp4 *M, eng *E, int sid, int need, int min) {
     L->gen++;
     return true;
 }
-// slot sid 的 MTP KV 佔的裝置記憶體；ntok 個 token 的對話要的 MTP KV（同 mkv_need 的配置）；slot 釋放時一起放掉
+// slot sid 的 MTP KV 佔的裝置記憶體；ntok 個 token 的對話最多佔多少（mkv_need 一次至少長 1/4：長到 ntok 時，
+// 容量最多是 ntok 的 1.25 倍，不超過 capmax）；slot 釋放時一起放掉
 size_t eng_mtp4_slot_bytes(const eng_mtp4 *M, int sid) { return sid >= 0 && sid < M->nsl ? M->sl[sid].b.size : 0; }
-size_t eng_mtp4_kv_bytes(int ntok) { return mkv_bytes((ntok + E_KV_ALIGN - 1) / E_KV_ALIGN * E_KV_ALIGN); }
+size_t eng_mtp4_kv_bytes(const eng_mtp4 *M, int ntok) {
+    const int64_t c = (int64_t)ntok + (ntok / 4 > E_KV_ALIGN ? ntok / 4 : E_KV_ALIGN);
+    return mkv_bytes(c > M->capmax ? M->capmax : (int)((c + E_KV_ALIGN - 1) / E_KV_ALIGN * E_KV_ALIGN));
+}
 void eng_mtp4_slot_free(eng_mtp4 *M, int sid) {
     if (sid < 0 || sid >= M->nsl) return;
     mslot *L = &M->sl[sid];

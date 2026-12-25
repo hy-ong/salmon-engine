@@ -7,7 +7,7 @@
 // （同 Strata 的 answer_room；SALMON_NO_ANSWER_ROOM=1 關掉）。
 // 並發時：預估 prompt 要等超過 SALMON_MAX_WAIT_S 秒（預設 90，0 = 關）才算完就先回 529 + retry-after；有人在生成時分段 prefill
 // 一段約 SALMON_PAR_CHUNK_MS（預設 200）、兩段之間生成至少 max(一段的時間, SALMON_PAR_DECODE_MS（預設 200）)；系統可用記憶體低於
-// SALMON_MEM_LEVEL_MIN %（預設 20）時逐一釋放閒置的 slot。同時在 prefill、共用至少 SALMON_COAL_MIN（預設 2048，0 = 關）個 token 前綴的 prompt
+// SALMON_MEM_LEVEL_MIN %（預設：Metal 20、CUDA 10）時逐一釋放閒置的 slot。同時在 prefill、共用至少 SALMON_COAL_MIN（預設 2048，0 = 關）個 token 前綴的 prompt
 // 只算一次共用的部分，其他的從那個 slot 複製（coal_plan）。
 // 用法：build/salmon-serve [--model models/qwen4-ultra] [--port 8080] [--ctx 131072] [--host 127.0.0.1] [--slots 3] [--cache-dir cache] [--stats-file PATH] [--parallel [N]] [--version]
 // --model：模型目錄（預設 models/qwen4-ultra），src/core/model.c 依目錄內容分辨兩種：
@@ -2193,11 +2193,12 @@ static int mem_level(void) { return plat_mem_level(); }
 static double swap_used_gb(void) { return plat_swap_used_gb(); }
 // 可用記憶體低於 MEM_LEVEL_MIN %（SALMON_MEM_LEVEL_MIN，預設 sm_engine_mem.level_min）就每秒多放一組閒置的 slot
 static int MEM_LEVEL_MIN;
-// slot 用滿時系統可用記憶體還要在 MEM_LEVEL_MIN + level_pad % 之上：slot 最多可以佔多少（現在佔的算回可用的）。讀不到時 pm->total = 0
+// slot 用滿時系統可用記憶體還要在 MEM_LEVEL_MIN + level_pad % 之上：slot 最多可以佔多少（現在佔的、已經放掉只等寫進 SSD 的都算回可用的；
+// 後者還沒寫完就要配新的時，engine 會等它）。讀不到時 pm->total = 0
 static double mem_room(plat_mem *pm) {
     if (!plat_meminfo(pm)) pm->total = 0;
     if (!pm->total) return 0;
-    return (double)pm->avail + (double)sm_engine_par_mem(E) - (double)pm->total * (MEM_LEVEL_MIN + sm_engine_mem.level_pad) / 100;
+    return (double)pm->avail + (double)sm_engine_par_mem(E) + (double)sm_engine_ssd_held(E) - (double)pm->total * (MEM_LEVEL_MIN + sm_engine_mem.level_pad) / 100;
 }
 // 依現在的可用記憶體重算 SLOT_BUDGET（每秒一次；now = 馬上）：別人占著時變小、放掉之後自己恢復，不必重啟。差 1 GB 以上才寫 log
 static void budget_update(bool now) {
@@ -2306,7 +2307,9 @@ static void mem_guard(job **act, int na) {
     static double last;
     if (sm_now() - last > 1) {
         last = sm_now();
-        const int lvl = mem_level();
+        int lvl = mem_level();
+        const size_t held = sm_engine_ssd_held(E); // 上一組還在寫 SSD：寫完就會放掉，算可用的
+        if (held && lvl >= 0) lvl += (int)((double)held * 100 / (double)plat_mem_total());
         if (lvl >= 0 && lvl < MEM_LEVEL_MIN) {
             const size_t f = sm_engine_par_shrink(E, busy);
             if (f) { fprintf(stderr, "[mem] 系統可用記憶體 %d%%：縮小閒置 slot 的 KV，放掉 %.2f GB\n", lvl, f / 1e9); diag_mem("[mem] 縮小 KV 之後"); st_mem = sm_engine_par_mem(E); return; }

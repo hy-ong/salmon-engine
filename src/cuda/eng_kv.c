@@ -237,10 +237,10 @@ void eng_kv_drop(eng *E, eng_slot *s, int keep) {
     cudaStreamSynchronize(E->s);
     eng_kv_gc(E);
 }
-// s 佔的 KV（共用的頁依 refcount 分攤；s 正在用的 chunk 裡還空著的頁也算 s 的）
+// s 佔的 KV（共用的頁由用它的 slot 平分，背景寫檔留住的（held）不算一份；s 正在用的 chunk 裡還空著的頁也算 s 的）
 size_t eng_kv_bytes(const eng_slot *s) {
     double b = 0;
-    for (int i = 0; i < s->npg; i++) b += (double)s->kvp->pb / s->kvp->ref[s->pg[i]];
+    for (int i = 0; i < s->npg; i++) b += (double)s->kvp->pb / (s->kvp->ref[s->pg[i]] - s->kvp->held[s->pg[i]]);
     if (s->pg && s->kch >= 0) b += (double)s->kvp->pb * __builtin_popcount(s->kvp->chfree[s->kch]);
     return (size_t)b + s->ptb.size;
 }
@@ -264,18 +264,10 @@ void eng_kv_unhold(eng *E, const int32_t *pgi, int np) {
     }
     E->kvp->nheld -= np;
 }
-void eng_kv_held(const eng *E, size_t *shared, size_t *excl) {
+size_t eng_kv_held(const eng *E) {
     const eng_kvpool *P = E->kvp;
-    double sh = 0;
-    size_t ex = 0;
-    for (int c = 0; P->nheld && c < P->nch; c++) {
-        if (!P->ch[c].dev) continue;
-        for (int i = c * E_KV_CHUNK; i < (c + 1) * E_KV_CHUNK; i++) {
-            if (!P->held[i]) continue;
-            if (P->held[i] == P->ref[i]) ex += P->pb;
-            else sh += (double)P->pb * P->held[i] / P->ref[i];
-        }
-    }
-    *shared = (size_t)sh;
-    *excl = ex;
+    size_t b = 0;
+    for (int c = 0; P->nheld && c < P->nch; c++)
+        for (int i = c * E_KV_CHUNK; P->ch[c].dev && i < (c + 1) * E_KV_CHUNK; i++) if (P->held[i] && P->held[i] == P->ref[i]) b += P->pb;
+    return b;
 }

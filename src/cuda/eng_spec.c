@@ -579,7 +579,7 @@ size_t eng_df_slot_bytes(const eng_df *D, int sid) { return D ? eng_mtp4_slot_by
 void eng_df_slot_free(eng_df *D, int sid) {
     if (D) eng_mtp4_slot_free(D->m, sid);
 }
-size_t eng_df_kv_bytes(const eng_df *D, int ntok) { return D ? eng_mtp4_kv_bytes(ntok) : 0; }
+size_t eng_df_kv_bytes(const eng_df *D, int ntok) { return D ? eng_mtp4_kv_bytes(D->m, ntok) : 0; }
 void eng_df_tap(eng_df *D, eng *E) { (void)D; (void)E; }
 void eng_df_end(eng_df *D, eng *E) {
     (void)E;

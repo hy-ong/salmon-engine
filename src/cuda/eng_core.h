@@ -292,13 +292,13 @@ bool eng_kv_own(eng *E, eng_slot *s, int from, int to);       // 同上，範圍
 bool eng_kv_share(eng *E, eng_slot *d, const eng_slot *src, int upto); // d 的 [0, upto) 與 src 共用（整頁 refcount + 1，不滿的一頁複製）
 void eng_kv_drop(eng *E, eng_slot *s, int keep);             // 放掉位置 ≥ keep 的頁
 void eng_kv_gc(eng *E);                                       // 空的 chunk 放回
-size_t eng_kv_bytes(const eng_slot *s);                       // s 佔的 KV（共用的頁依 refcount 分攤）
+size_t eng_kv_bytes(const eng_slot *s);                       // s 佔的 KV（共用的頁由幾個 slot 平分；背景寫檔留住的不算一份）
 size_t eng_kv_page_bytes(const eng *E);
 void *eng_kv_page(const eng *E, const eng_slot *s, int i);    // 第 i 頁的裝置位址
 // 背景寫 SSD 時留住 s 的前 np 頁（refcount + 1：s 放掉或改寫都動不到這一份）：頁號與位址寫到 pgi、addr；寫完用 eng_kv_unhold 還
 void eng_kv_hold(eng *E, const eng_slot *s, int np, int32_t *pgi, uint64_t *addr);
 void eng_kv_unhold(eng *E, const int32_t *pgi, int np);       // 之後要 eng_kv_gc
-void eng_kv_held(const eng *E, size_t *shared, size_t *excl); // 留住的頁：slot 也在用的依 refcount 分攤到 shared，只剩寫入在用的算 excl
+size_t eng_kv_held(const eng *E); // 只剩寫入在用的頁（slot 也在用的算 slot 的：eng_kv_bytes）
 // 快照：存（狀態 src、位置 pos；src = NULL 是目前狀態）、還原（到快照 i，pos = 快照的位置）
 bool eng_snap_save(eng *E, eng_slot *s, const void *src, int pos);
 bool eng_snap_store(eng *E, eng_slot *s, int i, const void *src, int pos);

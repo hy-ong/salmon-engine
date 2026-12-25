@@ -24,10 +24,10 @@ size_t eng_mtp4_bytes(const eng_mtp4 *M);
 bool eng_mtp4_feed(void *M, eng *E, const eng_mseq *q, int nq, const float *h, const float *out, const float *inj);
 // slot sid 的狀態從別處換進來了：留著的最後一列作廢
 void eng_mtp4_reset(eng_mtp4 *M, int sid);
-// slot sid 的 MTP KV：佔的裝置記憶體 / 放掉（slot 釋放時；之後用到再從 0 配置）。eng_mtp4_kv_bytes：ntok 個 token 要的 MTP KV
+// slot sid 的 MTP KV：佔的裝置記憶體 / 放掉（slot 釋放時；之後用到再從 0 配置）。eng_mtp4_kv_bytes：ntok 個 token 的對話的 MTP KV 最多多大
 size_t eng_mtp4_slot_bytes(const eng_mtp4 *M, int sid);
 void eng_mtp4_slot_free(eng_mtp4 *M, int sid);
-size_t eng_mtp4_kv_bytes(int ntok);
+size_t eng_mtp4_kv_bytes(const eng_mtp4 *M, int ntok);
 // 單一對話的第一輪：位置 np − 1 的列（hook 留著的；token = first）猜 + 連續猜（結果在 rep[0]）。送出就回傳。
 // 沒有留著位置 np − 1 的列時回傳 false 且 *ok = true（呼叫端改從沒有猜測的一輪開始）
 bool eng_mtp4_start(eng_mtp4 *M, eng *E, eng_slot *S, int32_t first, int np, bool *ok);

@@ -112,7 +112,7 @@ void sm_engine_par_finish(sm_engine *e, int sid, const int32_t *gen, int ngen); 
 int sm_engine_par_solo(sm_engine *e, int sid, const int32_t *prompt, int np, const sm_gen *g, sm_tok_cb cb, void *ctx,
                        sm_gen_stats *st); // 只有一個請求：在 slot sid 走一般生成（推測解碼）；cb 回傳 false 中途停下
 double sm_engine_par_cost(sm_engine *e, int B); // B 個對話一起 decode 一步的預估牆鐘 ms（最佳分組；0 = 還沒量過）
-size_t sm_engine_par_mem(sm_engine *e); // 各 slot 佔的記憶體合計（位元組）；已經放掉、只等背景寫進 SSD 的不算（CUDA，見 sm_engine_ssd_wait）
+size_t sm_engine_par_mem(sm_engine *e); // 各 slot 佔的記憶體合計（位元組）；已經放掉、只等背景寫進 SSD 的不算（CUDA，見 sm_engine_ssd_held）
 size_t sm_engine_par_slot_mem(sm_engine *e, int sid); // slot sid 佔的（par_mem 裡它的那一份；沒載入 = 0）
 size_t sm_engine_par_need(sm_engine *e, int ntok, int nlive); // nlive 個 slot 同時在用時，一個 slot 放 ntok 個 token 最多佔多少（KV 照 chunk 取整 + 狀態、快照（snap_cap）、待重放緩衝區；位元組）
 int sm_engine_par_trim(sm_engine *e, unsigned long long busy, size_t budget, bool one); // 超過 budget 就釋放閒置 slot（重算成本 × 近期度最小的先放；one：只放一組）；回傳放了幾組
@@ -172,6 +172,8 @@ void sm_engine_dc_stats(sm_engine *e, long long out[SM_DC_NSTAT]);
 // 等到排進背景的 SSD 寫入全部寫完（成功或失敗都算；成功的都已改名成正式的檔）。結束程序之前要呼叫，不然還沒寫完的狀態就丟了；
 // 哪個執行緒都可以呼叫，但等的時候引擎執行緒不能再排新的。Metal 的寫入是同步的：立刻回來
 void sm_engine_ssd_wait(sm_engine *e);
+// slot 已經放掉、只等背景寫檔的記憶體（位元組；不在 par_mem 裡，寫完就放掉）。只能在引擎執行緒呼叫。Metal：0
+size_t sm_engine_ssd_held(sm_engine *e);
 // 連續批次（W45）：多個 prompt 的 prefill 分段與一起 decode 交錯。先 sm_engine_par_pf_begin（還原快取的前綴、規劃檢查點；
 // persist / snapat 照呼叫前的設定），之後每步 decode（par_step）之外，另一次 forward 用 sm_engine_par_pfstep 把幾個 prompt 的
 // 下一段合成一段算（多序列 kpf，合計 ≤ budget 個 token；段停在檢查點與 64 的倍數）
