@@ -28,6 +28,8 @@ void sm_tok_close(sm_tok *t);
 // SM_TOK_SEG 處切開（每段各自 tokenize，等於 tiktoken 逐段 encode 再相接）。
 // 回傳 token 數；out 為 NULL 或 cap 不夠時只計數。
 int sm_tok_encode(const sm_tok *t, const char *text, size_t len, int32_t *out, int cap);
+// len 個位元組最多編成幾個 token（配置 out 用，編一次就好）：一個 token 至少一個位元組；有做 NFC 時 UTF-8 最多先變長成 3 倍
+size_t sm_tok_max(const sm_tok *t, size_t len);
 
 // 圖片的位置（U+F0E02，私用區）：chat.c 在內容裡放 SM_TOK_IMG + 十進位編號 + ";"（編號 = chat_req.img 的索引），
 // 前後都是 segment 邊界（encoding_qwen4.py 的圖片是自己一個 _sp segment："<|vision_start|><|image_pad|><|vision_end|>"）

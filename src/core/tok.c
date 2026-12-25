@@ -830,6 +830,8 @@ int sm_tok_encode(const sm_tok *t, const char *text, size_t len, int32_t *out, i
     return pos;
 }
 
+size_t sm_tok_max(const sm_tok *t, size_t len) { return t->nfc ? len * 3 : len; }
+
 // 帶圖片的 prompt（tok.h）
 int sm_tok_encode_img(const sm_tok *t, const char *text, size_t len, sm_tok_img *im, int nim, int32_t *out, int cap) {
     const int32_t vs = sm_tok_special(t, "<|vision_start|>"), ve = sm_tok_special(t, "<|vision_end|>");
