@@ -1190,7 +1190,7 @@ static bool fwd_main(eng *E, const eng_seq *q, int nq, unsigned fl) {
     if (E->tap && nq == 1) k.fl |= 0x200;
     eng_graph *G = gc_find(E, &k);
     if (!G) {
-        cudaGraph_t g;
+        cudaGraph_t g = NULL;
         const double t0 = sm_now();
         if (!capture_fwd(E, q, nq, fl, &g) || !(G = gc_put(E, &k, g, t0, ""))) return false;
     }
@@ -1318,7 +1318,7 @@ bool eng_loop_launch(eng *E, eng_slot *S, const kops_samp *sp) {
     k.fl |= 0x100;
     eng_graph *G = gc_find(E, &k);
     if (!G) {
-        cudaGraph_t g;
+        cudaGraph_t g = NULL;
         const double t0 = sm_now();
         if (!capture_loop(E, S, &g) || !(G = gc_put(E, &k, g, t0, "（loop）"))) return false;
     }

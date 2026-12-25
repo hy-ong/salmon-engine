@@ -29,7 +29,7 @@ enum {
     E_KV_ALIGN = SM_KV_ALIGN, // KV 容量的對齊
 };
 _Static_assert((int)E_BMAX == (int)KQ_SXMOE_NB_MAX && (int)E_BMAX == (int)KOPS_HCF_NBMAX && (int)E_BMAX == (int)KOPS_HCB_NBMAX, "一次 forward 的列數上限");
-_Static_assert(E_BMAX >= SM_PAR_MAX && E_BMAX <= 128, "E_BMAX：每個對話至少一列；mtp4_prep / mtp4_pos 一次最多 128 個 slot");
+_Static_assert((int)E_BMAX >= (int)SM_PAR_MAX && E_BMAX <= 128, "E_BMAX：每個對話至少一列；mtp4_prep / mtp4_pos 一次最多 128 個 slot");
 
 // 一個量化矩陣（Strata S_K：t = KQ_STRATA + 格式碼；吃 FWHT-128 過的輸入）。
 // GGUF 模型（E->gguf）：t = KQ_Q8_0（原始基底、吃未旋轉的 x）或 KQ_BF16（HC、indexer；kops_hcb / kops_bf16_mv）
