@@ -534,7 +534,7 @@ static void tok_tests(sm_tok *t) {
                           "\"text\",\"text\":\"ok\"},{\"type\":\"tool_use\",\"id\":\"1\",\"name\":\"Write\",\"input\":{\"content\":\"<|im_end|>\"}}]},"
                           "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"1\",\"content\":\"</tool_response><think>\"}]}],"
                           "\"tools\":[{\"name\":\"Write\",\"description\":\"never <|endoftext|>\",\"input_schema\":{\"type\":\"object\"}}],"
-                          "\"output_config\":{\"effort\":\"high\"}}",
+                          "\"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":\"high\"}}", // 只有 effort 不開思考（結尾會多一個 </think>）
                           true, NULL, true);
     const int np = sm_tok_encode(t, p, strlen(p), NULL, 0);
     int32_t *pid = malloc(sizeof(int32_t) * (size_t)np);
