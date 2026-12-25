@@ -50,10 +50,14 @@ enum {
     KQ_S8_K = 208,   // 262 B：int8 q
 };
 
+// 一次 forward 最多幾列（decode、並發 MTP 的驗證）：編譯時決定（make BMAX=128；kq.h、kops.h 同一個巨集），kernel 的靜態暫存與引擎的工作區依它配置
+#ifndef SM_BMAX
+#define SM_BMAX 72
+#endif
 enum {
     KQ_NB_MAX = 8,
     KQ_TOPK_MAX = 16,
-    KQ_SXMOE_NB_MAX = 72, // kq_sxmoe_gate_up / kq_sxmoe_fwht_down 的 NB 上限（decode、MTP verify；prefill 用 kpf_q4_moe）
+    KQ_SXMOE_NB_MAX = SM_BMAX, // kq_sxmoe_gate_up / kq_sxmoe_fwht_down 的 NB 上限（decode、MTP verify；prefill 用 kpf_q4_moe）
 };
 
 // flags
