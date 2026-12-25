@@ -1687,6 +1687,12 @@ int gemm_q(cudaStream_t s, const Plan &p, const kq_qx &qx, uint8_t *ws, const Ma
 }
 
 // k_d4：量化好的 x 乘矩陣（M ≤ 8）
+// k_d4 / k_q8d4 的 shared memory carveout 開到最大（同 kq.cu 的 launch：不設時 driver 可能只給一個 block 的量，occupancy 減半），
+// 在查 occupancy（決定 grid）之前設。預設關，SALMON_D4_CARVEOUT=1 開；結果與 grid 無關（每列的加總只由 N、K 決定），兩者逐位元相同
+bool d4_carve() {
+    static const bool v = getenv("SALMON_D4_CARVEOUT") && atoi(getenv("SALMON_D4_CARVEOUT"));
+    return v;
+}
 constexpr size_t D4_RED = 8 * 1024; // S > 1 時部分和的 shared 上限
 template <int NB, int R, bool P2> int go_d4(cudaStream_t s, D4Args &a, int tasks, size_t fixed, size_t red_task) {
     auto kern = k_d4<NB, R, P2>;
@@ -1695,6 +1701,7 @@ template <int NB, int R, bool P2> int go_d4(cudaStream_t s, D4Args &a, int tasks
     static int oval[8], on = 0;
     if (!attr) {
         cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024);
+        if (d4_carve()) cudaFuncSetAttribute(kern, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);
         attr = true;
     }
     const size_t s0 = fixed + (red_task ? D4_RED : 0);
@@ -1863,6 +1870,7 @@ template <int NB, int R, bool P2> int go_q8d4(cudaStream_t s, D4Args &a, int tas
     static int oval[8], on = 0;
     if (!attr) {
         cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024);
+        if (d4_carve()) cudaFuncSetAttribute(kern, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);
         attr = true;
     }
     const size_t s0 = fixed + (red_task ? D4_RED : 0);
