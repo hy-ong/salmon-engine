@@ -725,10 +725,11 @@ static bool encode(eng *E, pf_sq *q, int nq, int T) {
     if (P->hqon) KF(kpf_bf_q2h(s, (long)T * E_HCD, P->hq, P->hs, P->h)); // h-i16：MTP、非有限值、mixer 用 FP32 的 h
     if (!pf_mtp(E, q, nq, ji)) return false;
     if (P->o_nf) { // S、conv 在 kpf_gdn 裡檢查過（gq[i].nf）；其餘與位置更新所有序列一次 launch
-        static_assert((int)ENG_TAIL_NQ == (int)E_BMAX && (int)ENG_TAIL_HCD == (int)E_HCD, "eng_nf.h 的常數");
+        static_assert((int)ENG_TAIL_HCD == (int)E_HCD, "eng_nf.h 的常數");
         eng_tailseq ts[E_BMAX];
         for (int i = 0; i < nq; i++) ts[i] = (eng_tailseq){q[i].S->plest, q[i].S->pos_d, P->nf + i, q[i].r0, q[i].n};
-        EK(eng_pf_tail(s, nq, ts, P->h, P->hqon ? P->hs : NULL));
+        for (int i = 0; i < nq; i += ENG_TAIL_NQ) // 預設的 E_BMAX（72）就是一次
+            EK(eng_pf_tail(s, nq - i < ENG_TAIL_NQ ? nq - i : ENG_TAIL_NQ, ts + i, P->h, P->hqon ? P->hs : NULL));
     }
     for (int i = 0; i < nq && !P->o_nf; i++) { // 非有限值：各序列的狀態（S、conv、PLE 的 conv 狀態連續放）與殘差流 h 的那幾列
         EK(eng_nf_scan(s, q[i].S->S, E_S_ELEMS, P->nf + i));                         // S
