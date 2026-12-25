@@ -24,6 +24,7 @@
 // SALMON_PF_CHUNK：一段最多幾個 token（預設 8192，64 的倍數）。
 // 下面幾個開關各換一段 launch 的切法，每列的算式與順序不變（設計上與預設路徑逐位元相同）；預設都關，還沒在 GPU 上驗證與量測：
 //   SALMON_PF_PK2=1：attention 的 k 與 v、shared expert 的 gate 與 up 各併成一次 launch（kpf_q8pk_gemm2，預排複本的形狀才用）
+//   SALMON_PF_GDN=B（1 … 8，0 = 關）：最多兩個序列、最長的 ≥ PF_GDN_SPT 個 token 時 DeltaNet 走分段版（kpf_gdn_sp，一批 B 個 chunk；環借用 gy）
 // 段中檢查點（nmid 個）：同一次 forward 裡由 kpf_gdn（DeltaNet 的 S / conv）與 PLE 那組之後的複製寫到 eng_pf_mid（切開各自 forward 時每段都要多讀一次權重）。
 // exact（「分段 prefill == 一次 prefill」）：DeltaNet 的 chunk 與 kops 的 8 個一組都從段首算，段首是 64 的倍數時才維持
 // （GEMM、router、MoE 每列的結果跟 T 無關）。
@@ -51,7 +52,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { PF_ALIGN = 64, PF_G = E_TMAX, PF_SPLIT_N = 640 }; // PF_SPLIT_N：kpf GEMM 會 split-K 的 N 上限（5 個 N tile）
+enum { PF_ALIGN = 64, PF_G = E_TMAX, PF_GDN_SPT = 1024, PF_SPLIT_N = 640 }; // PF_SPLIT_N：kpf GEMM 會 split-K 的 N 上限（5 個 N tile）；PF_GDN_SPT：DeltaNet 分段版的 T 下限（還沒量過）
 
 typedef struct {
     kpf_gw di, up; // HC：down 與 inject 接在一起的複本 [260][HCD]（一個 GEMM 寫 tr 的 t | raw）、up（mixer 不在這裡：只算最後一個 token）
@@ -103,6 +104,7 @@ struct eng_pf {
     bool vin; // 這段有圖片列（pf_mtp 給 hook 的 ve）
     // 開關（檔頭；eng_pf_open 讀一次）
     bool o_pk2;
+    int o_gdn;
 };
 
 #define pfail eng_fail
@@ -270,6 +272,9 @@ bool eng_pf_open(eng *E) {
     CU(cudaMallocHost((void **)&P->tok_h, (size_t)(P->tmax + E_BMAX) * 4));
     CU(cudaMallocHost((void **)&P->pos_h, (size_t)(P->tmax / PF_G + E_BMAX) * 4));
     P->o_pk2 = envi("SALMON_PF_PK2") > 0;
+    P->o_gdn = envi("SALMON_PF_GDN");
+    if (P->o_gdn < 0) P->o_gdn = 0;
+    if (P->o_gdn > KPF_GDN_SP_BMAX) P->o_gdn = KPF_GDN_SP_BMAX;
     CU(cudaEventCreate(&P->ev[0]));
     CU(cudaEventCreate(&P->ev[1]));
     fprintf(stderr, "[engine] prefill%s：tensor core GEMM + chunked DeltaNet，一段最多 %d 個 token；工作區 %.2f GB、權重複本 %.2f GB\n",
@@ -585,6 +590,7 @@ static bool encode(eng *E, pf_sq *q, int nq, int T) {
             kpf_q4_qa_view(P->qa, T, E_Z, &a);
             if (one) a.q2 = NULL;
             kpf_gdn_seq gq[E_BMAX];
+            int nmax = 0;
             for (int i = 0; i < nq; i++) {
                 const size_t r = (size_t)q[i].r0;
                 eng_slot *S = q[i].S;
@@ -598,8 +604,13 @@ static bool encode(eng *E, pf_sq *q, int nq, int T) {
                 gq[i] = (kpf_gdn_seq){q[i].n, P->qkv + r * E_QKV, P->ab + r * 2 * E_VH, P->ab + r * 2 * E_VH + E_VH, P->z + r * E_Z,
                                       S->conv + (size_t)li * 3 * E_QKV, S->S + (size_t)li * E_VH * 128 * 128, P->gy + r * E_Z, sn,
                                       {(int8_t *)a.q1 + r * E_Z, one ? NULL : (int8_t *)a.q2 + r * E_Z, (float *)a.sc + r * (E_Z / 64) * 2}};
+                if (q[i].n > nmax) nmax = q[i].n;
             }
-            KF(kpf_gdn(s, nq, gq, 2 * E_VH, W->conv, W->aneg, W->dtb, W->nrm, P->gg ? KPF_GDN_QNR : 0)); // GGUF：qo 不 FWHT（out_proj 原始基底）
+            // SALMON_PF_GDN：分段版的環借用 gy（都有 qo 時 kpf_gdn 不讀不寫 gy）
+            const int gf = P->gg ? KPF_GDN_QNR : 0; // GGUF：qo 不 FWHT（out_proj 原始基底）
+            if (P->o_gdn >= nq && nq <= 2 && nmax >= PF_GDN_SPT && kpf_gdn_sp_bytes(P->o_gdn) <= (size_t)P->tmax * E_Z * 4)
+                KF(kpf_gdn_sp(s, nq, gq, 2 * E_VH, W->conv, W->aneg, W->dtb, W->nrm, gf, P->gy, P->o_gdn));
+            else KF(kpf_gdn(s, nq, gq, 2 * E_VH, W->conv, W->aneg, W->dtb, W->nrm, gf));
             if (!gemm(E, &a, &L->out, P->out, E_D, KPF_GM_STORE, NULL)) return false;
             li++;
         } else {

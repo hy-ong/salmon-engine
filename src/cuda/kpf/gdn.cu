@@ -1,7 +1,8 @@
 // kpf：chunked Gated DeltaNet prefill（見 kpf_gdn.h）。算式同 src/cuda/kops/gdn.cu（conv1d + SiLU、la / β、q / k 無權重 RMSNorm、
 // delta rule 遞迴、gated RMSNorm），遞迴改成 chunk 64 的 WY 形式（v1.8.0 kernels/gdn.metal 的 gdn_prep / gdn_scan）。
 //
-// 一個序列的一個 value head 一個 block（8 warp；grid = 32 × 序列數），warp w 負責 dv 的第 16w … 16w + 15 列。狀態以轉置 Sᵀ [dv][dk] 存在 mma 的累加器裡
+// 預設（kpf_gdn）一個序列的一個 value head 一個 block（8 warp；grid = 32 × 序列數）依序跑完所有 chunk；另有把與 S 無關的部分拆到其他 SM 的分段版
+// （kpf_gdn_sp，見 FL_SC 上面的說明）。warp w 負責 dv 的第 16w … 16w + 15 列。狀態以轉置 Sᵀ [dv][dk] 存在 mma 的累加器裡
 // （每個執行緒 64 個 float），所以 Sᵀ 可以直接當下一個 mma 的 A 運算元（累加器 → FP16 A fragment 不必搬動），
 // 三個與狀態有關的乘積都是「dv 列 × token / dk 欄」：
 //   Rᵀ = (Vᵀ − Sᵀ Kᵀ diag(γ)) diag(β)、Oᵀ = Sᵀ Qᵀ diag(γ)、Δᵀ = Rᵀ Xᵀ、Oᵀ += Δᵀ Aᵀ、Sᵀ ← γ_C Sᵀ + (Δᵀ diag(γ_C/γ)) K
@@ -39,6 +40,22 @@ static_assert(SMEM <= 101376, "smem");
 constexpr int FL_NG = 64, YS = 132;
 static_assert(OK + CH * YS * 4 <= OKL, "sY");
 static_assert(CH * LS * 4 >= CH * 64 * 4, "sV");
+
+// ---- 分段版（k_gdn_sp；kpf_gdn_sp）：一個 chunk 的計算拆成兩半，一次 launch 裡同時有兩種 block：
+//   prep（一個 block = 一個 chunk × 一個 key head = 兩個 value head）：conv-in、正規化、KKᵀ、QKᵀ、三角求逆：都跟 S 無關，任意 chunk 可以同時做。
+//   scan（一個 block = 一個 value head × 連續幾個 chunk，依序）：只做跟 S 有關的乘積、狀態更新與輸出。
+// 第 j 次 launch = 第 j − 1 批 chunk 的 scan ＋第 j 批的 prep：同一次 launch 的 block 彼此無關（不用旗標等待），相依全靠 launch 的先後。
+// 單序列時 scan 只有 32 個 block，其餘 16 個 SM 做 prep；先做完的 scan 的 SM 接著拿剩下的 prep。
+// 中間結果放呼叫端給的環（兩批輪流，每批 B 個 chunk），要小到留在 L2。S 每次 launch 讀寫一次（FP32，不影響數值）。
+// q、k 的 conv / 正規化 / KKᵀ / QKᵀ 只跟 key head 有關：兩個 value head 共用一次（整段版各算一次一樣的值）。
+constexpr int FL_SC = 256; // gdn_body：scan（前半改成從環讀）
+// 環裡一個 chunk：每個 key head [Q | K | K lo]（shared 的排列原樣，各 16 KB），每個 value head [X | X lo | A | V | β γ 等]：
+// X、X lo、A 是 shared 的排列原樣（8 KB，只寫、只讀下三角的塊），V 是累加器版面 [warp 8][n8 8][lane 32][4] FP32，最後 1 KB = shared 的 OG … SMEM 原樣
+constexpr int SL_K = 3 * 16384, SL_XA = 3 * 8192, SL_V = SL_XA + CH * DV * 4, SL_H = SL_V + SMEM - OG;
+constexpr int SL_VB = KH * SL_K, SLOT = SL_VB + VH * SL_H; // value head 那一半的起點；2654208 位元組
+constexpr int SP_NQ = 2;    // 最多幾個序列（≥ 3 個時整段版的 block 數 ≥ 96，SM 本來就填得滿）
+constexpr int VS = 132;     // prep：V 轉成累加器版面時暫放 shared 的 OXL … SMEM（X、A、β … 還沒寫）
+static_assert(OXL + CH * VS * 4 <= SMEM, "prep 的 V 暫存");
 
 __device__ __forceinline__ void gdep_wait() {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
@@ -221,23 +238,202 @@ __device__ __forceinline__ void conv_st(const Raw<IN16> *x, const kops_w &cw, in
     }
 }
 
-#ifdef KGDN_PROF // 量測用：block 0 的執行緒 0 記錄每個階段的 clock
-#define PT(k) do { if (tid == 0 && blockIdx.x == 0) { const long long n_ = clock64(); pt[k] += n_ - plast; plast = n_; } } while (0)
+#ifdef KGDN_PROF // 量測用：一個 block 的執行緒 0（on）記錄每個階段的 clock
+struct Prof {
+    long long pt[16] = {}, last;
+    bool on;
+    __device__ __forceinline__ explicit Prof(bool o) : on(o) { last = clock64(); }
+    __device__ __forceinline__ void t(int k) {
+        if (on) { const long long n = clock64(); pt[k] += n - last; last = n; }
+    }
+};
+#define PT(k) pf.t(k)
 #else
+struct Prof {
+    __device__ __forceinline__ explicit Prof(bool) {}
+};
 #define PT(k) do {} while (0)
 #endif
+// ---------------------------------------------------------------- 與狀態無關的步驟（整段一個 kernel 的 k_gdn_pf 與分段的 k_gdn_sp 共用）
+// 一個 chunk 的 β、G（前綴和）、γ = e^G、e^{G_C − G}（warp 0 呼叫；一個 lane 兩個 token）
+__device__ __forceinline__ void gates(const float *__restrict__ a, const float *__restrict__ b, int ldab, int hv, float Ah, float dth, int T, int t0,
+                                      int lane, float *sG, float *sGm, float *sBe, float *sF) {
+    float la[2], be[2];
+#pragma unroll
+    for (int e = 0; e < 2; e++) {
+        const int t = t0 + 2 * lane + e;
+        la[e] = 0; be[e] = 0;
+        if (t < T) {
+            const float xa = a[(size_t)t * ldab + hv] + dth;
+            la[e] = Ah * (xa > 20.0f ? xa : log1pf(expf(xa)));
+            be[e] = sigm(b[(size_t)t * ldab + hv]);
+        }
+    }
+    float s = la[0] + la[1];
+#pragma unroll
+    for (int o = 1; o < 32; o <<= 1) {
+        const float v = __shfl_up_sync(0xffffffffu, s, o);
+        if (lane >= o) s += v;
+    }
+    const float G0 = s - la[1];
+    sG[2 * lane] = G0; sG[2 * lane + 1] = s;
+    sGm[2 * lane] = __expf(G0); sGm[2 * lane + 1] = __expf(s);
+    sBe[2 * lane] = be[0]; sBe[2 * lane + 1] = be[1];
+    const float GCw = __shfl_sync(0xffffffffu, s, 31);
+    sF[2 * lane] = __expf(GCw - G0); sF[2 * lane + 1] = __expf(GCw - s);
+}
+// chunk 內的 KKᵀ（三次 mma）、QKᵀ（一次）的下三角塊：這個 warp 的 m16 = w & 3、4 個 n8 從 4·(w >> 2) 起
+__device__ __forceinline__ void intra_kk(uint32_t sb, int w, int lane, float (&kk)[4][4], float (&qk)[4][4]) {
+    const int mt = w & 3, nh = w >> 2, imax = 16 * mt + 15;
+#pragma unroll
+    for (int i = 0; i < 4; i++)
+#pragma unroll
+        for (int e = 0; e < 4; e++) kk[i][e] = qk[i][e] = 0;
+#pragma unroll
+    for (int ks = 0; ks < 8; ks++) {
+        uint32_t aK[4], aKl[4], aQ[4];
+        const int ar = 16 * mt + (lane & 7) + ((lane >> 3) & 1) * 8, as = 2 * ks + (lane >> 4);
+        ldsm4(sb + OK + sw128(ar, as), aK[0], aK[1], aK[2], aK[3]);
+        ldsm4(sb + OKL + sw128(ar, as), aKl[0], aKl[1], aKl[2], aKl[3]);
+        ldsm4(sb + OQ + sw128(ar, as), aQ[0], aQ[1], aQ[2], aQ[3]);
+#pragma unroll
+        for (int p = 0; p < 2; p++) {
+            const int nt0 = 4 * nh + 2 * p;
+            if (8 * nt0 > imax) continue;
+            uint32_t b0, b1, b2, b3, c0, c1, c2, c3;
+            const uint32_t ob = sw128(8 * nt0 + (lane & 7) + ((lane >> 4) << 3), 2 * ks + ((lane >> 3) & 1));
+            ldsm4(sb + OK + ob, b0, b1, b2, b3);
+            ldsm4(sb + OKL + ob, c0, c1, c2, c3);
+            mma3(kk[2 * p], aK, aKl, b0, b1, c0, c1); mma3(kk[2 * p + 1], aK, aKl, b2, b3, c2, c3);
+            mma(qk[2 * p], aQ, b0, b1); mma(qk[2 * p + 1], aQ, b2, b3);
+        }
+    }
+}
+// L_ij = β_i kk e^{G_i − G_j}（j < i，FP32）、A_ij = qk e^{G_i − G_j}（j ≤ i，FP16）
+__device__ __forceinline__ void intra_la(unsigned char *sm, int w, int lane, const float (&kk)[4][4], const float (&qk)[4][4]) {
+    const float *sG = (const float *)(sm + OG), *sBe = (const float *)(sm + OB);
+    float *sL = (float *)(sm + OL);
+    const int mt = w & 3, nh = w >> 2, imax = 16 * mt + 15, g = lane >> 2, q = lane & 3;
+#pragma unroll
+    for (int p2 = 0; p2 < 4; p2++) {
+        const int nt = 4 * nh + p2;
+        if (8 * nt > imax) continue;
+#pragma unroll
+        for (int hh = 0; hh < 2; hh++) {
+            const int i = 16 * mt + g + 8 * hh, j = 8 * nt + 2 * q;
+            const float Gi = sG[i], bi = sBe[i];
+            const float e0 = j <= i ? __expf(Gi - sG[j]) : 0.0f, e1 = j + 1 <= i ? __expf(Gi - sG[j + 1]) : 0.0f;
+            float2 lv;
+            lv.x = j < i ? bi * kk[p2][2 * hh] * e0 : 0.0f;
+            lv.y = j + 1 < i ? bi * kk[p2][2 * hh + 1] * e1 : 0.0f;
+            *(float2 *)(sL + i * LS + j) = lv;
+            *(uint32_t *)(sm + OA + sw64(i, j >> 3) + (j & 7) * 2) = pk(qk[p2][2 * hh] * e0, qk[p2][2 * hh + 1] * e1);
+        }
+    }
+}
+// X = (I + L)⁻¹（就地，FP32）→ FP16 hi / lo。開頭與結尾的 __syncthreads 由呼叫端做
+__device__ __forceinline__ void intra_inv(unsigned char *sm, int tid, Prof &pf) {
+    float *sL = (float *)(sm + OL);
+    // 三角求逆（FP32）：對角 16×16 塊每個執行緒解一欄（前代），再逐塊列 X_ij = −X_ii Σ_{k=j}^{i−1} L_ik X_kj
+    {
+        const int bb = tid >> 4, cc = tid & 15;
+        float *Lb = sL + (16 * bb) * LS + 16 * bb;
+        if (tid < 64) {
+            float x[16];
+#pragma unroll
+            for (int i = 0; i < 16; i++) {
+                float s0 = i == cc ? 1.0f : 0.0f, s1 = 0.0f;
+#pragma unroll
+                for (int j4 = 0; j4 < 16; j4 += 4) {
+                    if (j4 >= i) break;
+                    const float4 l = *(const float4 *)(Lb + i * LS + j4);
+                    s0 = fmaf(-l.x, x[j4], s0);
+                    if (j4 + 1 < i) s1 = fmaf(-l.y, x[j4 + 1], s1);
+                    if (j4 + 2 < i) s0 = fmaf(-l.z, x[j4 + 2], s0);
+                    if (j4 + 3 < i) s1 = fmaf(-l.w, x[j4 + 3], s1);
+                }
+                x[i] = s0 + s1;
+            }
+            __syncwarp(); // 同一個 warp 的兩個塊都讀完才寫（tid < 64 = warp 0、1，各自兩個塊）
+#pragma unroll
+            for (int i = 0; i < 16; i++) Lb[i * LS + cc] = x[i];
+        }
+        __syncthreads();
+        PT(11);
+        // 執行緒 (bj, r, cg)：第 bi 塊列、第 bj 塊欄的第 r 列、第 4cg … 4cg + 3 欄（warp = 8 列 × 4 組；float4 讀取）
+        float *Tm = (float *)(sm + OX);
+        const int tb = tid >> 6, r = (tid >> 2) & 15, cg = tid & 3;
+#pragma unroll
+        for (int bi = 1; bi < 4; bi++) {
+            if (tb < bi) {
+                float4 acc = make_float4(0, 0, 0, 0);
+                for (int bk = tb; bk < bi; bk++) {
+                    const float *Li = sL + (16 * bi + r) * LS + 16 * bk, *Xk = sL + (16 * bk) * LS + 16 * tb + 4 * cg;
+#pragma unroll
+                    for (int m4 = 0; m4 < 16; m4 += 4) {
+                        const float4 l = *(const float4 *)(Li + m4);
+                        const float lv[4] = {l.x, l.y, l.z, l.w};
+#pragma unroll
+                        for (int u = 0; u < 4; u++) {
+                            const float4 xv = *(const float4 *)(Xk + (m4 + u) * LS);
+                            acc.x = fmaf(lv[u], xv.x, acc.x); acc.y = fmaf(lv[u], xv.y, acc.y);
+                            acc.z = fmaf(lv[u], xv.z, acc.z); acc.w = fmaf(lv[u], xv.w, acc.w);
+                        }
+                    }
+                }
+                *(float4 *)(Tm + tb * 256 + r * 16 + 4 * cg) = acc;
+            }
+            __syncthreads();
+            if (tb < bi) {
+                const float *Xi = sL + (16 * bi + r) * LS + 16 * bi, *Tb = Tm + tb * 256 + 4 * cg;
+                float4 acc = make_float4(0, 0, 0, 0);
+#pragma unroll
+                for (int m4 = 0; m4 < 16; m4 += 4) {
+                    const float4 l = *(const float4 *)(Xi + m4);
+                    const float lv[4] = {l.x, l.y, l.z, l.w};
+#pragma unroll
+                    for (int u = 0; u < 4; u++) {
+                        const float4 tv = *(const float4 *)(Tb + (m4 + u) * 16);
+                        acc.x = fmaf(lv[u], tv.x, acc.x); acc.y = fmaf(lv[u], tv.y, acc.y);
+                        acc.z = fmaf(lv[u], tv.z, acc.z); acc.w = fmaf(lv[u], tv.w, acc.w);
+                    }
+                }
+                *(float4 *)(sL + (16 * bi + r) * LS + 16 * tb + 4 * cg) = make_float4(-acc.x, -acc.y, -acc.z, -acc.w);
+            }
+            __syncthreads();
+        }
+        PT(12);
+    }
+    // X → FP16；只有下三角的塊（含對角塊）會被讀
+#pragma unroll 2
+    for (int idx = tid; idx < CH * CH / 2; idx += NT) {
+        const int i = idx >> 5, j = (idx & 31) * 2;
+        if ((j >> 4) > (i >> 4)) continue;
+        const float2 v = *(const float2 *)(sL + i * LS + j);
+        uint32_t h, l;
+        split2(v.x, v.y, h, l);
+        *(uint32_t *)(sm + OX + sw64(i, j >> 3) + (j & 7) * 2) = h;
+        *(uint32_t *)(sm + OXL + sw64(i, j >> 3) + (j & 7) * 2) = l;
+    }
+}
+// [64][64] 的 16 位元組段（實體編號 idx = 列·8 + 段，段已經 XOR）在不在下三角的 16 × 16 塊裡（含對角塊）
+__device__ __forceinline__ bool tri_seg(int idx) {
+    const int i = idx >> 3, seg = (idx & 7) ^ (i & 7);
+    return (seg >> 1) <= (i >> 4);
+}
 // 一次 launch 的序列（最多 GB 個：kernel 參數 ≤ 4 KB）。blockIdx.y = 序列
 constexpr int GB = 16;
 struct Seqs {
     kpf_gdn_seq q[GB];
 };
 
-// ---------------------------------------------------------------- 主 kernel：grid VH（value head）× 序列數，256 執行緒
-template <int MODE, int FL> // FL：KPF_GDN_IN16
-__global__ void __launch_bounds__(NT, 1) k_gdn_pf(const __grid_constant__ Seqs P, int ldab, kops_w cw, const float *__restrict__ An,
-                                                  kops_w dtb, kops_w nw) {
-    constexpr bool H16 = false, IN16 = FL & KPF_GDN_IN16, NG = FL & FL_NG; // gy 一定是 FP32（這個 chunk 的 V 暫放在 gy）
-    const kpf_gdn_seq &Q = P.q[blockIdx.y];
+// ---------------------------------------------------------------- 主迴圈：一個 value head hv、第 c0 … c1 − 1 個 chunk，256 執行緒
+// SC（分段版的 scan）：1、2 不做，改從環讀（slot = 第 c0 個 chunk 的那格）。整段版 c0 = 0、c1 = 全部
+template <int MODE, int FL> // FL：KPF_GDN_IN16 等
+__device__ __forceinline__ void gdn_body(const kpf_gdn_seq &Q, int hv, int c0_, int c1_, const unsigned char *slot, long long *prof, int ldab, kops_w cw,
+                                         const float *__restrict__ An, kops_w dtb, kops_w nw) {
+    constexpr bool H16 = false, IN16 = FL & KPF_GDN_IN16, NG = FL & FL_NG, SC = FL & FL_SC; // gy 一定是 FP32（這個 chunk 的 V 暫放在 gy）
+    static_assert(!SC || (MODE == 15 && NG), "scan 只有 NG 版");
     const int T = Q.T;
     const void *__restrict__ qkv = Q.qkv, *__restrict__ z = Q.z;
     const float *__restrict__ a = Q.a, *__restrict__ b = Q.b, *__restrict__ cst = Q.conv_st;
@@ -245,9 +441,8 @@ __global__ void __launch_bounds__(NT, 1) k_gdn_pf(const __grid_constant__ Seqs P
     void *__restrict__ gy = Q.gy;
     const kpf_gdn_snap &sn = Q.sn;
     const kpf_gdn_qout &qo = Q.qo;
-    gdep_wait();
     extern __shared__ __align__(128) unsigned char sm[];
-    const int hv = blockIdx.x, hk = hv / GV, tid = threadIdx.x, lane = tid & 31, w = tid >> 5, g = lane >> 2, q = lane & 3;
+    const int hk = hv / GV, tid = threadIdx.x, lane = tid & 31, w = tid >> 5, g = lane >> 2, q = lane & 3;
     const uint32_t sb = (uint32_t)__cvta_generic_to_shared(sm);
     float *sL = (float *)(sm + OL), *sG = (float *)(sm + OG), *sBe = (float *)(sm + OB),
           *sGm = (float *)(sm + OGM), *sF = (float *)(sm + OF);
@@ -266,19 +461,46 @@ __global__ void __launch_bounds__(NT, 1) k_gdn_pf(const __grid_constant__ Seqs P
     const int nch = (T + CH - 1) / CH;
     const int chq = conv_ch<0>(hk, hv, lane), chk = conv_ch<1>(hk, hv, lane), chv = conv_ch<2>(hk, hv, lane);
     Raw<IN16> xa[11], xb[11];
-    if (MODE & 1) ld_raw<IN16>(xa, qkv, cst, T, 0, w, chq);
+    if ((MODE & 1) && !SC) ld_raw<IN16>(xa, qkv, cst, T, 0, w, chq);
 
-#ifdef KGDN_PROF
-    long long pt[16] = {}, plast = clock64();
-#endif
+    Prof pf(tid == 0 && blockIdx.x == 0);
+    const int cb0 = SC ? c0_ : 0, cb1 = SC ? c1_ : nch;
 #pragma unroll 1
-    for (int c = 0; c < nch; c++) {
+    for (int c = cb0; c < cb1; c++) {
         const int t0 = c * CH;
         float vr[8][4]; // NG：這個 warp 的 8 個 token × 這個 lane 的 4 個 v 通道
         __syncthreads(); // 上一個 chunk 讀完 shared memory
         PT(0);
+        float vv[8][4]; // NG：V，累加器的版面
+        if constexpr (SC) { // 0. 環 → shared（排列原樣）、V → 暫存器
+            const unsigned char *sl = slot + (size_t)(c - cb0) * SLOT, *kb = sl + (size_t)hk * SL_K, *vb = sl + SL_VB + (size_t)hv * SL_H;
+            const float4 *pv = (const float4 *)(vb + SL_XA);
+#pragma unroll
+            for (int k = 0; k < 4; k++) { // Q、K（OQ … OK + 16K 連續）、K lo
+                const int o = (tid + k * NT) * 16;
+                kmma::cp16(sm + OQ + o, kb + o);
+                kmma::cp16(sm + OK + o, kb + 16384 + o);
+                kmma::cp16(sm + OKL + o, kb + 32768 + o);
+            }
+#pragma unroll
+            for (int k = 0; k < 2; k++) {
+                const int idx = tid + k * NT, o = idx * 16;
+                if (!tri_seg(idx)) continue;
+                kmma::cp16(sm + OX + o, vb + o);
+                kmma::cp16(sm + OXL + o, vb + 8192 + o);
+                kmma::cp16(sm + OA + o, vb + 16384 + o);
+            }
+            if (tid < (SMEM - OG) / 16) kmma::cp16(sm + OG + tid * 16, vb + SL_V + tid * 16);
+            kmma::cp_commit();
+#pragma unroll
+            for (int nt = 0; nt < 8; nt++) {
+                const float4 f = ldv4(pv + (w * 8 + nt) * 32 + lane);
+                vv[nt][0] = f.x; vv[nt][1] = f.y; vv[nt][2] = f.z; vv[nt][3] = f.w;
+            }
+            kmma::cp_wait<0>();
+        }
         // ---------------------------------------------------------------- 1. conv1d + SiLU、q / k 正規化、la / β / G
-        if (MODE & 1) {
+        if ((MODE & 1) && !SC) {
             // 三個陣列的 raw 讀取錯開：q 在上一個 chunk 的尾巴就先讀了，處理 q 的時候 k 在路上，處理 k 的時候 v 在路上
             ld_raw<IN16>(xb, qkv, cst, T, t0, w, chk);
             conv_st<0, IN16>(xa, cw, chq, T, t0, w, lane, sm, vg);
@@ -288,31 +510,7 @@ __global__ void __launch_bounds__(NT, 1) k_gdn_pf(const __grid_constant__ Seqs P
             PT(7);
             conv_st<2, IN16, NG>(xa, cw, chv, T, t0, w, lane, sm, vg, vr);
             PT(8);
-            if (w == 0) {
-                float la[2], be[2];
-#pragma unroll
-                for (int e = 0; e < 2; e++) {
-                    const int t = t0 + 2 * lane + e;
-                    la[e] = 0; be[e] = 0;
-                    if (t < T) {
-                        const float xa = a[(size_t)t * ldab + hv] + dth;
-                        la[e] = Ah * (xa > 20.0f ? xa : log1pf(expf(xa)));
-                        be[e] = sigm(b[(size_t)t * ldab + hv]);
-                    }
-                }
-                float s = la[0] + la[1];
-#pragma unroll
-                for (int o = 1; o < 32; o <<= 1) {
-                    const float v = __shfl_up_sync(0xffffffffu, s, o);
-                    if (lane >= o) s += v;
-                }
-                const float G0 = s - la[1];
-                sG[2 * lane] = G0; sG[2 * lane + 1] = s;
-                sGm[2 * lane] = __expf(G0); sGm[2 * lane + 1] = __expf(s);
-                sBe[2 * lane] = be[0]; sBe[2 * lane + 1] = be[1];
-                const float GCw = __shfl_sync(0xffffffffu, s, 31);
-                sF[2 * lane] = __expf(GCw - G0); sF[2 * lane + 1] = __expf(GCw - s);
-            }
+            if (w == 0) gates(a, b, ldab, hv, Ah, dth, T, t0, lane, sG, sGm, sBe, sF);
         }
         PT(9);
         __syncthreads();
@@ -321,12 +519,12 @@ __global__ void __launch_bounds__(NT, 1) k_gdn_pf(const __grid_constant__ Seqs P
         // 之後 conv-in 與 out 讀的時候大多命中 L2
         {
             constexpr uint32_t EB = IN16 ? 2 : 4;
-            if (tid < 201 && c + 1 < nch) {
+            if (!SC && tid < 201 && c + 1 < nch) {
                 const int arr = tid / 67, r = t0 + CH - 3 + tid % 67;
                 const int cb = arr == 0 ? conv_ch<0>(hk, hv, 0) : arr == 1 ? conv_ch<1>(hk, hv, 0) : conv_ch<2>(hk, hv, 0);
                 if (r < T) pf_l2((const char *)qkv + ((size_t)r * C + cb) * EB, DK * EB);
             }
-            if (tid == 255 && c + 1 < nch) { // 下一個 chunk 的 a、b 列（連續的 64·ldab 個 float）
+            if (!SC && tid == 255 && c + 1 < nch) { // 下一個 chunk 的 a、b 列（連續的 64·ldab 個 float）
                 const int r0 = t0 + CH, n = min(CH, T - r0);
                 pf_l2(a + (size_t)r0 * ldab, (uint32_t)(n * ldab * 4) & ~15u);
                 pf_l2(b + (size_t)r0 * ldab, (uint32_t)(n * ldab * 4) & ~15u);
@@ -339,139 +537,20 @@ __global__ void __launch_bounds__(NT, 1) k_gdn_pf(const __grid_constant__ Seqs P
         const float GC = sG[CH - 1], gC = sGm[CH - 1];
 
         // ---------------------------------------------------------------- 2. chunk 內：KKᵀ、QKᵀ → L（FP32）、A（FP16）；X = (I + L)⁻¹；K̃
-        if (MODE & 2) {
-            const int mt = w & 3, nh = w >> 2, imax = 16 * mt + 15;
+        if ((MODE & 2) && !SC) {
             float kk[4][4], qk[4][4];
-#pragma unroll
-            for (int i = 0; i < 4; i++)
-#pragma unroll
-                for (int e = 0; e < 4; e++) kk[i][e] = qk[i][e] = 0;
-#pragma unroll
-            for (int ks = 0; ks < 8; ks++) {
-                uint32_t aK[4], aKl[4], aQ[4];
-                const int ar = 16 * mt + (lane & 7) + ((lane >> 3) & 1) * 8, as = 2 * ks + (lane >> 4);
-                ldsm4(sb + OK + sw128(ar, as), aK[0], aK[1], aK[2], aK[3]);
-                ldsm4(sb + OKL + sw128(ar, as), aKl[0], aKl[1], aKl[2], aKl[3]);
-                ldsm4(sb + OQ + sw128(ar, as), aQ[0], aQ[1], aQ[2], aQ[3]);
-#pragma unroll
-                for (int p = 0; p < 2; p++) {
-                    const int nt0 = 4 * nh + 2 * p;
-                    if (8 * nt0 > imax) continue;
-                    uint32_t b0, b1, b2, b3, c0, c1, c2, c3;
-                    const uint32_t ob = sw128(8 * nt0 + (lane & 7) + ((lane >> 4) << 3), 2 * ks + ((lane >> 3) & 1));
-                    ldsm4(sb + OK + ob, b0, b1, b2, b3);
-                    ldsm4(sb + OKL + ob, c0, c1, c2, c3);
-                    mma3(kk[2 * p], aK, aKl, b0, b1, c0, c1); mma3(kk[2 * p + 1], aK, aKl, b2, b3, c2, c3);
-                    mma(qk[2 * p], aQ, b0, b1); mma(qk[2 * p + 1], aQ, b2, b3);
-                }
-            }
-#pragma unroll
-            for (int p2 = 0; p2 < 4; p2++) {
-                const int nt = 4 * nh + p2;
-                if (8 * nt > imax) continue;
-#pragma unroll
-                for (int hh = 0; hh < 2; hh++) {
-                    const int i = 16 * mt + g + 8 * hh, j = 8 * nt + 2 * q;
-                    const float Gi = sG[i], bi = sBe[i];
-                    const float e0 = j <= i ? __expf(Gi - sG[j]) : 0.0f, e1 = j + 1 <= i ? __expf(Gi - sG[j + 1]) : 0.0f;
-                    float2 lv;
-                    lv.x = j < i ? bi * kk[p2][2 * hh] * e0 : 0.0f;
-                    lv.y = j + 1 < i ? bi * kk[p2][2 * hh + 1] * e1 : 0.0f;
-                    *(float2 *)(sL + i * LS + j) = lv;
-                    *(uint32_t *)(sm + OA + sw64(i, j >> 3) + (j & 7) * 2) = pk(qk[p2][2 * hh] * e0, qk[p2][2 * hh + 1] * e1);
-                }
-            }
+            intra_kk(sb, w, lane, kk, qk);
+            intra_la(sm, w, lane, kk, qk);
             __syncthreads();
             PT(10);
-            // 三角求逆（FP32）：對角 16×16 塊每個執行緒解一欄（前代），再逐塊列 X_ij = −X_ii Σ_{k=j}^{i−1} L_ik X_kj
-            {
-                const int bb = tid >> 4, cc = tid & 15;
-                float *Lb = sL + (16 * bb) * LS + 16 * bb;
-                if (tid < 64) {
-                    float x[16];
-#pragma unroll
-                    for (int i = 0; i < 16; i++) {
-                        float s0 = i == cc ? 1.0f : 0.0f, s1 = 0.0f;
-#pragma unroll
-                        for (int j4 = 0; j4 < 16; j4 += 4) {
-                            if (j4 >= i) break;
-                            const float4 l = *(const float4 *)(Lb + i * LS + j4);
-                            s0 = fmaf(-l.x, x[j4], s0);
-                            if (j4 + 1 < i) s1 = fmaf(-l.y, x[j4 + 1], s1);
-                            if (j4 + 2 < i) s0 = fmaf(-l.z, x[j4 + 2], s0);
-                            if (j4 + 3 < i) s1 = fmaf(-l.w, x[j4 + 3], s1);
-                        }
-                        x[i] = s0 + s1;
-                    }
-                    __syncwarp(); // 同一個 warp 的兩個塊都讀完才寫（tid < 64 = warp 0、1，各自兩個塊）
-#pragma unroll
-                    for (int i = 0; i < 16; i++) Lb[i * LS + cc] = x[i];
-                }
-                __syncthreads();
-                PT(11);
-                // 執行緒 (bj, r, cg)：第 bi 塊列、第 bj 塊欄的第 r 列、第 4cg … 4cg + 3 欄（warp = 8 列 × 4 組；float4 讀取）
-                float *Tm = (float *)(sm + OX);
-                const int tb = tid >> 6, r = (tid >> 2) & 15, cg = tid & 3;
-#pragma unroll
-                for (int bi = 1; bi < 4; bi++) {
-                    if (tb < bi) {
-                        float4 acc = make_float4(0, 0, 0, 0);
-                        for (int bk = tb; bk < bi; bk++) {
-                            const float *Li = sL + (16 * bi + r) * LS + 16 * bk, *Xk = sL + (16 * bk) * LS + 16 * tb + 4 * cg;
-#pragma unroll
-                            for (int m4 = 0; m4 < 16; m4 += 4) {
-                                const float4 l = *(const float4 *)(Li + m4);
-                                const float lv[4] = {l.x, l.y, l.z, l.w};
-#pragma unroll
-                                for (int u = 0; u < 4; u++) {
-                                    const float4 xv = *(const float4 *)(Xk + (m4 + u) * LS);
-                                    acc.x = fmaf(lv[u], xv.x, acc.x); acc.y = fmaf(lv[u], xv.y, acc.y);
-                                    acc.z = fmaf(lv[u], xv.z, acc.z); acc.w = fmaf(lv[u], xv.w, acc.w);
-                                }
-                            }
-                        }
-                        *(float4 *)(Tm + tb * 256 + r * 16 + 4 * cg) = acc;
-                    }
-                    __syncthreads();
-                    if (tb < bi) {
-                        const float *Xi = sL + (16 * bi + r) * LS + 16 * bi, *Tb = Tm + tb * 256 + 4 * cg;
-                        float4 acc = make_float4(0, 0, 0, 0);
-#pragma unroll
-                        for (int m4 = 0; m4 < 16; m4 += 4) {
-                            const float4 l = *(const float4 *)(Xi + m4);
-                            const float lv[4] = {l.x, l.y, l.z, l.w};
-#pragma unroll
-                            for (int u = 0; u < 4; u++) {
-                                const float4 tv = *(const float4 *)(Tb + (m4 + u) * 16);
-                                acc.x = fmaf(lv[u], tv.x, acc.x); acc.y = fmaf(lv[u], tv.y, acc.y);
-                                acc.z = fmaf(lv[u], tv.z, acc.z); acc.w = fmaf(lv[u], tv.w, acc.w);
-                            }
-                        }
-                        *(float4 *)(sL + (16 * bi + r) * LS + 16 * tb + 4 * cg) = make_float4(-acc.x, -acc.y, -acc.z, -acc.w);
-                    }
-                    __syncthreads();
-                }
-                PT(12);
-            }
-            // X → FP16；只有下三角的塊（含對角塊）會被讀
-#pragma unroll 2
-            for (int idx = tid; idx < CH * CH / 2; idx += NT) {
-                const int i = idx >> 5, j = (idx & 31) * 2;
-                if ((j >> 4) > (i >> 4)) continue;
-                const float2 v = *(const float2 *)(sL + i * LS + j);
-                uint32_t h, l;
-                split2(v.x, v.y, h, l);
-                *(uint32_t *)(sm + OX + sw64(i, j >> 3) + (j & 7) * 2) = h;
-                *(uint32_t *)(sm + OXL + sw64(i, j >> 3) + (j & 7) * 2) = l;
-            }
+            intra_inv(sm, tid, pf);
             __syncthreads();
             PT(13);
         }
 
         PT(2);
         // NG：V 經 sL（chunk 內之後沒人用）分兩半轉成累加器版面：先 v 通道 0–63（lane 0–15 寫、warp 0–3 讀），再 64–127
-        float vv[8][4];
-        if constexpr (NG) {
+        if constexpr (NG && !SC) {
             float *sV = sL;
 #pragma unroll
             for (int ph = 0; ph < 2; ph++) {
@@ -685,7 +764,7 @@ __global__ void __launch_bounds__(NT, 1) k_gdn_pf(const __grid_constant__ Seqs P
                     for (int e = 0; e < 4; e++) Dh[(size_t)(8 * nt + 2 * q + (e & 1)) * DV + d0 + g + (e >> 1) * 8] = st[nt][e];
             }
         // 下一個 chunk 的 raw q 先送出去（跟 out 重疊）
-        if ((MODE & 1) && c + 1 < nch) ld_raw<IN16>(xa, qkv, cst, T, t0 + CH, w, chq);
+        if ((MODE & 1) && !SC && c + 1 < nch) ld_raw<IN16>(xa, qkv, cst, T, t0 + CH, w, chq);
 
         // ---------------------------------------------------------------- 4. gated RMSNorm：gy = o·rsqrt(mean(o²) + ε)·norm_w·sigmoid(z)
         if (MODE & 8) {
@@ -755,18 +834,155 @@ __global__ void __launch_bounds__(NT, 1) k_gdn_pf(const __grid_constant__ Seqs P
         PT(5);
     }
 #ifdef KGDN_PROF
-    if (tid == 0 && blockIdx.x == 0)
-        printf("prof MODE %d FL %d：每個 chunk 的 clock：top-sync %lld、in %lld、intra-prep %lld、SK/SQ+XR+AΔ %lld、S 更新 %lld、out %lld；in 內：q %lld k %lld v %lld gates %lld sync %lld\n",
-               MODE, FL, pt[0] / nch, (pt[1] + pt[6] + pt[7] + pt[8] + pt[9]) / nch, (pt[2] + pt[10] + pt[11] + pt[12] + pt[13]) / nch, pt[3] / nch, pt[4] / nch, pt[5] / nch,
-               pt[6] / nch, pt[7] / nch, pt[8] / nch, pt[9] / nch, pt[1] / nch);
-    if (tid == 0 && blockIdx.x == 0)
-        printf("prof intra：mma+L/A %lld、對角求逆 %lld、塊列 %lld、X→FP16 %lld、K̃ %lld\n", pt[10] / nch, pt[11] / nch, pt[12] / nch,
-               pt[13] / nch, pt[2] / nch);
+    if (pf.on) {
+        if constexpr (SC) { // 分段版：prof [0, 16) = 這個 block 各次 launch 的累計、[16, 32) = 每次 launch 第一個 prep block 的累計（gdn_prep 寫），最後印
+#pragma unroll 1
+            for (int k = 0; k < 16; k++) prof[k] = (cb0 ? prof[k] : 0) + pf.pt[k];
+            if (cb1 == nch) {
+                const long long *a_ = prof, *b_ = prof + 16, m = b_[15] > 0 ? b_[15] : 1;
+                printf("prof scan FL %d：每個 chunk 的 clock：top-sync %lld、讀環 %lld、SK/SQ+XR+AΔ %lld、S 更新 %lld、out %lld\n", FL, a_[0] / nch,
+                       (a_[1] + a_[2] + a_[9]) / nch, a_[3] / nch, a_[4] / nch, a_[5] / nch);
+                printf("prof prep（一個 chunk × 兩個 value head，%lld 個 block 平均）：q / k conv %lld、v conv %lld、V 寫環 %lld、K / KKᵀ %lld、gates %lld、L/A %lld、對角求逆 %lld、塊列 %lld、X→FP16 %lld、寫環 %lld\n",
+                       m, b_[0] / m, b_[1] / m, b_[2] / m, b_[3] / m, b_[9] / m, b_[10] / m, b_[11] / m, b_[12] / m, b_[13] / m, b_[4] / m);
+            }
+        } else {
+            const long long *pt = pf.pt;
+            printf("prof MODE %d FL %d：每個 chunk 的 clock：top-sync %lld、in %lld、intra-prep %lld、SK/SQ+XR+AΔ %lld、S 更新 %lld、out %lld；in 內：q %lld k %lld v %lld gates %lld sync %lld\n",
+                   MODE, FL, pt[0] / nch, (pt[1] + pt[6] + pt[7] + pt[8] + pt[9]) / nch, (pt[2] + pt[10] + pt[11] + pt[12] + pt[13]) / nch, pt[3] / nch, pt[4] / nch, pt[5] / nch,
+                   pt[6] / nch, pt[7] / nch, pt[8] / nch, pt[9] / nch, pt[1] / nch);
+            printf("prof intra：mma+L/A %lld、對角求逆 %lld、塊列 %lld、X→FP16 %lld、K̃ %lld\n", pt[10] / nch, pt[11] / nch, pt[12] / nch,
+                   pt[13] / nch, pt[2] / nch);
+        }
+    }
 #endif
 #pragma unroll
     for (int nt = 0; nt < 16; nt++)
 #pragma unroll
         for (int e = 0; e < 4; e++) Sh[(size_t)(8 * nt + 2 * q + (e & 1)) * DV + d0 + g + (e >> 1) * 8] = st[nt][e];
+}
+// 整段一個 kernel：grid VH（value head）× 序列數
+template <int MODE, int FL>
+__global__ void __launch_bounds__(NT, 1) k_gdn_pf(const __grid_constant__ Seqs P, int ldab, kops_w cw, const float *__restrict__ An,
+                                                  kops_w dtb, kops_w nw) {
+    gdep_wait();
+    gdn_body<MODE, FL>(P.q[blockIdx.y], blockIdx.x, 0, 0, nullptr, nullptr, ldab, cw, An, dtb, nw);
+}
+
+// ---------------------------------------------------------------- 分段版的 prep：第 c 個 chunk、key head hk（value head 2hk、2hk + 1）→ 環的一格 sl
+template <int FL>
+__device__ __forceinline__ void gdn_prep(const kpf_gdn_seq &Q, int c, int hk, unsigned char *sl, bool on, bool first, long long *prof, int ldab, kops_w cw,
+                                         const float *__restrict__ An, kops_w dtb) {
+    constexpr bool IN16 = FL & KPF_GDN_IN16;
+    extern __shared__ __align__(128) unsigned char sm[];
+    const int T = Q.T, t0 = c * CH, tid = threadIdx.x, lane = tid & 31, w = tid >> 5, g = lane >> 2, q = lane & 3;
+    const void *__restrict__ qkv = Q.qkv;
+    const float *__restrict__ cst = Q.conv_st;
+    const uint32_t sb = (uint32_t)__cvta_generic_to_shared(sm);
+    const int chq = conv_ch<0>(hk, 0, lane), chk = conv_ch<1>(hk, 0, lane), chv0 = conv_ch<2>(hk, GV * hk, lane), chv1 = conv_ch<2>(hk, GV * hk + 1, lane);
+    static_assert(GV == 2, "一個 key head 兩個 value head");
+    Prof pf(on);
+    // 1. conv（raw 讀取錯開：處理 q 時 k、v 在路上）；q、k 寫 shared，v 留在暫存器
+    float vr[2][8][4];
+    {
+        Raw<IN16> xa[11], xb[11];
+        ld_raw<IN16>(xa, qkv, cst, T, t0, w, chq);
+        ld_raw<IN16>(xb, qkv, cst, T, t0, w, chk);
+        conv_st<0, IN16>(xa, cw, chq, T, t0, w, lane, sm, nullptr);
+        ld_raw<IN16>(xa, qkv, cst, T, t0, w, chv0);
+        conv_st<1, IN16>(xb, cw, chk, T, t0, w, lane, sm, nullptr);
+        ld_raw<IN16>(xb, qkv, cst, T, t0, w, chv1);
+        PT(0);
+        conv_st<2, IN16, true>(xa, cw, chv0, T, t0, w, lane, sm, nullptr, vr[0]);
+        conv_st<2, IN16, true>(xb, cw, chv1, T, t0, w, lane, sm, nullptr, vr[1]);
+        PT(1);
+    }
+    // 2. V → 累加器的版面（經 shared 轉置）→ 環
+    float *sV = (float *)(sm + OXL);
+#pragma unroll
+    for (int hb = 0; hb < 2; hb++) {
+#pragma unroll
+        for (int u = 0; u < 8; u++) *(float4 *)(sV + (8 * w + u) * VS + 4 * lane) = make_float4(vr[hb][u][0], vr[hb][u][1], vr[hb][u][2], vr[hb][u][3]);
+        __syncthreads(); // hb = 0 時 Q、K 也都寫好了
+        float4 *pv = (float4 *)(sl + SL_VB + (size_t)(GV * hk + hb) * SL_H + SL_XA);
+#pragma unroll
+        for (int nt = 0; nt < 8; nt++) {
+            const float *p0 = sV + (8 * nt + 2 * q) * VS + w * 16 + g, *p1 = p0 + VS;
+            pv[(w * 8 + nt) * 32 + lane] = make_float4(p0[0], p1[0], p0[8], p1[8]);
+        }
+        __syncthreads(); // sV 讀完
+    }
+    PT(2);
+    // 3. Q、K → 環；KKᵀ、QKᵀ（兩個 value head 共用）
+    unsigned char *kb = sl + (size_t)hk * SL_K;
+#pragma unroll
+    for (int k = 0; k < 4; k++) {
+        const int o = (tid + k * NT) * 16;
+        *(float4 *)(kb + o) = *(const float4 *)(sm + OQ + o);
+        *(float4 *)(kb + 16384 + o) = *(const float4 *)(sm + OK + o);
+        *(float4 *)(kb + 32768 + o) = *(const float4 *)(sm + OKL + o);
+    }
+    float kk[4][4], qk[4][4];
+    intra_kk(sb, w, lane, kk, qk);
+    PT(3);
+    // 4. 每個 value head：β / G、L、A、X → 環
+#pragma unroll 1
+    for (int hb = 0; hb < 2; hb++) {
+        const int hv = GV * hk + hb;
+        if (w == 0)
+            gates(Q.a, Q.b, ldab, hv, An[hv], ldw(dtb, hv), T, t0, lane, (float *)(sm + OG), (float *)(sm + OGM), (float *)(sm + OB), (float *)(sm + OF));
+        __syncthreads();
+        PT(9);
+        intra_la(sm, w, lane, kk, qk);
+        __syncthreads();
+        PT(10);
+        intra_inv(sm, tid, pf);
+        __syncthreads();
+        PT(13);
+        unsigned char *vb = sl + SL_VB + (size_t)hv * SL_H;
+#pragma unroll
+        for (int k = 0; k < 2; k++) {
+            const int idx = tid + k * NT, o = idx * 16;
+            if (!tri_seg(idx)) continue;
+            *(float4 *)(vb + o) = *(const float4 *)(sm + OX + o);
+            *(float4 *)(vb + 8192 + o) = *(const float4 *)(sm + OXL + o);
+            *(float4 *)(vb + 16384 + o) = *(const float4 *)(sm + OA + o);
+        }
+        if (tid < (SMEM - OG) / 16) *(float4 *)(vb + SL_V + tid * 16) = *(const float4 *)(sm + OG + tid * 16);
+        __syncthreads(); // 下一個 value head 要蓋掉 G、L、X、A
+        PT(4);
+    }
+#ifdef KGDN_PROF
+    if (on) {
+#pragma unroll 1
+        for (int k = 0; k < 15; k++) prof[16 + k] = (first ? 0 : prof[16 + k]) + pf.pt[k];
+        prof[31] = (first ? 0 : prof[31]) + 1;
+    }
+#endif
+}
+
+// 分段版的一次 launch：前 32·ns 個 block 是 scan（長，先派），其餘是 prep（依序：每段 pc0 … pc1 的 chunk × 16 個 key head）
+struct SpArg {
+    kpf_gdn_seq q[SP_NQ];
+    const unsigned char *rd; // 上一次 launch 寫的那批
+    unsigned char *wr;       // 這次寫的那批
+    long long *prof;         // KGDN_PROF 的累計 [32]
+    int ns, si[SP_NQ], sc0[SP_NQ], sc1[SP_NQ], ss[SP_NQ]; // scan：序列、chunk 範圍、在 rd 裡從第幾格起
+    int np, pi[SP_NQ], pc0[SP_NQ], pc1[SP_NQ], ps[SP_NQ]; // prep：同上，寫到 wr
+};
+template <int FL>
+__global__ void __launch_bounds__(NT, 1) k_gdn_sp(const __grid_constant__ SpArg P, int ldab, kops_w cw, const float *__restrict__ An, kops_w dtb,
+                                                  kops_w nw) {
+    gdep_wait();
+    const int b = blockIdx.x, nsb = P.ns * VH;
+    if (b < nsb) {
+        const int k = b / VH;
+        gdn_body<15, FL | FL_NG | FL_SC>(P.q[P.si[k]], b % VH, P.sc0[k], P.sc1[k], P.rd + (size_t)P.ss[k] * SLOT, P.prof, ldab, cw, An, dtb, nw);
+        return;
+    }
+    int r = b - nsb, k = 0;
+    while (k + 1 < P.np && r >= (P.pc1[k] - P.pc0[k]) * KH) r -= (P.pc1[k] - P.pc0[k]) * KH, k++;
+    const int c = P.pc0[k] + r / KH;
+    gdn_prep<FL>(P.q[P.pi[k]], c, r % KH, P.wr + (size_t)(P.ps[k] + r / KH) * SLOT, threadIdx.x == 0 && b == nsb, P.ns == 0, P.prof, ldab, cw, An, dtb);
 }
 
 // ---------------------------------------------------------------- conv 狀態：串接 [conv_st（3 列）, qkv（T 列）] 的最後 3 列（就地，由小到大寫）
@@ -795,6 +1011,21 @@ template <bool IN16> __global__ void k_gdn_convst(const __grid_constant__ Seqs P
     }
 }
 
+static int launch_convst(kpf_stream s, int n, const Seqs &P, int flags) {
+    if (flags & KPF_GDN_IN16) k_gdn_convst<true><<<dim3((C + 255) / 256, n), 256, 0, (cudaStream_t)s>>>(P);
+    else k_gdn_convst<false><<<dim3((C + 255) / 256, n), 256, 0, (cudaStream_t)s>>>(P);
+    return (int)cudaGetLastError();
+}
+template <int FL> static int run_sp(kpf_stream s, const SpArg &P, int grid, int ldab, kops_w cw, const float *An, kops_w dtb, kops_w nw) {
+    static bool init = false;
+    if (!init) {
+        const cudaError_t e = cudaFuncSetAttribute(k_gdn_sp<FL>, cudaFuncAttributeMaxDynamicSharedMemorySize, SMEM);
+        if (e != cudaSuccess) return (int)e;
+        init = true;
+    }
+    k_gdn_sp<FL><<<grid, NT, SMEM, (cudaStream_t)s>>>(P, ldab, cw, An, dtb, nw);
+    return (int)cudaGetLastError();
+}
 template <int MODE, int FL>
 static int run(kpf_stream s, int n, const Seqs &P, int ldab, kops_w cw, const float *An, kops_w dtb, kops_w nw) {
     static bool init = false;
@@ -859,12 +1090,54 @@ extern "C" int kpf_gdn(kpf_stream s, int nq, const kpf_gdn_seq *q, int ldab, kop
                       : flags                                 ? RUN(15, KPF_GDN_IN16)
                                                               : RUN(15, 0);
         if (r) return r;
-        if (flags & KPF_GDN_IN16) k_gdn_convst<true><<<dim3((C + 255) / 256, n), 256, 0, (cudaStream_t)s>>>(P);
-        else k_gdn_convst<false><<<dim3((C + 255) / 256, n), 256, 0, (cudaStream_t)s>>>(P);
-        const cudaError_t e = cudaGetLastError();
-        if (e != cudaSuccess) return (int)e;
+        const int e = launch_convst(s, n, P, flags);
+        if (e) return e;
     }
     return 0;
+}
+
+extern "C" size_t kpf_gdn_sp_bytes(int B) { return 2 * (size_t)B * SLOT + 256; }
+extern "C" int kpf_gdn_sp(kpf_stream s, int nq, const kpf_gdn_seq *q, int ldab, kops_w conv_w, const float *A_neg, kops_w dt_bias, kops_w norm_w,
+                          int flags, void *ws, int B) {
+    if (nq < 1 || nq > SP_NQ || !q || !ws || B < nq || B > KPF_GDN_SP_BMAX || (flags & ~KPF_GDN_QNR)) return KPF_EARG;
+    if ((uintptr_t)ws & 127) return KPF_EALIGN;
+    SpArg P = {};
+    for (int i = 0; i < nq; i++) {
+        const int r = chk(q[i], ldab, A_neg, flags);
+        if (r) return r;
+        if (!q[i].qo.q1) return KPF_EARG; // 只有 NG 版
+    }
+    const int lo = nq == 2 && q[1].T > q[0].T; // 長的序列放前面（最後結束的一定是第 0 個）
+    for (int i = 0; i < nq; i++) P.q[i] = q[i ^ lo];
+    unsigned char *bank = (unsigned char *)ws;
+    P.prof = (long long *)(bank + 2 * (size_t)B * SLOT);
+    int done[SP_NQ] = {};
+    for (int j = 0;; j++) {
+        // 上一次 prep 的那批現在 scan
+        P.ns = P.np;
+        for (int k = 0; k < P.np; k++) P.si[k] = P.pi[k], P.sc0[k] = P.pc0[k], P.sc1[k] = P.pc1[k], P.ss[k] = P.ps[k];
+        P.rd = P.wr;
+        // 下一批：還沒做完的序列平分 B 格
+        P.wr = bank + (size_t)(j & 1) * B * SLOT;
+        P.np = 0;
+        int act = 0, sl = 0;
+        for (int i = 0; i < nq; i++) act += done[i] * CH < P.q[i].T;
+        for (int i = 0; i < nq; i++) {
+            const int nch = (P.q[i].T + CH - 1) / CH;
+            if (done[i] >= nch) continue;
+            const int c1 = done[i] + B / act < nch ? done[i] + B / act : nch, k = P.np++;
+            P.pi[k] = i, P.pc0[k] = done[i], P.pc1[k] = c1, P.ps[k] = sl;
+            sl += c1 - done[i];
+            done[i] = c1;
+        }
+        if (!P.ns && !P.np) break;
+        const int grid = P.ns * VH + sl * KH;
+        const int r = flags ? run_sp<KPF_GDN_QNR>(s, P, grid, ldab, conv_w, A_neg, dt_bias, norm_w) : run_sp<0>(s, P, grid, ldab, conv_w, A_neg, dt_bias, norm_w);
+        if (r) return r;
+    }
+    Seqs C1 = {}; // conv 狀態：所有 prep 都讀過舊的之後才更新
+    for (int i = 0; i < nq; i++) C1.q[i] = P.q[i];
+    return launch_convst(s, nq, C1, flags);
 }
 
 extern "C" int kpf_gdn_part(kpf_stream s, int T, const void *qkv, const float *a, const float *b, int ldab, const void *z,
