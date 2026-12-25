@@ -1128,7 +1128,9 @@ static int gen_run1(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, co
     int seen = 1;
     fin = -100;
     for (;;) {
-        const int n = R->n;
+        // 裝置先寫 ring 再寫 n，先寫 n 再寫 done（k_loop_ctl 的 fence）；ARM 的 load 可以重排，volatile 擋不住，所以這兩個用 acquire 讀：
+        // 看到新的 n 就看得到那格 ring，看到 done 就看得到最後的 n（否則少送一個 token，快照卻算到它）
+        const int n = __atomic_load_n(&R->n, __ATOMIC_ACQUIRE);
         while (seen < n && fin == -100) {
             const int32_t tk = R->ring[seen++];
             if (is_stop(g, tk)) { fin = SM_FIN_STOP; break; }
@@ -1139,8 +1141,8 @@ static int gen_run1(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, co
         // 要讓出：裝置這時多半已經餵了最後送出的 token。停下迴圈、把它已經算出的 token 也送完，狀態才會停在最後送出的 token 之前，
         // 快照（prompt + 已生成 − 1）下一段接得上（sn_cont）；不送的話快照多一個位置，生成的部分要重新 prefill
         if (fin != -100 || (g->yield && *g->yield)) R->cancel = 1;
-        if (R->done && seen >= R->n) break;
-        if (fin != -100 && R->done) break;
+        const bool end = __atomic_load_n(&R->done, __ATOMIC_ACQUIRE);
+        if (end && (fin != -100 || seen >= R->n)) break;
         spin_wait();
     }
     int32_t bad = 0;
