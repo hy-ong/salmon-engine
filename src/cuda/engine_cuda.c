@@ -191,6 +191,10 @@ static bool feed(sm_engine *e, eng_slot *S, const int32_t *t, int n, unsigned fl
     return true;
 }
 
+// 送 n 個 token 的 kpf forward 之前：有圖片在編時，先排好 encoder 在這段時間的工作（eng_vis.h）。
+// 時間用 GB10 實測估（384 個 token 約 175 ms、4096 個約 1.09 秒 → 固定約 80 ms + 每個 token 0.246 ms），只決定排多少
+static void vis_ahead(sm_engine *e, int n) { eng_vis_ahead(e->vis, 80 + 0.246 * n); }
+
 // prefill 的一段（≤ eng_pf_tmax 個；EF_PF 與 fl）：一次 kpf 的 forward。
 // lg：算最後一個 token 的 logits，在 E->logits 第 e->lgr 列（只在 lg 時算）；fl 帶 EF_LOGITS 時
 // 也複製到 lg_h 第 0 列（要同時給 lg）。段中檢查點（nmid 個）見 eng_pf_fwd_ms。
@@ -213,6 +217,7 @@ static bool pf_feed(sm_engine *e, eng_slot *S, const int32_t *t, int n, bool lg,
     }
     eng_pfseq q = {S, t, n, lg, nmid, {0}};
     if (nmid) memcpy(q.mid, mid, sizeof(int) * (size_t)nmid);
+    vis_ahead(e, n);
     if (!eng_pf_fwd_ms(E, &q, 1, EF_PF | fl)) { note("prefill"); return false; }
     e->lgr = 0;
     if (E->bad_h[0]) { S->bad = true; return false; }
@@ -1328,6 +1333,7 @@ int sm_engine_par_pfstep(sm_engine *e, sm_pfseg *pf, int P, int budget, double *
         if (T >= budget || nq == E_BMAX) break;
     }
     if (!nq) return 0;
+    vis_ahead(e, T);
     if (!eng_pf_fwd_ms(E, q, nq, EF_PF | (eng_vr_on() ? EF_LOGITS : 0))) { note("prefill（多序列）"); return -1; } // logits 拿回 host：只有 SALMON_VERIFY_REUSE 要
     if (gpu_ms) *gpu_ms = E->last_ms;
     // prompt 算完的序列：第一個 token 的取樣先排（這段延後寫的 MTP KV 在下一次用到之前才寫，eng_pf_mtp_flush），最後只等它

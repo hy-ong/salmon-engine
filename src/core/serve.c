@@ -57,9 +57,6 @@ static const char dashboard_html[] = { // GET /dashboard（與 /）：即時狀�
 };
 
 static const char *MODEL_DIR = "models/qwen4-ultra";
-static pthread_mutex_t tok_mu = PTHREAD_MUTEX_INITIALIZER; // --parallel：連線執行緒 tokenize、engine 執行緒 decode 共用 tokenizer
-static void tok_lock(void) { pthread_mutex_lock(&tok_mu); }
-static void tok_unlock(void) { pthread_mutex_unlock(&tok_mu); }
 static sm_engine *E;
 // engine 失敗的原因：logits 出現非有限值（NaN / inf）時 engine 已經把那個對話的狀態丟掉，重送會從頭算
 static const char NF_MSG[] = "non-finite logits (NaN/inf); conversation state discarded, retry the request";
@@ -509,9 +506,7 @@ static bool on_token(void *ctx, int32_t t) {
     }
     char buf[300];
     memcpy(buf, g->u8, (size_t)g->u8n);
-    tok_lock();
     int n = g->u8n + sm_tok_decode1(TK, t, buf + g->u8n);
-    tok_unlock();
     // 尾巴的不完整字元留到下次
     int cut = n, k = n - 1;
     while (k >= 0 && k >= n - 4 && ((unsigned char)buf[k] & 0xC0) == 0x80) k--;
@@ -785,14 +780,13 @@ static int vis_probe_all(const chat_req *r, uint8_t **bytes, size_t *nb, int *gh
     return 0;
 }
 
-// prompt（帶圖片標記）→ token id：每張圖 <|vision_start|> + N 個 vid + <|vision_end|>。ids NULL = 只計數。回傳 token 數，−1 = 標記不合
-static int vis_encode_prompt(const sbuf *prompt, int nimg, const int32_t *vid, const int *gh, const int *gw, int *r0, int32_t *ids, int cap) {
+// prompt（帶圖片標記）→ token id：每張圖 <|vision_start|> + N 個 −1 + <|vision_end|>（vid 由呼叫端從 r0 填）。ids NULL = 只計數。
+// 回傳 token 數，−1 = 標記不合
+static int vis_encode_prompt(const sbuf *prompt, int nimg, const int *gh, const int *gw, int *r0, int32_t *ids, int cap) {
     sm_tok_img *ti = malloc(sizeof(sm_tok_img) * (size_t)nimg);
     if (!ti) return -1;
-    for (int k = 0; k < nimg; k++) ti[k] = (sm_tok_img){.vid = vid ? vid[k] : -1, .n = gh[k] * gw[k]};
-    tok_lock();
+    for (int k = 0; k < nimg; k++) ti[k] = (sm_tok_img){.vid = -1, .n = gh[k] * gw[k]};
     const int n = sm_tok_encode_img(TK, prompt->p ? prompt->p : "", prompt->n, ti, nimg, ids, cap);
-    tok_unlock();
     for (int k = 0; r0 && k < nimg; k++) r0[k] = ti[k].r0;
     free(ti);
     return n;
@@ -876,28 +870,30 @@ static void job_free(job *j) {
 }
 
 // 帶圖片的請求（HTTP 執行緒）：base64 → probe（token 數）→ context 檢查 → 前處理（解碼、resize、sha）→ token id。
-// 成功回 true（*np、*ids；j->nvi… 設好）；失敗時已回應錯誤（4xx / 5xx），回 false。context 超過時回 true、ids 只計數（呼叫端照舊回 400）
+// 成功回 true（*np、*ids；j->nvi… 設好）；失敗時已回應錯誤（4xx / 5xx），回 false。context 超過時回 true、圖片不前處理（呼叫端照舊回 400）
 static bool vis_begin(job *j, conn *c, const chat_req *r, const sbuf *prompt, int *np, int32_t **ids) {
     const int n = r->nimg;
     uint8_t **bytes = calloc((size_t)n, sizeof *bytes);
     size_t *nb = calloc((size_t)n, sizeof *nb);
     int *gh = calloc((size_t)n, sizeof *gh), *gw = calloc((size_t)n, sizeof *gw), *r0 = calloc((size_t)n, sizeof *r0);
-    int32_t *vid = calloc((size_t)n, sizeof *vid);
     j->vpre = calloc((size_t)n, sizeof *j->vpre);
     j->vh = malloc(sizeof(int) * (size_t)n);
     j->vtab = calloc((size_t)n, sizeof *j->vtab);
     j->vord = malloc(sizeof(int) * (size_t)n);
     char m[320];
     int code = 0;
-    if (!bytes || !nb || !gh || !gw || !r0 || !vid || !j->vpre || !j->vh || !j->vtab || !j->vord) { code = 500; snprintf(m, sizeof m, "out of memory"); goto out; }
+    if (!bytes || !nb || !gh || !gw || !r0 || !j->vpre || !j->vh || !j->vtab || !j->vord) { code = 500; snprintf(m, sizeof m, "out of memory"); goto out; }
     j->nvi = n;
     for (int k = 0; k < n; k++) j->vh[k] = -1;
     if ((code = vis_probe_all(r, bytes, nb, gh, gw, m, sizeof m))) goto out;
-    *np = vis_encode_prompt(prompt, n, NULL, gh, gw, NULL, NULL, 0);
-    if (*np < 0) { code = 400; snprintf(m, sizeof m, "image placeholder mismatch in the prompt (a message contains the private-use character U+F0E02)"); goto out; }
     j->vtok = 0;
     for (int k = 0; k < n; k++) j->vtok += gh[k] * gw[k] + 2;
-    if (*np + 64 > CTX) { *ids = malloc(sizeof(int32_t)); goto out; } // 呼叫端回「prompt is too long」（不必前處理）
+    const size_t cap = sm_tok_max(TK, prompt->n) + (size_t)j->vtok;
+    *ids = malloc(sizeof(int32_t) * cap);
+    if (!*ids) { code = 500; snprintf(m, sizeof m, "out of memory"); goto out; }
+    *np = vis_encode_prompt(prompt, n, gh, gw, r0, *ids, (int)cap); // 圖片的位置先是 −1，前處理算出 sha 後填 vid
+    if (*np < 0) { code = 400; snprintf(m, sizeof m, "image placeholder mismatch in the prompt (a message contains the private-use character U+F0E02)"); goto out; }
+    if (*np + 64 > CTX) goto out; // 呼叫端回「prompt is too long」（不必前處理）
     const double t0 = sm_now();
     for (int k = 0; k < n; k++) {
         const int e = sm_vis_prep(bytes[k], nb[k], IMG_MAX_TOKENS, &j->vpre[k]);
@@ -908,13 +904,11 @@ static bool vis_begin(job *j, conn *c, const chat_req *r, const sbuf *prompt, in
         uint8_t sha[32];
         sm_vis_img_info(j->vpre[k], &h2, &w2, sha);
         if (h2 != gh[k] || w2 != gw[k]) { code = 500; snprintf(m, sizeof m, "image %d: internal error: probe and preprocessing disagree on the size", k + 1); goto out; }
-        vid[k] = sm_img_vid(sha);
+        const int32_t vid = sm_img_vid(sha);
+        for (int i = 0; i < gh[k] * gw[k]; i++) (*ids)[r0[k] + i] = vid;
         memcpy(j->vtab[k].sha, sha, 32);
     }
     j->vprep_ms = (sm_now() - t0) * 1e3;
-    *ids = malloc(sizeof(int32_t) * (size_t)(*np > 0 ? *np : 1));
-    if (!*ids) { code = 500; snprintf(m, sizeof m, "out of memory"); goto out; }
-    if (vis_encode_prompt(prompt, n, vid, gh, gw, r0, *ids, *np) != *np) { code = 500; snprintf(m, sizeof m, "internal error: image prompt encoding"); goto out; }
     { // 表：依 r0 遞增（tool 結果重排後，排出的順序可能與請求裡的不同）
         for (int k = 0; k < n; k++) j->vord[k] = k;
         for (int a = 1; a < n; a++)
@@ -938,7 +932,6 @@ out:
     free(gh);
     free(gw);
     free(r0);
-    free(vid);
     if (code) {
         free(*ids);
         *ids = NULL;
@@ -987,11 +980,9 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
     int np = 0;
     int32_t *ids = NULL;
     if (!r.nimg) { // 純文字（與加入圖片之前完全相同）
-        tok_lock();
-        np = sm_tok_encode(TK, prompt.p, prompt.n, NULL, 0);
-        ids = np > 0 ? malloc(sizeof(int32_t) * (size_t)np) : NULL;
-        if (ids) sm_tok_encode(TK, prompt.p, prompt.n, ids, np);
-        tok_unlock();
+        const size_t cap = sm_tok_max(TK, prompt.n);
+        ids = malloc(sizeof(int32_t) * (cap + 1)); // 多的在下面 realloc 時縮掉
+        if (ids) np = sm_tok_encode(TK, prompt.p, prompt.n, ids, (int)cap);
     } else if (!vis_begin(j, c, &r, &prompt, &np, &ids)) { // 圖片（錯誤已回應）
         sb_free(&prompt);
         chat_free(&r);
@@ -999,11 +990,11 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
         free(j);
         return NULL;
     }
-    if (!ids || np + 64 > CTX) { // 超過 context：回 Anthropic 標準錯誤，Claude Code 會自動壓縮對話
+    if (!ids || np <= 0 || np + 64 > CTX) { // 超過 context：回 Anthropic 標準錯誤，Claude Code 會自動壓縮對話
         char m[160];
-        if (ids) snprintf(m, sizeof m, "prompt is too long: %d tokens > %d maximum", np, CTX - 64);
-        else snprintf(m, sizeof m, np > 0 ? "out of memory" : "empty prompt");
-        respond_err(c, ids ? 400 : np > 0 ? 500 : 400, m);
+        if (ids && np > 0) snprintf(m, sizeof m, "prompt is too long: %d tokens > %d maximum", np, CTX - 64);
+        else snprintf(m, sizeof m, ids ? "empty prompt" : "out of memory");
+        respond_err(c, ids ? 400 : 500, m);
         free(ids);
         vis_free(j);
         sb_free(&prompt);
@@ -1069,7 +1060,6 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
             size_t acc = 0;
             char tb[300];
             int k = 0;
-            tok_lock();
             for (int i = 0; i < np && k < no; i++) {
                 // 圖片的虛擬 id（負數）在拿掉標記的文字裡是一個 "<|image_pad|>"（13 個位元組）：算在每張圖的第一個 id
                 const size_t l = ids[i] < 0 ? (i && ids[i - 1] == ids[i] ? 0 : 13) : (size_t)sm_tok_decode1(TK, ids[i], tb);
@@ -1079,7 +1069,6 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
                 }
                 acc += l;
             }
-            tok_unlock();
         }
         for (int i = 0, ns = lead_sys_turns(&r); i < np && npersist < PERSIST_MAX; i++)
             if (ids[i] == IM_END && !--ns) {
@@ -1592,6 +1581,18 @@ static double pf_seg_ms; // 上一段分段 prefill 實際花的時間（ms）
 static double pf_last;   // 上一段分段 prefill（pf_chunk 或連續批次的 pfstep）結束的時間：兩段之間至少隔 pf_gap_ms
 static void st_live(job *j); // /status：生成中的 token 數即時更新（下面）
 static double pf_gap_ms(void) { return pf_seg_ms > DEC_MIN_MS ? pf_seg_ms : DEC_MIN_MS; } // 兩段 prefill 之間至少讓生成跑多久
+static job *vw[SM_PAR_MAX]; // 等圖片編碼的請求（engine 執行緒；已經離開佇列、還沒選 slot）
+static int nvw;
+// 單獨跑的途中推進圖片編碼（encoder 只在 poll 時送出下一段，每次最多排兩段；沒有做完的段時只是查一次 event）。
+// 回傳 true = 有請求的圖片都好了或失敗了：要讓出，par_loop 才能收進來 / 回報。以前單獨跑時不推進也不讓出，圖片請求要等別人整個生成完
+static bool vw_step(void) {
+    bool ready = false;
+    for (int i = 0; i < nvw; i++) {
+        int code = 0;
+        ready |= vis_step(vw[i], &code) != 0; // 失敗的：par_loop 再呼叫一次會得到同樣的錯誤，在那裡結束請求
+    }
+    return ready;
+}
 static bool solo_cb(void *ctx, int32_t t) { // 要讓出時只設 yield：這一輪的 token 送完才停（模型狀態停在最後一個 token 之前）
     job *j = ctx;
     if (!j->got && !j->st.prompt) j->t1st = sm_now();
@@ -1600,19 +1601,21 @@ static bool solo_cb(void *ctx, int32_t t) { // 要讓出時只設 yield：這一
     // 思考到上限：馬上停（同 serial_cb、一起 decode 的 par_emit）。以前是「這一輪送完才停」：推測解碼一輪接受的其餘 token 也送出，
     // 思考超過上限、收尾插入的位置與單獨跑不同（cache_fuzz：開頭相同、第 100 個字元左右開始不同）
     if (j->g.wrap) return false;
+    const bool vrdy = vw_step();
     const double ms = (sm_now() - seg_t0) * 1e3;
-    if (!j->yflag && ms >= MIN_SLICE_MS && ((par_others && ms > (par_pfwait ? pf_gap_ms() : SLICE_MS)) || q_admit())) j->yflag = true;
+    if (!j->yflag && ms >= MIN_SLICE_MS && ((par_others && ms > (par_pfwait ? pf_gap_ms() : SLICE_MS)) || vrdy || q_admit())) j->yflag = true;
     st_live(j);
     return true;
 }
 static double ema(double o, double x, double w) { return o > 0 ? (1 - w) * o + w * x : x; }
 static void pf_rate_note(int n, double ms) { if (n >= 256 && ms > 1) pf_rate = ema(pf_rate, n / ms, 0.3); } // n 個 token 花了 ms
-// 單獨跑的長 prompt：每段 prefill 之間，用戶端斷線就停；有進得來的新請求（且這段至少跑了 MIN_SLICE_MS）就讓出。
+// 單獨跑的長 prompt：每段 prefill 之間，用戶端斷線就停；有進得來的新請求、或等圖片的請求編好了（且這段至少跑了 MIN_SLICE_MS）就讓出。
 // 讓出時 engine 在段界記快照（st->pf_done），之後接著算；取消的請求重試時也從這裡接續
 static bool solo_pfy(void *ctx) {
     job *j = ctx;
     if (conn_dead(j->c)) return true;
-    return (sm_now() - seg_t0) * 1e3 >= MIN_SLICE_MS && q_admit();
+    const bool vrdy = vw_step();
+    return (sm_now() - seg_t0) * 1e3 >= MIN_SLICE_MS && (vrdy || q_admit());
 }
 // 推測解碼跑一段（到結束、有新請求、或時間片用完）。回傳 true = 還沒結束（狀態留在 slot，下次從 prompt + 已生成接續）
 // *ng = 這一段生成了幾個 token、*pf = 其中花在 prefill 的 ms（呼叫端量輪流速度用；j 結束後就不能再碰，所以從這裡帶出來）
@@ -2734,8 +2737,6 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
     respond(c, 200, "application/json", o.p, o.n);
     sb_free(&o);
 }
-static job *vw[SM_PAR_MAX]; // 等圖片編碼的請求（engine 執行緒；已經離開佇列、還沒選 slot）
-static int nvw;
 static void *par_loop(void *arg) {
     (void)arg;
     job *act[SM_PAR_MAX];
@@ -2789,7 +2790,7 @@ static void *par_loop(void *arg) {
             if (!q_head) q_tail = NULL;
         }
         pthread_mutex_unlock(&q_mu);
-        { // 帶圖片的請求先編碼（每圈推進一點，別人照常 decode / prefill）；都好了才選 slot、開始 prefill
+        { // 帶圖片的請求先編碼（每圈推進一點，別人照常 decode / prefill；單獨跑的途中由 vw_step 推進）；都好了才選 slot、開始 prefill
             job *in[2 * SM_PAR_MAX];
             int nin = 0, keep = 0;
             for (int i = 0; i < nvw; i++) in[nin++] = vw[i];
@@ -3122,9 +3123,7 @@ static void handle_count(conn *c, const char *body, size_t blen) {
     log_prompt(&prompt);
     int np;
     if (!r.nimg) {
-        tok_lock(); // engine 執行緒同時在 decode（tokenizer 有共用的快取）
         np = sm_tok_encode(TK, prompt.p, prompt.n, NULL, 0);
-        tok_unlock();
     } else { // 圖片：每張 N + 2 個（N 由檔頭算，不必解碼像素）
         const int n = r.nimg;
         uint8_t **bytes = calloc((size_t)n, sizeof *bytes);
@@ -3132,7 +3131,7 @@ static void handle_count(conn *c, const char *body, size_t blen) {
         int *gh = calloc((size_t)n, sizeof *gh), *gw = calloc((size_t)n, sizeof *gw);
         char m[320] = "out of memory";
         int code = !bytes || !nb || !gh || !gw ? 500 : vis_probe_all(&r, bytes, nb, gh, gw, m, sizeof m);
-        if (!code && (np = vis_encode_prompt(&prompt, n, NULL, gh, gw, NULL, NULL, 0)) < 0) {
+        if (!code && (np = vis_encode_prompt(&prompt, n, gh, gw, NULL, NULL, 0)) < 0) {
             code = 400;
             snprintf(m, sizeof m, "image placeholder mismatch in the prompt (a message contains the private-use character U+F0E02)");
         }

@@ -10,7 +10,7 @@
 
 // ---------------------------------------------------------------- GPU 端
 enum { V_QUEUED = 0, V_RUN = 1, V_DONE = 2 }; // 失敗：state < 0（SM_VIS_E_*）
-enum { V_INFLIGHT = 2 };                       // GPU 上最多排著幾段
+enum { V_INFLIGHT = 2, V_NEV = V_INFLIGHT + 1 }; // poll 時 GPU 上最多排著幾批（一批一段）；eng_vis_ahead 可以再多一批（很多段）
 
 typedef struct {
     bool used;
@@ -38,11 +38,12 @@ struct eng_vis {
     vent *ent;
     int nent;
     size_t emb_bytes, cache_cap, ws_keep;
-    int run;                 // 正在編的項（-1 = 沒有）
+    int run;                 // 正在送的項（-1 = 沒有；全部送出後換下一張，做完沒看各自的 e1）
     unsigned long long clock, seq;
     long long n_enc, n_hit;  // 實際編碼 / 共用（快取命中或排隊中）的張數
     double slice_ms;
-    cudaEvent_t ev[V_INFLIGHT]; // 排著的段的結束點（環狀，ev_h 起 nev 個）
+    cudaEvent_t ev[V_NEV];   // 排著的各批的結束點（環狀，ev_h 起 nev 個）
+    int evn[V_NEV];          // 各批有幾段
     int ev_h, nev;
 };
 
@@ -70,7 +71,7 @@ eng_vis *eng_vis_new(eng *E) {
     int lo = 0, hi = 0;
     cudaDeviceGetStreamPriorityRange(&lo, &hi);
     if (cudaStreamCreateWithPriority(&V->s, cudaStreamNonBlocking, lo) != cudaSuccess) { free(V); return NULL; }
-    for (int i = 0; i < V_INFLIGHT; i++)
+    for (int i = 0; i < V_NEV; i++)
         if (cudaEventCreateWithFlags(&V->ev[i], cudaEventDisableTiming) != cudaSuccess) { eng_vis_free(V); return NULL; }
     return V;
 }
@@ -92,7 +93,7 @@ void eng_vis_free(eng_vis *V) {
     free(V->ent);
     sm_dbuf_free(V->E->g, &V->ws);
     sm_dbuf_free(V->E->g, &V->wbuf);
-    for (int i = 0; i < V_INFLIGHT; i++) if (V->ev[i]) cudaEventDestroy(V->ev[i]);
+    for (int i = 0; i < V_NEV; i++) if (V->ev[i]) cudaEventDestroy(V->ev[i]);
     if (V->s) cudaStreamDestroy(V->s);
     free(V);
 }
@@ -191,26 +192,35 @@ int eng_vis_submit(eng_vis *V, sm_vis_img *p) {
 
 static void ws_drop(eng_vis *V) { sm_dbuf_free(V->E->g, &V->ws); }
 
-// 開始編下一張（排隊最久的）：ws、輸出、event、kvis_job
+// 還有圖在 GPU 上（送到一半，或全部送出、還沒做完）
+static bool busy(const eng_vis *V) {
+    for (int i = 0; i < V->nent; i++) if (V->ent[i].used && V->ent[i].state == V_RUN) return true;
+    return false;
+}
+
+// 開始編下一張（排隊最久的）：ws、輸出、event、kvis_job。前一張可以還在 GPU 上做（同一條 stream，依序用同一份 ws）；
+// 但要放記憶體時（ws 不夠大、快取要淘汰）先不開始，等前面的做完：cudaFree 會等整個裝置，host 會卡在這裡
 static void start_next(eng_vis *V) {
     vent *t = NULL;
     for (int i = 0; i < V->nent; i++) {
         vent *c = &V->ent[i];
         if (c->used && c->state == V_QUEUED && (!t || c->seq < t->seq)) t = c;
     }
+    const bool bz = busy(V);
     if (!t) {
-        if (V->ws.size > V->ws_keep) ws_drop(V); // 大圖的 ws（16384 token 時 2.42 GB）不留著
+        if (!bz && V->ws.size > V->ws_keep) ws_drop(V); // 大圖的 ws（16384 token 時 2.42 GB）不留著
         return;
     }
     const int pgh = t->p->im.gh, pgw = t->p->im.gw; // patch 格數
     const size_t need = kvis_ws_bytes(pgh, pgw);
+    const size_t eb = (size_t)t->gh * t->gw * KVIS_OUT * sizeof(float);
+    if (bz && (V->ws.size < need || V->emb_bytes + eb > V->cache_cap)) return;
     int rc = 0;
     if (!need) rc = SM_VIS_E_ARG;
     if (!rc && V->ws.size < need) {
         ws_drop(V);
         if (!sm_dbuf_new(V->E->g, need, &V->ws)) { fprintf(stderr, "[vision] ws %.2f GB：%s\n", need / 1e9, sm_gpu_error()); rc = SM_VIS_E_GPU; }
     }
-    const size_t eb = (size_t)t->gh * t->gw * KVIS_OUT * sizeof(float);
     evict(V, V->cache_cap > eb ? V->cache_cap - eb : 0);
     if (!rc && !sm_dbuf_new(V->E->g, eb, &t->emb)) { fprintf(stderr, "[vision] embedding %.1f MB：%s\n", eb / 1e6, sm_gpu_error()); rc = SM_VIS_E_GPU; }
     if (!rc) V->emb_bytes += eb;
@@ -229,52 +239,78 @@ static void start_next(eng_vis *V) {
     V->run = (int)(t - V->ent);
 }
 
-// 推進：收掉做完的段 → 編完的換下一張 → 補送新的段（GPU 上最多 V_INFLIGHT 段）。wait：先等最早的那一段（不空轉）
-static void pump(eng_vis *V, bool wait) {
+// 收掉 GPU 做完的批次與圖。wait：先等最早的那一批（不空轉）
+static void reap(eng_vis *V, bool wait) {
     while (V->nev) {
         const cudaError_t e = wait ? cudaEventSynchronize(V->ev[V->ev_h]) : cudaEventQuery(V->ev[V->ev_h]);
         if (e == cudaErrorNotReady) break;
         wait = false;
-        V->ev_h = (V->ev_h + 1) % V_INFLIGHT;
+        V->ev_h = (V->ev_h + 1) % V_NEV;
         V->nev--;
         if (e != cudaSuccess && V->run >= 0) {
             V->ent[V->run].state = vfail("encoder", e);
             V->run = -1;
         }
     }
-    for (;;) {
-        if (V->run >= 0) {
-            vent *t = &V->ent[V->run];
-            if (t->sent && !V->nev) { // 全部做完
-                t->state = V_DONE;
-                t->t_done = sm_now();
-                sm_vis_img_free(t->p); // kernel 讀完了
-                t->p = NULL;
-                V->run = -1;
-                evict(V, V->cache_cap);
-            }
-        }
-        if (V->run < 0) start_next(V);
-        if (V->run < 0) return;
-        vent *t = &V->ent[V->run];
-        while (!t->sent && V->nev < V_INFLIGHT) {
-            int more = 0;
-            const int rc = kvis_job_run(V->s, &t->job, V->slice_ms, &more);
-            if (rc) {
-                t->state = rc < 0 ? SM_VIS_E_ARG : vfail("kvis_job_run", (cudaError_t)rc);
-                if (rc < 0) fprintf(stderr, "[vision] kvis_job_run：參數錯\n");
-                break;
-            }
-            cudaError_t e = more ? cudaSuccess : cudaEventRecord(t->e1, V->s);
-            if (e == cudaSuccess) e = cudaEventRecord(V->ev[(V->ev_h + V->nev) % V_INFLIGHT], V->s);
-            if (e != cudaSuccess) { t->state = vfail("cudaEventRecord", e); break; }
-            V->nev++;
-            t->sent = !more;
-        }
-        if (t->state < 0) { V->run = -1; continue; } // 失敗：換下一張（之前送出的段在同一條 stream 上，先做完）
-        if (t->sent && !V->nev) continue;            // 這次就做完了（極小的圖）
-        return;
+    bool done = false;
+    for (int i = 0; i < V->nent; i++) { // 全部送出的圖：最後一段之後的 e1
+        vent *t = &V->ent[i];
+        if (!t->used || t->state != V_RUN || !t->sent) continue;
+        const cudaError_t e = cudaEventQuery(t->e1);
+        if (e == cudaErrorNotReady) continue;
+        t->state = e == cudaSuccess ? V_DONE : vfail("encoder", e);
+        t->t_done = sm_now();
+        sm_vis_img_free(t->p); // kernel 讀完了
+        t->p = NULL;
+        done = true;
     }
+    if (done) evict(V, V->cache_cap);
+}
+
+// 送出接下來的最多 n 段（一張送完接著下一張），共用一個結束點。每段的大小都是 slice_ms：一次多排幾段只是排得久，單一 kernel 不會變長。
+// 回傳送了幾段（0 = 沒有圖要編，或下一張要等前面的做完）
+static int submit(eng_vis *V, int n) {
+    int k = 0;
+    while (k < n) {
+        if (V->run < 0) start_next(V);
+        if (V->run < 0) break;
+        vent *t = &V->ent[V->run];
+        int more = 0;
+        const int rc = kvis_job_run(V->s, &t->job, V->slice_ms, &more);
+        if (rc) { // 失敗：換下一張（之前送出的段在同一條 stream 上，先做完）
+            t->state = rc < 0 ? SM_VIS_E_ARG : vfail("kvis_job_run", (cudaError_t)rc);
+            if (rc < 0) fprintf(stderr, "[vision] kvis_job_run：參數錯\n");
+            V->run = -1;
+            continue;
+        }
+        k++;
+        if (more) continue;
+        const cudaError_t e = cudaEventRecord(t->e1, V->s);
+        if (e == cudaSuccess) t->sent = true;
+        else t->state = vfail("cudaEventRecord", e);
+        V->run = -1;
+    }
+    if (!k) return 0;
+    const int q = (V->ev_h + V->nev) % V_NEV;
+    const cudaError_t e = cudaEventRecord(V->ev[q], V->s);
+    if (e == cudaSuccess) { V->evn[q] = k; V->nev++; }
+    else if (V->run >= 0) { V->ent[V->run].state = vfail("cudaEventRecord", e); V->run = -1; }
+    return k;
+}
+
+// 推進：收掉做完的 → 補送新的段（GPU 上最多 V_INFLIGHT 批）
+static void pump(eng_vis *V, bool wait) {
+    reap(V, wait);
+    while (V->nev < V_INFLIGHT && submit(V, 1)) {}
+}
+
+void eng_vis_ahead(eng_vis *V, double ms) {
+    if (!V) return;
+    reap(V, false);
+    if (V->nev == V_NEV) return;
+    int n = V->slice_ms > 0 ? (int)(ms / V->slice_ms) : 1; // ≤ 0（測試）：一段就是整張
+    for (int i = 0; i < V->nev; i++) n -= V->evn[(V->ev_h + i) % V_NEV]; // 還排著的也算
+    submit(V, n);
 }
 
 int eng_vis_poll(eng_vis *V, int h) {
@@ -318,7 +354,7 @@ size_t eng_vis_trim(eng_vis *V) {
     if (!V) return 0;
     const size_t b0 = eng_vis_bytes(V);
     evict(V, 0);
-    if (V->run < 0) {
+    if (!busy(V)) {
         bool queued = false;
         for (int i = 0; i < V->nent; i++) queued |= V->ent[i].used && V->ent[i].state == V_QUEUED;
         if (!queued) ws_drop(V);
