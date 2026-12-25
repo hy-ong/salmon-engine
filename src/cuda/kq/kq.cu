@@ -13,7 +13,9 @@
 #include "pdl_early.cuh"
 #include "../kops/common.cuh" // kops::fwht128_warp
 #include <cuda_runtime.h>
+#include <stdlib.h>
 #include <utility>
+#include <vector>
 
 using namespace kq;
 
@@ -506,14 +508,25 @@ template <int T> __global__ void k_dq(const uint8_t *W, size_t rowbytes, int K, 
 
 // ---------------------------------------------------------------- host
 
+// shared memory 的 carveout 開到最大（否則 driver 可能只給一個 block 的 shared memory，occupancy 減半）。
+// 預設（SALMON_KQ_CARVEOUT 沒設或 0）只有每種參數型別第一個送的 kernel 設得到：launch 的 static 是依參數型別的樣板實例，不是依 kernel。
+// 同型別的 k_mv 各實例、k_moe_*、k_sx_comb / k_sxq_comb 因此大多沒設。1：每個 kernel 都設，而且在算 occupancy（resident_blocks）之前
+// （k_mv 的 grid 由 occupancy 決定，速度可能不同；每列的結果與 grid 無關）
+bool carve_all() {
+    static const bool on = getenv("SALMON_KQ_CARVEOUT") && atoi(getenv("SALMON_KQ_CARVEOUT"));
+    return on;
+}
+template <class K> void carve(K kern) {
+    static std::vector<K> done; // 同型別的 kernel 共用一份：記下設過哪幾個
+    for (K k : done) if (k == kern) return;
+    cudaFuncSetAttribute(kern, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);
+    done.push_back(kern);
+}
 template <class... EA, class... AA>
 int launch(void (*kern)(EA...), dim3 grid, dim3 block, size_t smem, kq_stream s, bool pdl, AA &&...args) {
-    // shared memory 的 carveout 開到最大（否則 driver 可能只給一個 block 的 shared memory，occupancy 減半）；每個 kernel 一次
-    static bool attr_done = false;
-    if (!attr_done) {
-        cudaFuncSetAttribute(kern, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);
-        attr_done = true;
-    }
+    static bool first = true;
+    if (carve_all() || first) carve(kern);
+    first = false;
     cudaLaunchConfig_t cfg = {};
     cfg.gridDim = grid;
     cfg.blockDim = block;
@@ -622,6 +635,7 @@ MvPlan mv_plan(const TInfo &ti, int N, int K, int NB) {
 template <class Kern> int resident_blocks(Kern k, size_t smem, size_t &last, int &occ) {
     if (last != smem) {
         int n = 0;
+        if (carve_all()) carve(k);
         if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&n, k, NTH, smem) != cudaSuccess || n < 1) n = 1;
         occ = n;
         last = smem;
