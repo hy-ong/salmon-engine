@@ -80,12 +80,15 @@ __device__ __forceinline__ void rope_tb(float *v, const float2 *row) {
         v[d + RD / 2] = b * c + a * s;
     }
 }
-template <int V = 0, bool NQ = false, bool TB = false> // TB：rope 讀表 rt（只配 V = 0、NQ；kops_attn_prep_nq）
+// TB：rope 讀表 rt（只配 V = 0）。1：prefill（kops_rope_tab，配 NQ；kops_attn_prep_nq）；2：decode（kops_rope_dec，第 t 列兩份 32 對：位置、區塊起點）
+template <int V = 0, bool NQ = false, int TB = 0>
 // NQ（protoC B，prefill）：不做 q head（grid (KVH + IH + 1, nb)：k / v、indexer q、raw k），q 由 k_attn 自己做
 __device__ __forceinline__ void attn_prep_body(const int32_t *pos_p, const float *qg, const float *kin, const float *vin, const float *iqk,
                                                kops_w qn, kops_w kn, kops_w iqn, kops_w ikn, const kops_kv &kv, float *q, float *iq, int t,
-                                               const kops_vimg *vt = nullptr, const float2 *rt = nullptr) {
-    gdep_wait();
+                                               const kops_vimg *vt = nullptr, const float2 *rt = nullptr, bool ed = false) {
+    static_assert(!TB || !V, "表只有一維的 rope");
+    constexpr int RS = TB == 2 ? RD : RD / 2; // 表的列距
+    gdep_wait_go(ed);
     __shared__ float tmp[32], v[HD];
     const int hh = NQ ? (blockIdx.x < KVH ? QH + (int)blockIdx.x : QH + KVH + (int)blockIdx.x - KVH)
                    : q ? (int)blockIdx.x : blockIdx.x < KVH ? QH + (int)blockIdx.x : QH + KVH + IH, tid = threadIdx.x;
@@ -97,7 +100,7 @@ __device__ __forceinline__ void attn_prep_body(const int32_t *pos_p, const float
         const float r = rsqrtf(block_sum(x * x, tmp) / HD + KOPS_EPS);
         v[tid] = x * r * ldw(isq ? qn : kn, tid);
         __syncthreads();
-        if constexpr (TB) rope_tb(v, rt + (size_t)t * (RD / 2));
+        if constexpr (TB) rope_tb(v, rt + (size_t)t * RS);
         else rope_at<V, false>(v, pos, vt);
         __syncthreads();
         if (isq) q[((size_t)t * QH + hh) * HD + tid] = v[tid];
@@ -114,7 +117,7 @@ __device__ __forceinline__ void attn_prep_body(const int32_t *pos_p, const float
         const float r = rsqrtf(block_sum(x * x, tmp) / ID + KOPS_EPS);
         if (tid < ID) v[tid] = x * r * ldw(iqn, tid);
         __syncthreads();
-        if constexpr (TB) rope_tb(v, rt + (size_t)t * (RD / 2));
+        if constexpr (TB) rope_tb(v, rt + (size_t)t * RS);
         else rope_at<V, false>(v, pos, vt);
         __syncthreads();
         if (tid < ID) iq[(size_t)t * IH * ID + h * ID + tid] = v[tid];
@@ -134,19 +137,21 @@ __device__ __forceinline__ void attn_prep_body(const int32_t *pos_p, const float
     const float r = rsqrtf(block_sum(tid < ID ? m * m : 0.0f, tmp) / ID + KOPS_EPS);
     if (tid < ID) v[tid] = m * r * ldw(ikn, tid);
     __syncthreads();
-    if (TB && nb * CR >= p0) rope_tb(v, rt + (size_t)(nb * CR - p0) * (RD / 2));
+    if (TB == 2) rope_tb(v, rt + (size_t)t * RS + RD / 2);
+    else if (TB && nb * CR >= p0) rope_tb(v, rt + (size_t)(nb * CR - p0) * (RD / 2));
     else rope_at<V, true>(v, nb * CR, vt);
     __syncthreads();
     if (tid < ID) kv_kblk(kv, nb)[tid] = f2h(v[tid]);
 }
+template <int TB>
 __global__ void __launch_bounds__(256) k_attn_prep(const int32_t *pos_p, const float *qg, const float *kin, const float *vin,
                                                    const float *iqk, kops_w qn, kops_w kn, kops_w iqn, kops_w ikn, kops_kv kv,
-                                                   float *q, float *iq) {
-    attn_prep_body(pos_p, qg, kin, vin, iqk, qn, kn, iqn, ikn, kv, q, iq, blockIdx.y);
+                                                   float *q, float *iq, const float2 *rt, bool ed) {
+    attn_prep_body<0, false, TB>(pos_p, qg, kin, vin, iqk, qn, kn, iqn, ikn, kv, q, iq, blockIdx.y, nullptr, rt, ed);
 }
 __global__ void __launch_bounds__(256) k_attn_prep_nq(const int32_t *pos_p, const float *kin, const float *vin, const float *iqk, kops_w kn,
                                                        kops_w iqn, kops_w ikn, kops_kv kv, float *iq, const float2 *rt) {
-    attn_prep_body<0, true, true>(pos_p, nullptr, kin, vin, iqk, kops_w{}, kn, iqn, ikn, kv, nullptr, iq, blockIdx.y, nullptr, rt);
+    attn_prep_body<0, true, 1>(pos_p, nullptr, kin, vin, iqk, kops_w{}, kn, iqn, ikn, kv, nullptr, iq, blockIdx.y, nullptr, rt);
 }
 __global__ void __launch_bounds__(256) k_rope_tab(const int32_t *pos_p, int n, float2 *rt) {
     gdep_wait();
@@ -156,31 +161,55 @@ __global__ void __launch_bounds__(256) k_rope_tab(const int32_t *pos_p, int n, f
     rope_cs(i % (RD / 2), *pos_p + i / (RD / 2), c, s);
     rt[i] = make_float2(c, s);
 }
+// decode 的表的一列（64 對）：前 32 對 = 位置 pos，後 32 對 = pos 所在區塊的起點（區塊 key 用）；同一個 rope_cs
+__device__ __forceinline__ void rope_dec_row(int pos, float2 *row) {
+    const int i = threadIdx.x;
+    float c, s;
+    rope_cs(i % (RD / 2), i < RD / 2 ? pos : pos / CR * CR, c, s);
+    row[i] = make_float2(c, s);
+}
+__global__ void __launch_bounds__(RD) k_rope_dec(const int32_t *pos_p, float2 *rt, bool ed) { // grid nb
+    gdep_wait_go(ed);
+    rope_dec_row(*pos_p + (int)blockIdx.x, rt + (size_t)blockIdx.x * RD);
+}
+// grid (序列, nmax)：序列 x 的第 y 個 token 寫第 sq[x].row + y 列；vms = false：每個序列 1 個 token（不看 sq[x].n）
+__global__ void __launch_bounds__(RD) k_rope_dec_ms(const kops_seq *sq, bool vms, float2 *rt, bool ed) {
+    gdep_wait_go(ed);
+    const kops_seq *s = sq + blockIdx.x;
+    const int t = blockIdx.y;
+    if (vms && t >= s->n) return;
+    rope_dec_row(*s->pos + t, rt + ((size_t)s->row + t) * RD);
+}
 // 多序列（每個序列 1 個 token）：grid (QH + KVH + IH + 1, 序列)，KV = sq[y].kv[ai]
+template <int TB>
 __global__ void __launch_bounds__(256) k_attn_prep_ms(const kops_seq *sq, int ai, const float *qg, const float *kin, const float *vin,
-                                                      const float *iqk, kops_w qn, kops_w kn, kops_w iqn, kops_w ikn, float *q, float *iq) {
+                                                      const float *iqk, kops_w qn, kops_w kn, kops_w iqn, kops_w ikn, float *q, float *iq,
+                                                        const float2 *rt, bool ed) {
     gdep_wait();
     const kops_seq *s = sq + blockIdx.y;
     const size_t r = (size_t)s->row;
-    attn_prep_body(s->pos, q ? qg + r * 2 * QH * HD : nullptr, kin + r * KVH * HD, vin + r * KVH * HD, iqk + r * (IH + 1) * ID, qn, kn, iqn, ikn,
-                   s->kv[ai], q ? q + r * QH * HD : nullptr, q ? iq + r * IH * ID : nullptr, 0);
+    attn_prep_body<0, false, TB>(s->pos, q ? qg + r * 2 * QH * HD : nullptr, kin + r * KVH * HD, vin + r * KVH * HD, iqk + r * (IH + 1) * ID, qn, kn, iqn, ikn,
+                   s->kv[ai], q ? q + r * QH * HD : nullptr, q ? iq + r * IH * ID : nullptr, 0, nullptr, TB ? rt + r * RD : nullptr, ed);
 }
 // 驗證的多序列（序列 y 有 sq[y].n 個 token，位置 *sq[y].pos 起）：grid (QH + KVH + IH + 1, 序列, nmax)，z ≥ n 的 block 直接結束
+template <int TB>
 __global__ void __launch_bounds__(256) k_attn_prep_vms(const kops_seq *sq, int ai, const float *qg, const float *kin, const float *vin,
-                                                       const float *iqk, kops_w qn, kops_w kn, kops_w iqn, kops_w ikn, float *q, float *iq) {
+                                                       const float *iqk, kops_w qn, kops_w kn, kops_w iqn, kops_w ikn, float *q, float *iq,
+                                                        const float2 *rt, bool ed) {
     gdep_wait();
     const kops_seq *s = sq + blockIdx.y;
     if ((int)blockIdx.z >= s->n) return;
     const size_t r = (size_t)s->row;
-    attn_prep_body(s->pos, qg + r * 2 * QH * HD, kin + r * KVH * HD, vin + r * KVH * HD, iqk + r * (IH + 1) * ID, qn, kn, iqn, ikn, s->kv[ai],
-                   q + r * QH * HD, iq + r * IH * ID, blockIdx.z);
+    attn_prep_body<0, false, TB>(s->pos, qg + r * 2 * QH * HD, kin + r * KVH * HD, vin + r * KVH * HD, iqk + r * (IH + 1) * ID, qn, kn, iqn, ikn, s->kv[ai],
+                   q + r * QH * HD, iq + r * IH * ID, blockIdx.z, nullptr, TB ? rt + r * RD : nullptr, ed);
 }
 
 // vision 版（rope 位置照 vt；kops_attn_prep_v / _ms_v / _vms_v）：同上三個 kernel，另一份實例（官方的不變）
 template <int V>
 __global__ void __launch_bounds__(256) k_attn_prep_v(const int32_t *pos_p, const kops_vimg *vt, const float *qg, const float *kin, const float *vin,
-                                                     const float *iqk, kops_w qn, kops_w kn, kops_w iqn, kops_w ikn, kops_kv kv, float *q, float *iq) {
-    attn_prep_body<V>(pos_p, qg, kin, vin, iqk, qn, kn, iqn, ikn, kv, q, iq, blockIdx.y, vt);
+                                                     const float *iqk, kops_w qn, kops_w kn, kops_w iqn, kops_w ikn, kops_kv kv, float *q, float *iq,
+                                                     bool ed) {
+    attn_prep_body<V>(pos_p, qg, kin, vin, iqk, qn, kn, iqn, ikn, kv, q, iq, blockIdx.y, vt, nullptr, ed);
 }
 // 測試：列 0 … n − 1 的 rope 位置 (t, h, w) → out [n][3]
 __global__ void k_vpos(const kops_vimg *vt, int n, int32_t *out) {
@@ -190,21 +219,23 @@ __global__ void k_vpos(const kops_vimg *vt, int n, int32_t *out) {
     out[3 * r] = p.x, out[3 * r + 1] = p.y, out[3 * r + 2] = p.z;
 }
 __global__ void __launch_bounds__(256) k_attn_prep_ms_v(const kops_seq *sq, int ai, const float *qg, const float *kin, const float *vin,
-                                                        const float *iqk, kops_w qn, kops_w kn, kops_w iqn, kops_w ikn, float *q, float *iq) {
+                                                        const float *iqk, kops_w qn, kops_w kn, kops_w iqn, kops_w ikn, float *q, float *iq,
+                                                         bool ed) {
     gdep_wait();
     const kops_seq *s = sq + blockIdx.y;
     const size_t r = (size_t)s->row;
     attn_prep_body<1>(s->pos, q ? qg + r * 2 * QH * HD : nullptr, kin + r * KVH * HD, vin + r * KVH * HD, iqk + r * (IH + 1) * ID, qn, kn, iqn, ikn,
-                         s->kv[ai], q ? q + r * QH * HD : nullptr, q ? iq + r * IH * ID : nullptr, 0, s->vt);
+                         s->kv[ai], q ? q + r * QH * HD : nullptr, q ? iq + r * IH * ID : nullptr, 0, s->vt, nullptr, ed);
 }
 __global__ void __launch_bounds__(256) k_attn_prep_vms_v(const kops_seq *sq, int ai, const float *qg, const float *kin, const float *vin,
-                                                         const float *iqk, kops_w qn, kops_w kn, kops_w iqn, kops_w ikn, float *q, float *iq) {
+                                                         const float *iqk, kops_w qn, kops_w kn, kops_w iqn, kops_w ikn, float *q, float *iq,
+                                                         bool ed) {
     gdep_wait();
     const kops_seq *s = sq + blockIdx.y;
     if ((int)blockIdx.z >= s->n) return;
     const size_t r = (size_t)s->row;
     attn_prep_body<1>(s->pos, qg + r * 2 * QH * HD, kin + r * KVH * HD, vin + r * KVH * HD, iqk + r * (IH + 1) * ID, qn, kn, iqn, ikn, s->kv[ai],
-                         q + r * QH * HD, iq + r * IH * ID, blockIdx.z, s->vt);
+                         q + r * QH * HD, iq + r * IH * ID, blockIdx.z, s->vt, nullptr, ed);
 }
 
 __device__ __forceinline__ bool is_sparse(int pos) { return pos + 1 > KOPS_DENSE_MAX; }
@@ -212,8 +243,8 @@ __device__ __forceinline__ bool is_sparse(int pos) { return pos + 1 > KOPS_DENSE
 // ---------------------------------------------------------------- 2. 分數：8 個 lane 一個區塊（每個 lane 16 維），grid-stride
 constexpr int SC_BLOCKS = 192;
 template <int NB>
-__device__ __forceinline__ void qsa_score_body(const int32_t *pos_p, const float *iq, const kops_kv &kv, float *score, int smax) {
-    gdep_wait();
+__device__ __forceinline__ void qsa_score_body(const int32_t *pos_p, const float *iq, const kops_kv &kv, float *score, int smax, bool ed) {
+    gdep_wait_go(ed);
     const int p0 = *pos_p;
     const int g8 = threadIdx.x & 7, grp = (blockIdx.x * blockDim.x + threadIdx.x) >> 3, ngrp = (gridDim.x * blockDim.x) >> 3;
     const float sc = rsqrtf((float)ID);
@@ -261,16 +292,18 @@ __device__ __forceinline__ void qsa_score_body(const int32_t *pos_p, const float
     }
 }
 template <int NB>
-__global__ void __launch_bounds__(256) k_qsa_score(const int32_t *pos_p, const float *iq, kops_kv kv, float *score, int smax) {
-    qsa_score_body<NB>(pos_p, iq, kv, score, smax);
+__global__ void __launch_bounds__(256) k_qsa_score(const int32_t *pos_p, const float *iq, kops_kv kv, float *score, int smax,
+                                                   bool ed) {
+    qsa_score_body<NB>(pos_p, iq, kv, score, smax, ed);
 }
 // 多序列：grid (nblk, 序列)；每個分數由固定的 8 個 lane 算，與 grid 大小無關（與單一序列逐位元相同）
-__global__ void __launch_bounds__(256) k_qsa_score_ms(const kops_seq *sq, int ai, const float *iq, float *score, int smax) {
+__global__ void __launch_bounds__(256) k_qsa_score_ms(const kops_seq *sq, int ai, const float *iq, float *score, int smax,
+                                                      bool ed) {
     gdep_wait();
     const kops_seq *s = sq + blockIdx.y;
     const size_t r = (size_t)s->row;
     if (!is_sparse(*s->pos)) return;
-    qsa_score_body<1>(s->pos, iq + r * IH * ID, s->kv[ai], score + r * smax, smax);
+    qsa_score_body<1>(s->pos, iq + r * IH * ID, s->kv[ai], score + r * smax, smax, ed);
 }
 
 // ---------------------------------------------------------------- 3. 前 512 個：一個 token 一個 block（1024 執行緒）
@@ -279,8 +312,8 @@ __device__ __forceinline__ uint32_t skey(float f) { // 分數 ≥ 0：位元當 
     const uint32_t u = __float_as_uint(f);
     return (u & 0x80000000u) ? 0u : u;
 }
-__device__ __forceinline__ void qsa_topk_body(const int32_t *pos_p, const float *score, int smax, uint32_t *sel0, int z) {
-    gdep_wait();
+__device__ __forceinline__ void qsa_topk_body(const int32_t *pos_p, const float *score, int smax, uint32_t *sel0, int z, bool ed) {
+    gdep_wait_go(ed);
     __shared__ sel_smem S;
     const int pos = *pos_p + z, tid = threadIdx.x;
     if (!is_sparse(pos)) return;
@@ -296,25 +329,30 @@ __device__ __forceinline__ void qsa_topk_body(const int32_t *pos_p, const float 
     const uint32_t thr = radix_kth<TK_T>(key, nv, SEL, S, need);
     radix_emit<TK_T>(key, nv, thr, need, S, [sel](uint32_t o, int i) { sel[o] = (uint32_t)i; });
 }
-__global__ void __launch_bounds__(TK_T) k_qsa_topk(const int32_t *pos_p, const float *score, int smax, uint32_t *sel0) {
-    qsa_topk_body(pos_p, score, smax, sel0, blockIdx.x);
+__global__ void __launch_bounds__(TK_T) k_qsa_topk(const int32_t *pos_p, const float *score, int smax, uint32_t *sel0, bool ed) {
+    qsa_topk_body(pos_p, score, smax, sel0, blockIdx.x, ed);
 }
-__global__ void __launch_bounds__(TK_T) k_qsa_topk_ms(const kops_seq *sq, const float *score, int smax, uint32_t *sel) {
+__global__ void __launch_bounds__(TK_T) k_qsa_topk_ms(const kops_seq *sq, const float *score, int smax, uint32_t *sel, bool ed) {
     gdep_wait();
     const kops_seq *s = sq + blockIdx.x;
     const size_t r = (size_t)s->row;
-    qsa_topk_body(s->pos, score + r * smax, smax, sel + r * SEL, 0);
+    qsa_topk_body(s->pos, score + r * smax, smax, sel + r * SEL, 0, ed);
 }
 
 } // namespace kops
 
 using namespace kops;
 
+extern "C" int kops_attn_prep_rt(kops_stream s, int nb, const int32_t *pos, const float *qg, const float *k, const float *v, const float *iqk,
+                                 kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, const kops_kv *kv, float *q, float *iq,
+                                 const float *rt) {
+    if (nb < 1 || nb > 65535 || (q && (!qg || !iq))) return (int)cudaErrorInvalidValue; // grid.y 的上限；kernel 不依賴 nb（shared 是固定大小、沒有工作區）
+    return launch(s, dim3(q ? QH + KVH + IH + 1 : KVH + 1, nb), dim3(256), 0, rt ? k_attn_prep<2> : k_attn_prep<0>, pos, qg, k, v, iqk, q_norm, k_norm,
+                  iq_norm, ik_norm, *kv, q, iq, (const float2 *)rt, early(PDLE_ATTN));
+}
 extern "C" int kops_attn_prep(kops_stream s, int nb, const int32_t *pos, const float *qg, const float *k, const float *v, const float *iqk,
                               kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, const kops_kv *kv, float *q, float *iq) {
-    if (nb < 1 || nb > 65535 || (q && (!qg || !iq))) return (int)cudaErrorInvalidValue; // grid.y 的上限；kernel 不依賴 nb（shared 是固定大小、沒有工作區）
-    return launch(s, dim3(q ? QH + KVH + IH + 1 : KVH + 1, nb), dim3(256), 0, k_attn_prep, pos, qg, k, v, iqk, q_norm, k_norm, iq_norm, ik_norm,
-                  *kv, q, iq);
+    return kops_attn_prep_rt(s, nb, pos, qg, k, v, iqk, q_norm, k_norm, iq_norm, ik_norm, kv, q, iq, nullptr);
 }
 
 extern "C" int kops_qsa_select(kops_stream s, int nb, const int32_t *pos, const float *iq, const kops_kv *kv, float *score, int smax,
@@ -322,35 +360,54 @@ extern "C" int kops_qsa_select(kops_stream s, int nb, const int32_t *pos, const 
     if (smax < kv->cap / CR) return (int)cudaErrorInvalidValue;
 #define F(NB)                                                                                                         \
     [&]() {                                                                                                           \
-        int e = launch(s, dim3(SC_BLOCKS), dim3(256), 0, k_qsa_score<NB>, pos, iq, *kv, score, smax);           \
+        int e = launch(s, dim3(SC_BLOCKS), dim3(256), 0, k_qsa_score<NB>, pos, iq, *kv, score, smax, early(PDLE_QSA)); \
         if (e) return e;                                                                                              \
-        return launch(s, dim3(NB), dim3(TK_T), 0, k_qsa_topk, pos, (const float *)score, smax, sel);                  \
+        return launch(s, dim3(NB), dim3(TK_T), 0, k_qsa_topk, pos, (const float *)score, smax, sel, early(PDLE_QSA)); \
     }()
     KOPS_NB_SWITCH(nb, F)
 #undef F
 }
 
+extern "C" int kops_attn_prep_ms_rt(kops_stream s, int ns, const kops_seq *sq, int ai, const float *qg, const float *k, const float *v,
+                                    const float *iqk, kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq,
+                                    const float *rt) {
+    if (ns < 1 || ns > 65535 || ai < 0 || ai >= KOPS_NATT || (q && (!qg || !iq))) return (int)cudaErrorInvalidValue;
+    return launch(s, dim3(q ? QH + KVH + IH + 1 : KVH + 1, ns), dim3(256), 0, rt ? k_attn_prep_ms<2> : k_attn_prep_ms<0>, sq, ai, qg, k, v, iqk,
+                  q_norm, k_norm, iq_norm, ik_norm, q, iq, (const float2 *)rt, early(PDLE_ATTN));
+}
 extern "C" int kops_attn_prep_ms(kops_stream s, int ns, const kops_seq *sq, int ai, const float *qg, const float *k, const float *v,
                                  const float *iqk, kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq) {
-    if (ns < 1 || ns > 65535 || ai < 0 || ai >= KOPS_NATT || (q && (!qg || !iq))) return (int)cudaErrorInvalidValue;
-    return launch(s, dim3(q ? QH + KVH + IH + 1 : KVH + 1, ns), dim3(256), 0, k_attn_prep_ms, sq, ai, qg, k, v, iqk, q_norm, k_norm, iq_norm, ik_norm,
-                  q, iq);
+    return kops_attn_prep_ms_rt(s, ns, sq, ai, qg, k, v, iqk, q_norm, k_norm, iq_norm, ik_norm, q, iq, nullptr);
 }
 
 extern "C" int kops_qsa_select_ms(kops_stream s, int ns, const kops_seq *sq, int ai, int cap_max, const float *iq, float *score, int smax,
                                   uint32_t *sel) {
     if (ns < 1 || ns > 65535 || smax < cap_max / CR || ai < 0 || ai >= KOPS_NATT) return (int)cudaErrorInvalidValue;
     const int nblk = SC_BLOCKS / ns > 8 ? SC_BLOCKS / ns : 8;
-    int e = launch(s, dim3(nblk, ns), dim3(256), 0, k_qsa_score_ms, sq, ai, iq, score, smax);
+    int e = launch(s, dim3(nblk, ns), dim3(256), 0, k_qsa_score_ms, sq, ai, iq, score, smax, early(PDLE_QSA));
     if (e) return e;
-    return launch(s, dim3(ns), dim3(TK_T), 0, k_qsa_topk_ms, sq, (const float *)score, smax, sel);
+    return launch(s, dim3(ns), dim3(TK_T), 0, k_qsa_topk_ms, sq, (const float *)score, smax, sel, early(PDLE_QSA));
 }
 
+extern "C" int kops_attn_prep_vms_rt(kops_stream s, int ns, int nmax, const kops_seq *sq, int ai, const float *qg, const float *k, const float *v,
+                                     const float *iqk, kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq,
+                                     const float *rt) {
+    if (ns < 1 || ns > 65535 || nmax < 1 || nmax > KOPS_NBMAX || ai < 0 || ai >= KOPS_NATT || !q || !qg || !iq) return (int)cudaErrorInvalidValue;
+    return launch(s, dim3(QH + KVH + IH + 1, ns, nmax), dim3(256), 0, rt ? k_attn_prep_vms<2> : k_attn_prep_vms<0>, sq, ai, qg, k, v, iqk,
+                  q_norm, k_norm, iq_norm, ik_norm, q, iq, (const float2 *)rt, early(PDLE_ATTN));
+}
 extern "C" int kops_attn_prep_vms(kops_stream s, int ns, int nmax, const kops_seq *sq, int ai, const float *qg, const float *k, const float *v,
                                   const float *iqk, kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq) {
-    if (ns < 1 || ns > 65535 || nmax < 1 || nmax > KOPS_NBMAX || ai < 0 || ai >= KOPS_NATT || !q || !qg || !iq) return (int)cudaErrorInvalidValue;
-    return launch(s, dim3(QH + KVH + IH + 1, ns, nmax), dim3(256), 0, k_attn_prep_vms, sq, ai, qg, k, v, iqk, q_norm, k_norm, iq_norm, ik_norm, q,
-                  iq);
+    return kops_attn_prep_vms_rt(s, ns, nmax, sq, ai, qg, k, v, iqk, q_norm, k_norm, iq_norm, ik_norm, q, iq, nullptr);
+}
+// decode：rope 表（見 kops.h）
+extern "C" int kops_rope_dec(kops_stream s, int nb, const int32_t *pos, float *rt) {
+    if (nb < 1 || !rt) return (int)cudaErrorInvalidValue;
+    return launch(s, dim3(nb), dim3(RD), 0, k_rope_dec, pos, (float2 *)rt, early(PDLE_ATTN));
+}
+extern "C" int kops_rope_dec_ms(kops_stream s, int ns, int nmax, const kops_seq *sq, float *rt) {
+    if (ns < 1 || ns > 65535 || nmax < 0 || nmax > KOPS_NBMAX || !rt) return (int)cudaErrorInvalidValue;
+    return launch(s, dim3(ns, nmax ? nmax : 1), dim3(RD), 0, k_rope_dec_ms, sq, nmax > 0, (float2 *)rt, early(PDLE_ATTN));
 }
 
 static int vis_neg; // kops_set_vis_neg（測試）
@@ -358,12 +415,14 @@ extern "C" int kops_attn_prep_v(kops_stream s, int nb, const int32_t *pos, const
                                 const float *iqk, kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, const kops_kv *kv, float *q, float *iq) {
     if (nb < 1 || nb > 65535 || (q && (!qg || !iq))) return (int)cudaErrorInvalidValue;
     const dim3 g(q ? QH + KVH + IH + 1 : KVH + 1, nb);
+    const bool ed = early(PDLE_ATTN);
     switch (vis_neg) {
-    case KOPS_VNEG_ROPE1D: return launch(s, g, dim3(256), 0, k_attn_prep, pos, qg, k, v, iqk, q_norm, k_norm, iq_norm, ik_norm, *kv, q, iq);
-    case KOPS_VNEG_BLK: return launch(s, g, dim3(256), 0, k_attn_prep_v<2>, pos, vt, qg, k, v, iqk, q_norm, k_norm, iq_norm, ik_norm, *kv, q, iq);
-    case KOPS_VNEG_DELTA: return launch(s, g, dim3(256), 0, k_attn_prep_v<3>, pos, vt, qg, k, v, iqk, q_norm, k_norm, iq_norm, ik_norm, *kv, q, iq);
-    case KOPS_VNEG_SWAPHW: return launch(s, g, dim3(256), 0, k_attn_prep_v<4>, pos, vt, qg, k, v, iqk, q_norm, k_norm, iq_norm, ik_norm, *kv, q, iq);
-    default: return launch(s, g, dim3(256), 0, k_attn_prep_v<1>, pos, vt, qg, k, v, iqk, q_norm, k_norm, iq_norm, ik_norm, *kv, q, iq);
+    case KOPS_VNEG_ROPE1D: return launch(s, g, dim3(256), 0, k_attn_prep<0>, pos, qg, k, v, iqk, q_norm, k_norm, iq_norm, ik_norm, *kv, q, iq,
+                                         (const float2 *)nullptr, early(PDLE_ATTN));
+    case KOPS_VNEG_BLK: return launch(s, g, dim3(256), 0, k_attn_prep_v<2>, pos, vt, qg, k, v, iqk, q_norm, k_norm, iq_norm, ik_norm, *kv, q, iq, ed);
+    case KOPS_VNEG_DELTA: return launch(s, g, dim3(256), 0, k_attn_prep_v<3>, pos, vt, qg, k, v, iqk, q_norm, k_norm, iq_norm, ik_norm, *kv, q, iq, ed);
+    case KOPS_VNEG_SWAPHW: return launch(s, g, dim3(256), 0, k_attn_prep_v<4>, pos, vt, qg, k, v, iqk, q_norm, k_norm, iq_norm, ik_norm, *kv, q, iq, ed);
+    default: return launch(s, g, dim3(256), 0, k_attn_prep_v<1>, pos, vt, qg, k, v, iqk, q_norm, k_norm, iq_norm, ik_norm, *kv, q, iq, ed);
     }
 }
 extern "C" void kops_set_vis_neg(int mode) { vis_neg = mode; }
@@ -377,14 +436,14 @@ extern "C" int kops_attn_prep_ms_v(kops_stream s, int ns, const kops_seq *sq, in
                                    const float *iqk, kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq) {
     if (ns < 1 || ns > 65535 || ai < 0 || ai >= KOPS_NATT || (q && (!qg || !iq))) return (int)cudaErrorInvalidValue;
     return launch(s, dim3(q ? QH + KVH + IH + 1 : KVH + 1, ns), dim3(256), 0, k_attn_prep_ms_v, sq, ai, qg, k, v, iqk, q_norm, k_norm, iq_norm,
-                  ik_norm, q, iq);
+                  ik_norm, q, iq, early(PDLE_ATTN));
 }
 
 extern "C" int kops_attn_prep_vms_v(kops_stream s, int ns, int nmax, const kops_seq *sq, int ai, const float *qg, const float *k, const float *v,
                                     const float *iqk, kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq) {
     if (ns < 1 || ns > 65535 || nmax < 1 || nmax > KOPS_NBMAX || ai < 0 || ai >= KOPS_NATT || !q || !qg || !iq) return (int)cudaErrorInvalidValue;
     return launch(s, dim3(QH + KVH + IH + 1, ns, nmax), dim3(256), 0, k_attn_prep_vms_v, sq, ai, qg, k, v, iqk, q_norm, k_norm, iq_norm, ik_norm, q,
-                  iq);
+                  iq, early(PDLE_ATTN));
 }
 
 

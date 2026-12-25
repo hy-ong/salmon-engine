@@ -362,7 +362,7 @@ static bool ws_alloc(eng *E) {
         {(void **)&E->qg, (size_t)T * E_QG * 4}, {(void **)&E->kk, (size_t)T * 512 * 4}, {(void **)&E->vv, (size_t)T * 512 * 4},
         {(void **)&E->iqk, (size_t)T * E_IQK * 4}, {(void **)&E->aq, (size_t)T * E_AY * 4}, {(void **)&E->iq, (size_t)T * 512 * 4},
         {(void **)&E->score, (size_t)T * E->smax * 4}, {(void **)&E->part, (size_t)T * KOPS_ATT_NCH * KOPS_QH * KOPS_ATT_PST * 4},
-        {(void **)&E->ay, (size_t)T * E_AY * 4}, {(void **)&E->sel, (size_t)T * 512 * 4},
+        {(void **)&E->ay, (size_t)T * E_AY * 4}, {(void **)&E->sel, (size_t)T * 512 * 4}, {(void **)&E->rtd, (size_t)T * 128 * 4},
         {(void **)&E->rlg, (size_t)T * (E_E + 1) * 4}, {(void **)&E->wts, (size_t)T * (E_TOPK + 1) * 4}, {(void **)&E->w10, (size_t)T * E_TOPK * 4},
         {(void **)&E->sgw, (size_t)T * 4}, {(void **)&E->H, (size_t)T * E_TOPK * E_FF * 4}, {(void **)&E->shg, (size_t)T * E_FF * 4},
         {(void **)&E->shu, (size_t)T * E_FF * 4}, {(void **)&E->shh, (size_t)T * E_FF * 4}, {(void **)&E->ids, (size_t)T * E_TOPK * 4},
@@ -774,6 +774,8 @@ static bool join_(eng *E) {
     E->joinp = false;
     return true;
 }
+// 文字序列的 rope 表每步算一次、各 attention 層共用（kops_rope_dec；與現算逐位元相同）。預設關（每層每個 head 現算），SALMON_ROPE_TAB=1 開
+static bool rope_tab_on(void) { static int v = -1; if (v < 0) v = getenv("SALMON_ROPE_TAB") && atoi(getenv("SALMON_ROPE_TAB")); return v; }
 static bool encode(eng *E, const eng_seq *q, int nq, unsigned fl, bool from_host) {
     cudaStream_t s = E->s;
     int T = 0;
@@ -824,6 +826,13 @@ static bool encode(eng *E, const eng_seq *q, int nq, unsigned fl, bool from_host
     if (!side_end(E)) return false;
     if (ON(KB_EMBED)) KO(kops_embed(s, T, gg ? KOPS_Q8_0 : KOPS_S8_K, E->embed, E->tok_d, E_HC, E->h, E_HCD));
     for (int i = 0; vf && !vs && T > 1 && i < nq; i++) EK(eng_pos_seq(s, E->vpos_d + q[i].r0, q[i].s->pos_d, q[i].n)); // 第 r 列的位置（逐列 attention）
+    // rope 表：有圖的（*_v 的 kernel）照舊現算
+    const bool rtab = rope_tab_on();
+    if (rtab && ON(KB_ATC)) {
+        if (ns && !E->msv) KO(kops_rope_dec_ms(s, ns, 0, E->sq_d, E->rtd));
+        if (vs && !E->vmsv) KO(kops_rope_dec_ms(s, vs, E->vnmax, E->sq_d, E->rtd));
+        for (int i = 0; i < nq; i++) if (PER(i) && !q[i].s->nimg) KO(kops_rope_dec(s, q[i].n, q[i].s->pos_d, E->rtd + (size_t)q[i].r0 * 128));
+    }
     int ji = 0; // inj 的目前那份
     bool pending = false; // E->out 是上一個子層的輸出、還沒加進 h（延後到下一個 HC 的 kops_hcf）
     int li = 0, ai = 0;
@@ -890,7 +899,8 @@ static bool encode(eng *E, const eng_seq *q, int nq, unsigned fl, bool from_host
             }
             if (ns && ON(KB_ATC)) {
                 const int cm = kv_cap_max(E);
-                KO((E->msv ? kops_attn_prep_ms_v : kops_attn_prep_ms)(s, ns, E->sq_d, ai, E->qg, E->kk, E->vv, E->iqk, W->qn, W->kn, W->iqn, W->ikn, E->aq,
+                if (rtab && !E->msv) KO(kops_attn_prep_ms_rt(s, ns, E->sq_d, ai, E->qg, E->kk, E->vv, E->iqk, W->qn, W->kn, W->iqn, W->ikn, E->aq, E->iq, E->rtd));
+                else KO((E->msv ? kops_attn_prep_ms_v : kops_attn_prep_ms)(s, ns, E->sq_d, ai, E->qg, E->kk, E->vv, E->iqk, W->qn, W->kn, W->iqn, W->ikn, E->aq,
                                                                        E->iq));
                 KO(kops_qsa_select_ms(s, ns, E->sq_d, ai, cm, E->iq, E->score, E->smax, E->sel));
                 const kops_qx yq = qxo(E->qay, E_AY, 0);
@@ -898,7 +908,9 @@ static bool encode(eng *E, const eng_seq *q, int nq, unsigned fl, bool from_host
             }
             if (vs && ON(KB_ATC)) { // 驗證：各 slot 的段一起準備，選取與 attention 逐列（每列一項，位置 vpos）
                 const int cm = kv_cap_max(E);
-                KO((E->vmsv ? kops_attn_prep_vms_v : kops_attn_prep_vms)(s, vs, E->vnmax, E->sq_d, ai, E->qg, E->kk, E->vv, E->iqk, W->qn, W->kn, W->iqn,
+                if (rtab && !E->vmsv)
+                    KO(kops_attn_prep_vms_rt(s, vs, E->vnmax, E->sq_d, ai, E->qg, E->kk, E->vv, E->iqk, W->qn, W->kn, W->iqn, W->ikn, E->aq, E->iq, E->rtd));
+                else KO((E->vmsv ? kops_attn_prep_vms_v : kops_attn_prep_vms)(s, vs, E->vnmax, E->sq_d, ai, E->qg, E->kk, E->vv, E->iqk, W->qn, W->kn, W->iqn,
                                                                           W->ikn, E->aq, E->iq));
                 KO(kops_qsa_select_ms(s, T, E->vq_d, ai, cm, E->iq, E->score, E->smax, E->sel));
                 const kops_qx yq = qxo(E->qay, E_AY, 0);
@@ -913,8 +925,8 @@ static bool encode(eng *E, const eng_seq *q, int nq, unsigned fl, bool from_host
                     KO(kops_attn_prep_v(s, n, S->pos_d, S->vt_d, E->qg + (size_t)r * E_QG, E->kk + r * 512, E->vv + r * 512, E->iqk + r * E_IQK, W->qn,
                                         W->kn, W->iqn, W->ikn, kv, E->aq + (size_t)r * E_AY, E->iq + r * 512));
                 else
-                    KO(kops_attn_prep(s, n, S->pos_d, E->qg + (size_t)r * E_QG, E->kk + r * 512, E->vv + r * 512, E->iqk + r * E_IQK, W->qn, W->kn, W->iqn,
-                                      W->ikn, kv, E->aq + (size_t)r * E_AY, E->iq + r * 512));
+                    KO(kops_attn_prep_rt(s, n, S->pos_d, E->qg + (size_t)r * E_QG, E->kk + r * 512, E->vv + r * 512, E->iqk + r * E_IQK, W->qn, W->kn,
+                                         W->iqn, W->ikn, kv, E->aq + (size_t)r * E_AY, E->iq + r * 512, rtab ? E->rtd + (size_t)r * 128 : NULL));
                 KO(kops_qsa_select(s, n, S->pos_d, E->iq + r * 512, kv, E->score + (size_t)r * E->smax, E->smax, E->sel + r * 512));
                 // 驗證逐列算（第 z 列 = 位置 p0 + z 的 decode）：n 列一起算時段數依 MT = ⌈8n / 16⌉ 取（launch_tc 每個 MT 各自的 nch）、
                 // 每段的長度依 n 個 token 的區塊聯集，加總順序與逐 token decode 不同，near-tie 處 argmax 會翻轉

@@ -231,6 +231,7 @@ typedef struct eng {
     void *sws;              // kops_sample 的工作區（E_BMAX 列）
     int nsamp;              // EF_SAMPLE：前幾段取樣（呼叫端每次 forward 前設）
     int smax;
+    float *rtd;             // rope 的 cos / sin 表 [E_BMAX][2][32][2]（kops_rope_dec；SALMON_ROPE_TAB=1 才用）
     eng_trace *trace_d;
     // host（pinned）
     int32_t *in_tok;        // [E_BMAX]

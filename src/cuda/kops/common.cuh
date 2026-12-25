@@ -7,6 +7,7 @@
 #include <utility>
 #include "kops.h"
 #include "kq/kq_qact.cuh"
+#include "kq/pdl_early.cuh"
 
 #define KOPS_EPS 1e-6f
 
@@ -20,6 +21,14 @@ __device__ __forceinline__ void gdep_wait() {
     asm volatile("griddepcontrol.wait;" ::: "memory");
 #endif
 }
+// 等完前一個 kernel 之後就放行後繼（ed = early(…)；false 時同 gdep_wait，放行是 block 結束）
+__device__ __forceinline__ void gdep_wait_go(bool ed) {
+    gdep_wait();
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    if (ed) asm volatile("griddepcontrol.launch_dependents;" ::: "memory");
+#endif
+}
+static inline bool early(unsigned bit) { return g_pdl && pdl_early(bit); } // host：這類 kernel 要不要提早放行（pdl_early.cuh）
 
 template <typename... KArgs, typename... Args>
 static inline int launch(kops_stream s, dim3 g, dim3 b, size_t smem, void (*k)(KArgs...), Args &&...args) {

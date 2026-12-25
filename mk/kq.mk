@@ -6,14 +6,14 @@
 # GPU 工作都在 flock $(KQ_LOCK) 底下跑（與其他 agent 共用）
 KQ_LOCK ?= $(HOME)/salmon-engine-gpu.lock
 KQ_OBJ  := $(O)/kq.o $(O)/kq_gemm_i8.o $(O)/kq_cpu.o
-KQ_HDRS := src/cuda/kq/kq.h src/cuda/kq/kq_dec.cuh src/cuda/kq/kq_mv.cuh src/cuda/kq/kq_tables.h src/cuda/kq/kq_cpu.h src/cuda/kq/kq_sxmoe.cuh src/cuda/kq/kq_qact.cuh src/cuda/kops/common.cuh
+KQ_HDRS := src/cuda/kq/kq.h src/cuda/kq/kq_dec.cuh src/cuda/kq/kq_mv.cuh src/cuda/kq/kq_tables.h src/cuda/kq/kq_cpu.h src/cuda/kq/kq_sxmoe.cuh src/cuda/kq/kq_qact.cuh src/cuda/kq/pdl_early.cuh src/cuda/kops/common.cuh
 
 .PHONY: kq kq-test kq-test-model kq-bench kq-test-strata kq-bench-synth
 kq: $(BUILD)/kq_test $(BUILD)/kq_bench
 
 $(O)/kq.o: src/cuda/kq/kq.cu $(KQ_HDRS) | $(BUILD)/obj
 	$(NVCC) $(NVFLAGS) -Isrc/cuda/kq -c $< -o $@
-$(O)/kq_gemm_i8.o: src/cuda/kq/kq_gemm_i8.cu src/cuda/kq/kq.h | $(BUILD)/obj
+$(O)/kq_gemm_i8.o: src/cuda/kq/kq_gemm_i8.cu src/cuda/kq/kq.h src/cuda/kq/kq_qact.cuh src/cuda/kq/pdl_early.cuh | $(BUILD)/obj
 	$(NVCC) $(NVFLAGS) -Isrc/cuda/kq -c $< -o $@
 # CPU 參考解碼不可以合併乘加（才會跟 GPU 逐位元相同）
 $(O)/kq_cpu.o: src/cuda/kq/kq_cpu.c $(KQ_HDRS) src/core/ggml_dq.h | $(BUILD)/obj

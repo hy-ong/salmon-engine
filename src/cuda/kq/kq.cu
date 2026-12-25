@@ -10,6 +10,7 @@
 #include "kq.h"
 #include "kq_mv.cuh"
 #include "kq_qact.cuh"
+#include "pdl_early.cuh"
 #include "../kops/common.cuh" // kops::fwht128_warp
 #include <cuda_runtime.h>
 #include <utility>
@@ -34,6 +35,13 @@ __device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_grou
 template <int N> __device__ __forceinline__ void cp_wait() { asm volatile("cp.async.wait_group %0;\n" ::"n"(N) : "memory"); }
 __device__ __forceinline__ void pdl_wait() { asm volatile("griddepcontrol.wait;\n" ::: "memory"); }
 __device__ __forceinline__ void pdl_trigger() { asm volatile("griddepcontrol.launch_dependents;\n" ::: "memory"); }
+// flags / pdl 參數的內部位元（host 依 SALMON_PDL_EARLY 設，見 pdl_early.cuh）：wait 之後就放行；尾端的 pdl_trigger 照留（重複執行沒有作用）
+constexpr unsigned KQ_PDL_E = 1u << 16;
+__device__ __forceinline__ void pdl_wait_go(unsigned f) {
+    pdl_wait();
+    if (f & KQ_PDL_E) pdl_trigger();
+}
+unsigned pdl_e(unsigned flags, unsigned bit) { return (flags & KQ_PDL) && pdl_early(bit) ? flags | KQ_PDL_E : flags; }
 
 __device__ __forceinline__ float4 ldx4(const float *p) { return __ldg((const float4 *)p); }
 
@@ -970,7 +978,7 @@ int kq_sxmoe_fwht_down(kq_stream s, const kq_sxmoe *m, const float *A, const int
     if (!al16(A)) return KQ_EALIGN;
     const bool pdl = flags & KQ_PDL;
     const int nw = NB * m->topk * (SX_I / 128);
-    if (const int rc = launch(k_sx_fq, dim3((nw + 7) / 8), dim3(256), 0, s, pdl, A, NB * m->topk, (unsigned)pdl)) return rc;
+    if (const int rc = launch(k_sx_fq, dim3((nw + 7) / 8), dim3(256), 0, s, pdl, A, NB * m->topk, pdl_e(flags & KQ_PDL, PDLE_QACT))) return rc;
     SxArgs a = sx_args(m, ids, NB, flags);
     a.wts = wts, a.out = out, a.ldo = ldo, a.ws = ws;
     if (const int rc = sx_run<false>(s, a)) return rc;
@@ -995,9 +1003,10 @@ int kq_sxmoe_q8_down(kq_stream s, const kq_sxmoe *m, const float *A, const int32
     if (!al16(A)) return KQ_EALIGN;
     const bool pdl = flags & KQ_PDL;
     const int nw = NB * m->topk * (SX_I / 128);
-    if (const int rc = launch(k_sxq_q, dim3((nw + 7) / 8), dim3(256), 0, s, pdl, A, NB * m->topk, (unsigned)pdl)) return rc;
+    if (const int rc = launch(k_sxq_q, dim3((nw + 7) / 8), dim3(256), 0, s, pdl, A, NB * m->topk, pdl_e(flags & KQ_PDL, PDLE_QACT))) return rc;
     SxArgs a = sx_args(m, ids, NB, flags);
     a.wts = wts, a.out = out, a.ldo = ldo, a.ws = ws;
+    if (sxq_merge()) return sxq_dc_run(s, a);
     if (const int rc = sxq_run<false>(s, a)) return rc;
     return launch(k_sxq_comb, dim3((NB * SX_D + 255) / 256), dim3(256), 0, s, pdl, a);
 }
