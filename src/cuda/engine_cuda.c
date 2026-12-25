@@ -432,14 +432,14 @@ static void dc_lost_put(sm_engine *e, uint64_t h, int len, char why) {
 }
 // prompt 的前綴裡最長的、記在 dc_lost 的狀態（have < len ≤ np − 1）：回傳原因（0 = 沒有），長度寫到 *len
 static char dc_lost_find(const sm_engine *e, const int32_t *prompt, int np, int have, int *len) {
-    char w = 0;
-    *len = 0;
+    sm_pfx c[DC_LOST_N];
     const int n = e->nlost < DC_LOST_N ? e->nlost : DC_LOST_N;
-    for (int i = 0; i < n; i++) {
-        const dc_lost *l = &e->lost[i];
-        if (l->len > have && l->len <= np - 1 && l->len > *len && tok_hash(prompt, l->len) == l->h) { *len = l->len; w = l->why; }
-    }
-    return w;
+    int m = 0;
+    for (int i = 0; i < n; i++)
+        if (e->lost[i].len > have && e->lost[i].len <= np - 1) c[m++] = (sm_pfx){e->lost[i].h, e->lost[i].len, i};
+    const sm_pfx *b = sm_pfx_longest(prompt, c, m);
+    *len = b ? b->len : 0;
+    return b ? e->lost[b->id].why : 0;
 }
 static const char *dc_lost_why(char w) {
     return w == 'e' ? "在 slot 釋放時沒寫 SSD" : w == 'f' ? "在 slot 釋放時寫 SSD 失敗" : w == 't' ? "在 slot 換 prompt 時丟掉（沒寫 SSD）"
