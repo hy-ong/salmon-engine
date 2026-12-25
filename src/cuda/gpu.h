@@ -5,13 +5,17 @@
 //   - 權重、KV、activation 一律放 cudaMalloc（262 GB/s）；hostreg / malloc / managed / mmap 只有 163 GB/s
 //   - CPU 要碰的 buffer 用 cudaMallocHost（pinned，也是全速）
 //   - GB10 的 GPU 與 CPU 共用 121 GB：OOM 可能讓整台當掉，所以這裡記帳，超過 SALMON_GPU_MAX_GB（預設 100）或
-//     /proc/meminfo 的 MemAvailable − SALMON_GPU_HEADROOM_GB（預設 8）就拒絕配置
+//     /proc/meminfo 的 MemAvailable − SALMON_GPU_HEADROOM_GB（預設 SM_GPU_HEADROOM_GB）就拒絕配置
 //   - 一步 decode 一個 CUDA Graph（+ PDL）；kernel 依名稱從編進執行檔的表裡找（不用 NVRTC）
 #pragma once
 #include "gpu_api.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+// 配置之後系統至少要留的可用記憶體（GB；SALMON_GPU_HEADROOM_GB 可改）：要高過 earlyoom 送 SIGTERM 的 8%（10.45 GB），
+// 配置失敗只影響那個請求，被 earlyoom 殺掉是整個服務。各道門檻的算式在 engine_cuda.c 的 sm_engine_mem
+#define SM_GPU_HEADROOM_GB 11.5
 
 #ifdef __cplusplus
 extern "C" {

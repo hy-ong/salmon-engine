@@ -1447,13 +1447,24 @@ double sm_engine_par_cost(sm_engine *e, int B) {
     return r;
 }
 
+// DGX Spark（GB10，MemTotal 130.66 GB，2026-12-25 的實機數字）。服務跑的時候記憶體不留給別人，只留服務自己不被 earlyoom 殺掉的量：
+//   earlyoom 在可用 ≤ 8%（10.45 GB）送 SIGTERM
+//   < SM_GPU_HEADROOM_GB（11.5 GB，gpu.h）：sm_dbuf_new 拒絕配置；差的 1.05 GB 給不經 sm_dbuf_new 的（request body、圖片解碼、pinned 暫存）
+//   < level_min 10%（13.07 GB）：放閒置的 slot
+//   < level_min + level_pad 11%（14.37 GB）：slot 用滿預算時剩的；差的 1.3 GB 給第一張圖才載入的 vision 權重（0.9 GB）與下次重算預算前的變動。
+//     到 11.5 GB 還有 2.9 GB：MTP 的 KV 長大時新舊兩份同時在（mkv_need），最長的 1M 對話約 2.5 GB
+// reserve_gb：載入後 slot 以外用掉 130.66 − 58.15（可用 + 預熱的 slot）= 72.5 GB，其中權重檔 61.4 GB，加上 14.37 GB → 25.5
+// stop_s：salmon-serve.service 的 TimeoutStopSec 是 60 秒；45 GB 以實測約 2.5 GB/s 寫要 18 秒
+const sm_mem_tune sm_engine_mem = {.level_min = 10, .level_pad = 1, .reserve_gb = 25.5, .grow = 1024, .stop_s = 45};
+size_t sm_engine_par_slot_mem(sm_engine *e, int sid) {
+    if (!e || sid < 0 || sid >= e->E.nslots) return 0;
+    // MTP 的 KV（主 KV 的約 1/10；以前沒算進來、slot 釋放時也沒放，各 slot 停在用過的最長位置）
+    return (e->E.slots[sid].live ? eng_slot_bytes(&e->E.slots[sid]) : 0) + eng_df_slot_bytes(e->df, sid);
+}
 size_t sm_engine_par_mem(sm_engine *e) {
     if (!e) return 0;
     size_t b = eng_vis_bytes(e->vis); // vision：embedding 快取與 ws（權重常駐，不算在這裡）
-    for (int i = 0; i < e->E.nslots; i++) {
-        if (e->E.slots[i].live) b += eng_slot_bytes(&e->E.slots[i]);
-        b += eng_df_slot_bytes(e->df, i); // MTP 的 KV（主 KV 的約 1/10；以前沒算進來、slot 釋放時也沒放，各 slot 停在用過的最長位置）
-    }
+    for (int i = 0; i < e->E.nslots; i++) b += sm_engine_par_slot_mem(e, i);
     return b;
 }
 

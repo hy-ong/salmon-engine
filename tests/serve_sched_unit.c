@@ -625,7 +625,39 @@ static void test_status_handoff(void) {
     free(a->ids); free(a); free(b->ids); free(b);
 }
 
+// 記憶體進場：上限合計超過預算也可以收，只要每個都一定做得完；照 mem_plan 的規則一路長（離上限最近的優先），不會超過預算、也不會全部停住
+static void test_mem_safe(void) {
+    CHECK(mem_safe((mem_res[]){{40, 50}, {40, 50}}, 2, 100)); // 上限合計 100
+    CHECK(mem_safe((mem_res[]){{45, 60}, {30, 55}}, 2, 100)); // 合計 115：第一個先長到 60 做完，第二個再長
+    CHECK(!mem_safe((mem_res[]){{50, 60}, {45, 60}}, 2, 100)); // 剩 5，誰都長不到上限
+    CHECK(!mem_safe((mem_res[]){{60, 60}, {50, 50}}, 2, 100)); // 已經超過
+    mem_res r[8];
+    int n = 0;
+    while (n < 8) { r[n] = (mem_res){20, (size_t)(24 + n)}; if (!mem_safe(r, n + 1, 100)) break; n++; }
+    CHECK(n == 4); // 全額預留（24 + 25 + 26 + 27 = 102）只收得下 3 個
+    for (int step = 0; n && step < 1000; step++) {
+        size_t used = 0;
+        int f = 0, moved = 0;
+        for (int i = 0; i < n; i++) if (r[i].cap - r[i].use < r[f].cap - r[f].use) f = i;
+        for (int k = 0; k < n; k++) {
+            const int i = (f + k) % n;
+            if (r[i].use == r[i].cap) continue;
+            r[i].use++;
+            if (mem_safe(r, n, 100)) moved++;
+            else r[i].use--;
+        }
+        for (int i = 0; i < n; i++) used += r[i].use;
+        CHECK(used <= 100);
+        bool done = false;
+        for (int i = 0; i < n; i++) if (r[i].use == r[i].cap) { r[i] = r[--n]; done = true; break; }
+        CHECK(moved || done);
+        if (!moved && !done) break;
+    }
+    CHECK(n == 0);
+}
+
 int main(int argc, char **argv) {
+    test_mem_safe();
     test_reminder_end();
     test_toolset_diverge();
     test_persist_offsets();

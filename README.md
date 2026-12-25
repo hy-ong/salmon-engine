@@ -130,7 +130,11 @@ The prefill numbers are from the build at 1872cf5; the GGUF prefill numerics are
 
 ## Claude Code
 
-`salmon-serve` can run as an always-on systemd service and serve Claude Code. Templates are in `deploy/`: `salmon-serve.service` (replace `@USER@` and `@DIR@`), `salmon-serve.env.example` (model, address, port, context, concurrency, cache directory, slot memory limit) and `prestart.sh`, which waits until the listen address exists and enough memory is free before the model loads. Build a committed revision into its own directory (`git archive`), point `@DIR@/current` at it, and restart the service to switch.
+`salmon-serve` can run as an always-on systemd service and serve Claude Code. Templates are in `deploy/`: `salmon-serve.service` (replace `@USER@` and `@DIR@`), `salmon-serve.env.example` (model, address, port, context, concurrency, cache directory and size, memory limits) and `prestart.sh`, which waits until the listen address exists and enough memory is free before the model loads. Build a committed revision into its own directory (`git archive`), point `@DIR@/current` at it, and restart the service to switch.
+
+Memory on the Spark: while it runs, the service keeps no memory back for other users, only enough not to be killed by earlyoom (the numbers are in `salmon-serve.env.example`). `SALMON_SLOT_MEM_GB` is the upper limit of the KV slots; the actual budget (`/status` `slot_budget_gb`) follows the available memory and recovers without a restart. Idle slots are written to the SSD cache and freed before a new conversation is loaded. A request is admitted when every running conversation can still finish, not only when all of them fit at `prompt + max_tokens` at once; if they do grow that far, some pause until another finishes. Otherwise it waits (`queue_reason` `memory`), gets `529` when the current budget is too small even with nothing else running, and `400` only when it is over `SALMON_SLOT_MEM_GB`.
+
+On SIGTERM (`systemctl stop` / `restart`) running and queued requests get `529`, and every slot is written to the SSD cache, the largest first, so conversations continue from there after the restart. Slots that cannot be written within 45 s are dropped; the process ends within `TimeoutStopSec=60`. A second SIGTERM ends it at once. The Metal backend exits directly, as before.
 
 The server has no API key. Listen only on a private address (for example the Tailscale one); `--host` binds one IPv4 address. The example env uses port 80, so the dashboard opens at `http://<host>/`; the unit grants `CAP_NET_BIND_SERVICE` for that.
 
