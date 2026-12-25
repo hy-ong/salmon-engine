@@ -1598,15 +1598,15 @@ static double pf_seg_ms; // 上一段分段 prefill 實際花的時間（ms）
 static double pf_last;   // 上一段分段 prefill（pf_chunk 或連續批次的 pfstep）結束的時間：兩段之間至少隔 pf_gap_ms
 static void st_live(job *j); // /status：生成中的 token 數即時更新（下面）
 static double pf_gap_ms(void) { return pf_seg_ms > DEC_MIN_MS ? pf_seg_ms : DEC_MIN_MS; } // 兩段 prefill 之間至少讓生成跑多久
-static bool solo_cb(void *ctx, int32_t t) { // 要讓出時只設 yield：這一輪的 token 送完才停（模型狀態停在最後一個 token 之前）
-    job *j = ctx;
-    if (!j->got && !j->st.prompt) j->t1st = sm_now();
-    j->gen[j->got++] = t;
 static int mem_len(const job *j) { return j->np + j->got + 24; } // 對話現在的長度（還沒算的 prompt 也算；+ engine 配 KV 的餘量）
 static int job_cap(const job *j) { // 最多長到幾個 token
     const int c = j->np + (j->gp.max_tokens > 0 ? j->gp.max_tokens : 0) + 24;
     return c < CTX ? c : CTX;
 }
+static bool solo_cb(void *ctx, int32_t t) { // 要讓出時只設 yield：這一輪的 token 送完才停（模型狀態停在最後一個 token 之前）
+    job *j = ctx;
+    if (!j->got && !j->st.prompt) j->t1st = sm_now();
+    j->gen[j->got++] = t;
     if (!on_token(&j->g, t)) { j->cbstop = true; return false; }
     // 思考到上限：馬上停（同 serial_cb、一起 decode 的 par_emit）。以前是「這一輪送完才停」：推測解碼一輪接受的其餘 token 也送出，
     // 思考超過上限、收尾插入的位置與單獨跑不同（cache_fuzz：開頭相同、第 100 個字元左右開始不同）
@@ -1631,25 +1631,25 @@ static bool solo_pfy(void *ctx) {
 static bool run_solo(job *j, int *ng_out, double *pf_out) {
     sm_gen g2 = j->gp;
     g2.max_tokens = j->gp.max_tokens - j->got;
+    const bool cut = j->glim && j->glim < job_cap(j); // 記憶體只預留到 glim（mem_plan）：這一段最多生成到那裡（engine 照 max_tokens 配 KV），到了當成讓出
+    if (cut) g2.max_tokens = j->glim - mem_len(j);
     g2.seed = j->rng;
     j->preempt = j->cbstop = j->yflag = false;
     g2.yield = &j->yflag;
     g2.pf_yield = solo_pfy;
     sm_gen_stats s2;
-    const bool cut = j->glim && j->glim < job_cap(j); // 記憶體只預留到 glim（mem_plan）：這一段最多生成到那裡（engine 照 max_tokens 配 KV），到了當成讓出
-    if (cut) g2.max_tokens = j->glim - mem_len(j);
     const int got0 = j->got;
     const bool first = !j->st.prompt;
     seg_t0 = sm_now();
     if (!vis_set(j, j->sid)) { par_fail(j, 500, j->vmsg); *ng_out = 0; *pf_out = 0; return false; }
     int fin = sm_engine_par_solo(E, j->sid, j->ids, j->np + j->got, &g2, solo_cb, j, &s2);
     if (fin == SM_FIN_CALLBACK && !j->cbstop && j->g.wrap) fin = SM_FIN_YIELD; // 思考到上限停下（solo_cb）：當成讓出，下面插入收尾
+    if (cut && fin == SM_FIN_LENGTH) fin = SM_FIN_YIELD;
     double ms = (sm_now() - seg_t0) * 1e3;
     *ng_out = 0;
     *pf_out = 0;
     if (fin == SM_FIN_YIELD && s2.pf_done > 0) { // prompt 還沒算完就讓出：之後分段 prefill 接著算（快照在 pf_done）
         j->pfy = true;
-    if (cut && fin == SM_FIN_LENGTH) fin = SM_FIN_YIELD;
         j->pfx = s2.pf_done;
         j->st.cached = s2.cached;
         j->pfc_ms += ms;
@@ -2993,6 +2993,8 @@ static void *par_loop(void *arg) {
         }
         const double t_it = sm_now();
         double pf_ms = 0; // 這一輪花在 prefill 的時間（輪流速度的實測扣掉）
+        bool qmem = false; // 有請求因為記憶體留在佇列
+        budget_update(nadm > 0);
         for (int k = 0; k < nadm; k++) { // 新請求：選 slot
             job *j = adm[k];
             { // 記憶體：加上這一個之後，每個對話都還要保證長得到 prompt + max_tokens（mem_safe；閒置 slot 的快取由 mem_guard 讓出）；
@@ -3036,6 +3038,7 @@ static void *par_loop(void *arg) {
             act[na++] = j;
         }
         par_na = na;
+        atomic_store(&st_qmem, qmem);
         if (!na) continue;
         mem_guard(act, na); // 選好 slot、開始載入（SSD 讀回、prefill）之前：grow > 0 時先放掉閒置的，騰出這些請求要配的
         // 新請求：有別人在跑時分段 prefill（每輪一段，其他對話照常前進）
@@ -3063,8 +3066,6 @@ static void *par_loop(void *arg) {
             for (int i = 0; i < na; i++) if (!cb_ok(act[i])) oj[no++] = act[i];
             job *pj = go ? pf_pick(oj, no, now) : NULL;
             // 分段 prefill（pf_chunk）與連續批次（pfstep）共用同一個節奏（pf_last）：這一段給剩最少的（連續批次裡剩最少的比較少時讓它，
-        bool qmem = false; // 有請求因為記憶體留在佇列
-        budget_update(nadm > 0);
             // 這一輪的 pfstep 接著算；以前 pfstep 每輪都算，不受節奏限制）
             for (int i = 0; pj && !pj->coal_copy && i < na; i++)
                 if (cb_ok(act[i]) && act[i]->cbs && act[i]->np - act[i]->pfd < pj->np - pj->pfd) pj = NULL;
@@ -3106,7 +3107,6 @@ static void *par_loop(void *arg) {
             const bool alive = run_solo(j, &ng, &spf);
             par_others = 0;
             par_pfwait = false;
-        atomic_store(&st_qmem, qmem);
             if (nr > 1) { // 輪流的總速度：牆鐘（含切換、快照、排程），扣掉 prefill；每量滿 1 秒更新一次
                 rr_tok += ng;
                 rr_ms += (sm_now() - t_it) * 1e3 - pf_ms - spf;
@@ -3407,7 +3407,7 @@ static void *conn_main(void *arg) {
 
 int main(int argc, char **argv) {
     int port = 8080, ctx = 131072;
-    setenv("SALMON_SLOTS", "3", 0); // 預設 3 組 KV slot（主對話、權限判斷等不同前綴的請求各自快取）
+    setenv("SALMON_SLOTS", "3", 0); // --parallel 1 時 3 組 KV slot（主對話、權限判斷等不同前綴的請求各自快取）；並發時至少跟並發數一樣多（下面）
     const char *host = "127.0.0.1", *cache_dir = "cache"; // 持久化前綴快取（SSD），"" = 不用
     const char *stats_file = NULL; // 累計數字的檔案：NULL = cache_dir/stats.json（cache_dir 是 "" 時不保留），"" = 不保留
     for (int i = 1; i < argc; i++)
@@ -3416,7 +3416,7 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
             printf("salmon-engine %s: Anthropic / OpenAI compatible server for Qwen4-35B-A3B on NVIDIA DGX Spark (CUDA) and Apple silicon (Metal)\n\n"
                    "usage: salmon-serve [--model DIR] [--port 8080] [--host 127.0.0.1] [--ctx 131072]\n"
-                   "                     [--cache-dir cache] [--stats-file PATH] [--parallel [N]] [--slots 3] [--anthropic-thinking on_request|always] [--version]\n\n"
+                   "                     [--cache-dir cache] [--stats-file PATH] [--parallel [N]] [--slots N] [--anthropic-thinking on_request|always] [--version]\n\n"
                    "  --model DIR     model directory (default models/qwen4-ultra)\n"
                    "                  CUDA: the official Strata files (Ultra.strata, MTP.strata, PLE-Q8_0.gguf, tokenizer/) or a qwen4exp GGUF\n"
                    "                  (e.g. Qwen4-35B-A3B-Uncensored-Q8_0.gguf, optional mtp-*.gguf); image input needs the vision\n"
@@ -3425,6 +3425,7 @@ int main(int argc, char **argv) {
                    "  --cache-dir D   SSD prefix cache (\"\" = off); also holds stats.json (lifetime totals)\n"
                    "  --stats-file F  lifetime totals + per-day usage (default D/stats.json, \"\" = off); saved every 30 s and on SIGTERM/SIGINT\n"
                    "  --parallel N    concurrent requests (default 16, 1 = one at a time)\n"
+                   "  --slots N       KV slots, each caches one conversation (default and minimum: the --parallel number; 3 with --parallel 1)\n"
                    "  --anthropic-thinking M  Anthropic requests that do not ask for thinking: on_request (default, no thinking) or always\n"
                    "  --image-max-tokens N  tokens per image (64..16384, default %d); larger images are resized down like HF smart_resize\n"
                    "  --image-max-mb N      bytes per image after base64 decoding (default 20)\n"
@@ -3492,6 +3493,7 @@ int main(int argc, char **argv) {
     if (getenv("SALMON_COAL_MIN")) COAL_MIN = atoi(getenv("SALMON_COAL_MIN")); // 合併前綴相同的 prefill 的門檻（token；0 = 關）
     if (getenv("SALMON_PAR_CB")) CB = atoi(getenv("SALMON_PAR_CB")) > 0;
     if (getenv("SALMON_MAX_WAIT_S")) MAX_WAIT_S = atof(getenv("SALMON_MAX_WAIT_S"));
+    MEM_LEVEL_MIN = sm_engine_mem.level_min;
     if (getenv("SALMON_MEM_LEVEL_MIN")) MEM_LEVEL_MIN = atoi(getenv("SALMON_MEM_LEVEL_MIN"));
     const double t0 = sm_now();
     CTX = ctx;
@@ -3566,7 +3568,6 @@ int main(int argc, char **argv) {
             sm_engine_reset(E);
             fprintf(stderr, "推測解碼驗證 kernel 預熱（%d 種寬度）%.1f 秒\n", nk, sm_now() - tw);
         }
-    MEM_LEVEL_MIN = sm_engine_mem.level_min;
     }
     if (!backend_err && PAR > 1) { // 並發：slot 至少要有並發數那麼多；各個並發數的 kernel 先編好
         const double tw = sm_now();
