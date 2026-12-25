@@ -445,8 +445,9 @@ static const char *dc_lost_why(char w) {
     return w == 'e' ? "在 slot 釋放時沒寫 SSD" : w == 'f' ? "在 slot 釋放時寫 SSD 失敗" : w == 't' ? "在 slot 換 prompt 時丟掉（沒寫 SSD）"
          : w == 'd' ? "的檔已被 SSD 快取上限刪掉" : "?";
 }
+enum { DC_CACHE_GB = 300 }; // SSD 快取目錄的上限（SALMON_CACHE_GB 的預設）：Spark 的 NVMe 有 3.7 TB，一個 366K token 的檔就 8.75 GB
 static void dc_trim_dir(sm_engine *e) {
-    const double lim = dc_lim();
+    const double lim = dc_lim(DC_CACHE_GB);
     const uint32_t fp = qwc_fp(e);
     char op[1400];
     double osz;
@@ -578,9 +579,9 @@ static bool dc_write(sm_engine *e, eng_slot *S, int i, bool ev) {
     const char *src = ev ? "釋放" : "persist";
     // 檔比整個快取目錄的上限還大：寫了 dc_trim_dir 也會馬上刪掉（連同其他檔），不寫
     const double fb = (double)E_STATE_BYTES + (double)(len / KOPS_KV_PAGE) * (double)eng_kv_page_bytes(&e->E) + 12.0 * len;
-    if (fb > dc_lim()) {
+    if (fb > dc_lim(DC_CACHE_GB)) {
         dc_add(e, SM_DC_WRITE_FAILED, 1);
-        fprintf(stderr, "[ssd] 不寫（%s slot %d）：%d 個 token 的檔約 %.2f GB，超過 SSD 快取上限 %.0f GB\n", src, S->id, len, fb / 1e9, dc_lim() / 1e9);
+        fprintf(stderr, "[ssd] 不寫（%s slot %d）：%d 個 token 的檔約 %.2f GB，超過 SSD 快取上限 %.0f GB\n", src, S->id, len, fb / 1e9, dc_lim(DC_CACHE_GB) / 1e9);
         return false;
     }
     const uint32_t fp = qwc_fp(e);

@@ -117,10 +117,10 @@ static void test_finite(void) {
 static void test_env(void) {
     unsetenv("SALMON_CACHE_GB");
     unsetenv("SALMON_EVICT_PERSIST_MIN");
-    CHECK(dc_lim() == 20e9 && evict_min() == 4096);
+    CHECK(dc_lim(20) == 20e9 && dc_lim(300) == 300e9 && evict_min() == 4096);
     setenv("SALMON_CACHE_GB", "1.5", 1);
     setenv("SALMON_EVICT_PERSIST_MIN", "0", 1);
-    CHECK(dc_lim() == 1.5e9 && evict_min() == 0);
+    CHECK(dc_lim(20) == 1.5e9 && evict_min() == 0);
 }
 
 int main(int argc, char **argv) {

@@ -15,7 +15,7 @@ static inline uint64_t tok_hash(const int32_t *t, int n) {
     for (int i = 0; i < n; i++) h = (h ^ (uint32_t)t[i]) * 1099511628211ull;
     return h;
 }
-static inline double dc_lim(void) { return env_f("SALMON_CACHE_GB", 20) * 1e9; } // SSD 快取目錄的上限（位元組）
+static inline double dc_lim(double def_gb) { return env_f("SALMON_CACHE_GB", def_gb) * 1e9; } // SSD 快取目錄的上限（位元組）；預設值各後端自己給
 static inline double evict_min(void) { return env_f("SALMON_EVICT_PERSIST_MIN", 4096); } // slot 釋放時至少這麼長的狀態才寫 SSD
 
 // 累計（SM_DC_*）：serve 的 /status 從別的執行緒讀，所以用 __atomic

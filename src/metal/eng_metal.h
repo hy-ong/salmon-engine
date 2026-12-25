@@ -23,6 +23,7 @@ enum {
     SM_M_DECMAX = 72,                                    // decode kernel 一次最多幾列；也是一次最多幾列 logits
     SM_M_SNAPS = SM_SNAP_MAX,
     SM_M_MIDS = 4,                                       // 一段最多幾個段中檢查點
+    SM_M_CACHE_GB = 20,                                  // SSD 快取目錄的上限（SALMON_CACHE_GB 的預設）
 };
 #define SM_M_STBYTES ((size_t)SM_M_NLIN * (SM_M_SBYTES + SM_M_CONVB) + SM_M_PLEB) // 遞迴狀態：S [30]、conv [30]、PLE conv
 

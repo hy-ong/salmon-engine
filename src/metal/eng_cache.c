@@ -77,7 +77,7 @@ static void dc_path(const sm_engine *e, const int32_t *t, int len, char *p, size
     sm_dc_path(e->cache_dir, tok_hash(t, len), dc_fp(e), len, ".smc", p, n);
 }
 static void dc_trim(sm_engine *e) {
-    const double lim = dc_lim();
+    const double lim = dc_lim(SM_M_CACHE_GB);
     char op[1400];
     double osz;
     while (sm_dc_trim1(e->cache_dir, ".smc", false, lim, op, sizeof op, &osz)) { // 讀回時 utime 會更新 mtime
@@ -99,7 +99,7 @@ static bool dc_write(sm_engine *e, sm_mslot *S, int i, bool ev) {
     if (!e->cache_dir[0] || len < 256 || !sm_snap_cross(n) || len > S->kvlen) return false;
     const double t0 = sm_now(), fb = (double)SM_M_STBYTES + (double)len * (SM_M_NATT * SM_M_KVTOK + 4);
     const char *why = NULL;
-    if (fb > dc_lim()) why = "檔案超過 SSD 快取上限";
+    if (fb > dc_lim(SM_M_CACHE_GB)) why = "檔案超過 SSD 快取上限";
     char path[1400], tmp[1500];
     dc_path(e, sm_mslot_toks(S), len, path, sizeof path);
     if (!why && !access(path, F_OK)) return true;
