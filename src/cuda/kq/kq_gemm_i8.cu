@@ -31,6 +31,7 @@
 //   - 路徑選擇：sel8（SEL8 表，實測）
 #include "kq.h"
 #include "kq_qact.cuh"
+#include "pdl_early.cuh"
 #include <cuda.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -61,6 +62,13 @@ __device__ __forceinline__ void cpa_commit() { asm volatile("cp.async.commit_gro
 template <int N> __device__ __forceinline__ void cpa_wait() { asm volatile("cp.async.wait_group %0;\n" ::"n"(N) : "memory"); }
 __device__ __forceinline__ void pdl_wait() { asm volatile("griddepcontrol.wait;\n" ::: "memory"); }
 __device__ __forceinline__ void pdl_trigger() { asm volatile("griddepcontrol.launch_dependents;\n" ::: "memory"); }
+// flags / pdl 參數的內部位元（host 依 SALMON_PDL_EARLY 設，見 pdl_early.cuh）：wait 之後就放行；尾端的 pdl_trigger 照留（重複執行沒有作用）
+constexpr unsigned KQ_PDL_E = 1u << 16;
+__device__ __forceinline__ void pdl_wait_go(unsigned f) {
+    pdl_wait();
+    if (f & KQ_PDL_E) pdl_trigger();
+}
+unsigned pdl_e(unsigned flags, unsigned bit) { return (flags & KQ_PDL) && pdl_early(bit) ? flags | KQ_PDL_E : flags; }
 
 __device__ __forceinline__ void mma_s8(int (&c)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1) {
     asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
@@ -77,7 +85,7 @@ __device__ __forceinline__ void ldsm4(uint32_t (&r)[4], const void *p) {
 // ---------------------------------------------------------------- activation 量化：每個 warp 128 個值（兩組 64）
 __global__ void __launch_bounds__(256) k_qact(const float *__restrict__ x, int ldx, int K, long nw, int8_t *__restrict__ q1,
                                               int8_t *__restrict__ q2, int8_t *__restrict__ q3, float *__restrict__ xs, unsigned pdl) {
-    if (pdl) pdl_wait();
+    if (pdl) pdl_wait_go(pdl);
     const long wi = (long)blockIdx.x * 8 + (threadIdx.x >> 5);
     if (wi < nw) {
         const int lane = threadIdx.x & 31, wpr = K >> 7;
@@ -255,7 +263,7 @@ template <int MT, int NT, int NS, int HS, int NST, bool P2> __global__ void __la
     // NST 個 buffer：先排 NST − 1 步，之後每步排第 j + NST − 1 步（每步都 commit 一組，空的也算，wait_group 才對得上）
     const bool pdl = a.flags & KQ_PDL;
     if (j0 < j1) issue_w(j0, sm); // 權重跟前一個 kernel 無關：PDL 時在等之前就開始讀
-    if (pdl) pdl_wait();
+    if (pdl) pdl_wait_go(a.flags);
     if (j0 < j1) issue_x(j0, sm);
     cpa_commit();
 #pragma unroll
@@ -498,7 +506,7 @@ template <int MT, int NT, int NS, int HS, int NST, bool P2> __global__ void __la
 
     const bool pdl = a.flags & KQ_PDL;
     if (tid == 0 && j0 < j1) issue_w(j0, 0);
-    if (pdl) pdl_wait();
+    if (pdl) pdl_wait_go(a.flags);
     if (tid == 0) {
         if (j0 < j1) issue_x(j0, 0);
 #pragma unroll
@@ -735,7 +743,7 @@ template <int NB, int R, bool P2> __global__ void __launch_bounds__(GT) k_d4(con
     const bool pdl = a.flags & KQ_PDL;
     It cur = {0, wkk, 0};
     if (nit) issue(cur, 0);
-    if (pdl) pdl_wait();
+    if (pdl) pdl_wait_go(a.flags);
     __syncthreads(); // u255
 #pragma unroll 1
     for (int it = 0; it < nit; it++) {
@@ -1107,7 +1115,7 @@ template <int MT, int NT, int NS, int HS, int NST, bool P2> __global__ void __la
 
     const bool pdl = a.flags & KQ_PDL;
     if (j0 < j1) issue_w(j0, sm);
-    if (pdl) pdl_wait();
+    if (pdl) pdl_wait_go(a.flags);
     if (j0 < j1) issue_x(j0, sm);
     cpa_commit();
 #pragma unroll
@@ -1197,7 +1205,7 @@ template <int MT, int NT, int NS, int HS, int NST, bool P2> __global__ void __la
 
     const bool pdl = a.flags & KQ_PDL;
     if (tid == 0 && j0 < j1) issue_w(j0, 0);
-    if (pdl) pdl_wait();
+    if (pdl) pdl_wait_go(a.flags);
     if (tid == 0) {
         if (j0 < j1) issue_x(j0, 0);
 #pragma unroll
@@ -1281,7 +1289,7 @@ template <int NB, int R, bool P2> __global__ void __launch_bounds__(GT) k_q8d4(c
     const bool pdl = a.flags & KQ_PDL;
     It cur = {0, wkk, 0};
     if (nit) issue(cur, 0);
-    if (pdl) pdl_wait();
+    if (pdl) pdl_wait_go(a.flags);
 #pragma unroll 1
     for (int it = 0; it < nit; it++) {
         const It nxt = adv(cur);
@@ -1641,7 +1649,7 @@ int run_qact(cudaStream_t s, const float *x, int ldx, int K, int M, uint8_t *buf
     long nw = (long)M * (K / 128);
     int8_t *q1 = (int8_t *)(buf + l.q1), *q2 = (int8_t *)(buf + l.q2), *q3 = NS == 3 ? (int8_t *)(buf + l.q3) : nullptr;
     float *xs = (float *)(buf + l.xs);
-    unsigned upd = pdl;
+    unsigned upd = pdl ? pdl_e(KQ_PDL, PDLE_QACT) : 0u;
     void *args[] = {(void *)&x, &ldx, &K, &nw, &q1, &q2, &q3, &xs, &upd};
     return launch_ex((const void *)k_qact, args, dim3((unsigned)((nw + 7) / 8)), 0, s, pdl);
 }
@@ -1671,7 +1679,7 @@ template <class A> void set_mats(A &a, const Mat *m, int n, int K, int M, const 
     a.K = K, a.M = M;
     a.q1 = qx.q[0], a.q2 = qx.q[1], a.q3 = qx.q[2];
     a.xs = qx.xs;
-    a.scale = scale, a.flags = flags;
+    a.scale = scale, a.flags = pdl_e(flags, PDLE_DENSE);
 }
 
 // k_gemm：量化好的 x 乘矩陣

@@ -13,6 +13,7 @@ struct mv_args {
     kops_mv m[4];
     int nb0[5]; // 第 j 個矩陣從第 nb0[j] 個 block 起
     int nmat, K, ldx;
+    bool ed; // PDL 提早放行
 };
 constexpr int MV_W = 8; // 每個 block 幾個 warp（= 幾列）
 
@@ -54,7 +55,7 @@ __global__ void __launch_bounds__(MV_W * 32) k_bf16_mv(const mv_args a, const fl
         mv_ld<F32W> u[KS > 0 ? KS : 1];
 #pragma unroll
         for (int c = 0; c < KS; c++) u[c].load(W, c);
-        gdep_wait(); // 權重先讀（PDL 時與前一個 kernel 的尾巴重疊）
+        gdep_wait_go(a.ed); // 權重先讀（PDL 時與前一個 kernel 的尾巴重疊）
 #pragma unroll
         for (int c = 0; c < KS; c++) {
             float v[8];
@@ -67,7 +68,7 @@ __global__ void __launch_bounds__(MV_W * 32) k_bf16_mv(const mv_args a, const fl
             }
         }
     } else {
-        gdep_wait();
+        gdep_wait_go(a.ed);
         for (int c = 0; c < ks; c++) {
             float v[8];
             mv_ld<F32W> u;
@@ -94,7 +95,7 @@ __global__ void __launch_bounds__(MV_W * 32) k_bf16_mv(const mv_args a, const fl
 // 只有 BF16、K = KOPS_D。R = 2、GT = 4 在 T = 5…68 實測最快（T ≤ 4 時 k_bf16_mv 較快；T = 72 時 R = 4 快約 6%，沒有另外分）
 constexpr int MV_XR = 2, MV_XG = 4, MV_XR_MIN = 4; // nb > MV_XR_MIN 才用
 template <int NB>
-__device__ __forceinline__ void mv_xr_body(const kops_mv &m, int row0, int lane, const float *__restrict__ x, int ldx, int t0) {
+__device__ __forceinline__ void mv_xr_body(const kops_mv &m, int row0, int lane, const float *__restrict__ x, int ldx, int t0, bool ed) {
     constexpr int R = MV_XR, KS = KOPS_D / 256;
     const uint16_t *W[R];
 #pragma unroll
@@ -102,7 +103,7 @@ __device__ __forceinline__ void mv_xr_body(const kops_mv &m, int row0, int lane,
     uint4 u[R];
 #pragma unroll
     for (int r = 0; r < R; r++) u[r] = __ldg((const uint4 *)W[r]);
-    gdep_wait(); // 第 0 段的權重先讀（PDL 時與前一個 kernel 的尾巴重疊）
+    gdep_wait_go(ed); // 第 0 段的權重先讀（PDL 時與前一個 kernel 的尾巴重疊）
     float acc[R][NB];
 #pragma unroll
     for (int r = 0; r < R; r++)
@@ -154,16 +155,16 @@ __global__ void __launch_bounds__(MV_W * 32) k_bf16_mv_xr(const mv_args a, const
     const int t0 = blockIdx.y * MV_XG, nt = min(MV_XG, nb - t0);
     static_assert(MV_XG == 4, "下面的 switch");
     switch (nt) {
-    case 4: mv_xr_body<4>(m, row0, lane, x, a.ldx, t0); break;
-    case 3: mv_xr_body<3>(m, row0, lane, x, a.ldx, t0); break;
-    case 2: mv_xr_body<2>(m, row0, lane, x, a.ldx, t0); break;
-    default: mv_xr_body<1>(m, row0, lane, x, a.ldx, t0); break;
+    case 4: mv_xr_body<4>(m, row0, lane, x, a.ldx, t0, a.ed); break;
+    case 3: mv_xr_body<3>(m, row0, lane, x, a.ldx, t0, a.ed); break;
+    case 2: mv_xr_body<2>(m, row0, lane, x, a.ldx, t0, a.ed); break;
+    default: mv_xr_body<1>(m, row0, lane, x, a.ldx, t0, a.ed); break;
     }
 }
 
 // ---------------------------------------------------------------- RMSNorm（一列一個 block）
-__global__ void __launch_bounds__(256) k_rmsnorm(int dim, const float *x, float *y, kops_w w, int wrows) {
-    gdep_wait();
+__global__ void __launch_bounds__(256) k_rmsnorm(int dim, const float *x, float *y, kops_w w, int wrows, bool ed) {
+    gdep_wait_go(ed);
     __shared__ float tmp[32];
     const int r = blockIdx.x;
     const float *xr = x + (size_t)r * dim;
@@ -174,8 +175,8 @@ __global__ void __launch_bounds__(256) k_rmsnorm(int dim, const float *x, float 
     for (int i = threadIdx.x; i < dim; i += blockDim.x) y[(size_t)r * dim + i] = xr[i] * rs * ldw(w, wo + i);
 }
 
-__global__ void k_silu_mul(int n, const float *g, const float *u, float *y) {
-    gdep_wait();
+__global__ void k_silu_mul(int n, const float *g, const float *u, float *y, bool ed) {
+    gdep_wait_go(ed);
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) y[i] = silu(g[i]) * u[i];
 }
@@ -183,8 +184,8 @@ __global__ void k_silu_mul(int n, const float *g, const float *u, float *y) {
 // ---------------------------------------------------------------- FWHT-128：一個 warp 一塊 128 個值（lane 4 個連續的值）
 // SILU：先算 silu(g)·u（g 是 x，u 另給）再旋轉。yq.xs 不是 NULL 時另寫量化（一列 n 個值：第 blk 塊的位置就是 blk·128）
 template <bool SILU>
-__global__ void __launch_bounds__(128) k_fwht(int n128, const float *x, const float *u, float *y, kops_qx yq) {
-    gdep_wait();
+__global__ void __launch_bounds__(128) k_fwht(int n128, const float *x, const float *u, float *y, kops_qx yq, bool ed) {
+    gdep_wait_go(ed);
     const int blk = blockIdx.x * 4 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     if (blk >= n128) return;
     const size_t o = (size_t)blk * 128 + lane * 4;
@@ -201,8 +202,8 @@ __global__ void __launch_bounds__(128) k_fwht(int n128, const float *x, const fl
 }
 
 // 不旋轉的 silu(g)·u + 量化（GGUF：shared down 是原始基底的 Q8_0）：一個 warp 一段 128（lane 4 個連續的值），乘法同 k_fwht<true>
-__global__ void __launch_bounds__(128) k_silu_q(int n128, const float *g, const float *u, float *y, kops_qx yq) {
-    gdep_wait();
+__global__ void __launch_bounds__(128) k_silu_q(int n128, const float *g, const float *u, float *y, kops_qx yq, bool ed) {
+    gdep_wait_go(ed);
     const int blk = blockIdx.x * 4 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     if (blk >= n128) return;
     const size_t o = (size_t)blk * 128 + lane * 4;
@@ -214,8 +215,8 @@ __global__ void __launch_bounds__(128) k_silu_q(int n128, const float *g, const 
 
 // ---------------------------------------------------------------- embed（S8_K）：解量化 + FWHT-128 + ncopy 份。一個 token 一個 block、
 // 一個 warp 一段 128（superblock w / 2 的第 w % 2 半），lane 4 個值（同一個 64 值的子 scale）
-__global__ void __launch_bounds__(KOPS_D / 4) k_embed_s8k(const uint8_t *W, const int32_t *tok, int ncopy, float *h, int ldh) {
-    gdep_wait();
+__global__ void __launch_bounds__(KOPS_D / 4) k_embed_s8k(const uint8_t *W, const int32_t *tok, int ncopy, float *h, int ldh, bool ed) {
+    gdep_wait_go(ed);
     const int t = blockIdx.x, w = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int off = (w & 1) * 128 + lane * 4; // superblock 內的位置
     const uint8_t *b = W + ((size_t)tok[t] * (KOPS_D / 256) + (w >> 1)) * 262;
@@ -261,8 +262,8 @@ static size_t row_bytes(int fmt) {
     default: return KOPS_D * 4;
     }
 }
-__global__ void k_embed(int fmt, const uint8_t *W, size_t rb, const int32_t *tok, int ncopy, float *h, int ldh) {
-    gdep_wait();
+__global__ void k_embed(int fmt, const uint8_t *W, size_t rb, const int32_t *tok, int ncopy, float *h, int ldh, bool ed) {
+    gdep_wait_go(ed);
     const int t = blockIdx.x, seg = threadIdx.x;
     if (seg >= KOPS_D / 32) return;
     float v[32];
@@ -279,8 +280,8 @@ __device__ __forceinline__ float inj_of(const float *injp, int q) {
     for (int s = 0; s < KOPS_HC; s++) t += injp[s * KOPS_HC + q];
     return 2.0f / (1.0f + __expf(-t / KOPS_HC));
 }
-__global__ void k_resid(int nb, float *h, const float *out, const float *inj) {
-    gdep_wait();
+__global__ void k_resid(int nb, float *h, const float *out, const float *inj, bool ed) {
+    gdep_wait_go(ed);
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= nb * KOPS_HCD) return;
     const int t = i / KOPS_HCD, j = i % KOPS_HCD, s = j / KOPS_D;
@@ -321,6 +322,7 @@ int mv_launch(kops_stream s, int nb, int nmat, const kops_mv *mats, int K, const
     a.nmat = nmat;
     a.K = K;
     a.ldx = ldx;
+    a.ed = early(PDLE_BF16);
     if (xr) return launch(s, dim3(nblk, (nb + MV_XG - 1) / MV_XG), dim3(MV_W * 32), 0, k_bf16_mv_xr, a, x, nb);
     constexpr int KD = KOPS_D / 256;
 #define F(NB)                                                                                                      \
@@ -338,37 +340,37 @@ extern "C" int kops_bf16_mv(kops_stream s, int nb, int nmat, const kops_mv *mats
 }
 
 extern "C" int kops_rmsnorm(kops_stream s, int nrows, int dim, const float *x, float *y, kops_w w, int wrows) {
-    return launch(s, dim3(nrows), dim3(dim >= 1024 ? 256 : dim >= 256 ? 128 : 64), 0, k_rmsnorm, dim, x, y, w, wrows);
+    return launch(s, dim3(nrows), dim3(dim >= 1024 ? 256 : dim >= 256 ? 128 : 64), 0, k_rmsnorm, dim, x, y, w, wrows, early(PDLE_SMALL));
 }
 
 extern "C" int kops_silu_mul(kops_stream s, int n, const float *g, const float *u, float *y) {
-    return launch(s, dim3((n + 255) / 256), dim3(256), 0, k_silu_mul, n, g, u, y);
+    return launch(s, dim3((n + 255) / 256), dim3(256), 0, k_silu_mul, n, g, u, y, early(PDLE_SMALL));
 }
 
 extern "C" int kops_fwht128(kops_stream s, int rows, int n, const float *x, float *y) {
     if (rows < 1 || n < 128 || n % 128) return (int)cudaErrorInvalidValue;
     const int n128 = rows * (n / 128);
-    return launch(s, dim3((n128 + 3) / 4), dim3(128), 0, k_fwht<false>, n128, x, (const float *)nullptr, y, kops_qx{});
+    return launch(s, dim3((n128 + 3) / 4), dim3(128), 0, k_fwht<false>, n128, x, (const float *)nullptr, y, kops_qx{}, early(PDLE_SMALL));
 }
 
 extern "C" int kops_silu_mul_fwht(kops_stream s, int rows, int n, const float *g, const float *u, float *y, const kops_qx *yq) {
     if (rows < 1 || n < 128 || n % 128) return (int)cudaErrorInvalidValue;
     const int n128 = rows * (n / 128);
-    return launch(s, dim3((n128 + 3) / 4), dim3(128), 0, k_fwht<true>, n128, g, u, y, qx_arg(yq));
+    return launch(s, dim3((n128 + 3) / 4), dim3(128), 0, k_fwht<true>, n128, g, u, y, qx_arg(yq), early(PDLE_SMALL));
 }
 
 extern "C" int kops_silu_mul_qx(kops_stream s, int rows, int n, const float *g, const float *u, float *y, const kops_qx *yq) {
     if (rows < 1 || n < 128 || n % 128) return (int)cudaErrorInvalidValue;
     const int n128 = rows * (n / 128);
-    return launch(s, dim3((n128 + 3) / 4), dim3(128), 0, k_silu_q, n128, g, u, y, qx_arg(yq));
+    return launch(s, dim3((n128 + 3) / 4), dim3(128), 0, k_silu_q, n128, g, u, y, qx_arg(yq), early(PDLE_SMALL));
 }
 
 extern "C" int kops_embed(kops_stream s, int nb, int fmt, const void *W, const int32_t *tok, int ncopy, float *h, int ldh) {
-    if (fmt == KOPS_S8_K) return launch(s, dim3(nb), dim3(KOPS_D / 4), 0, k_embed_s8k, (const uint8_t *)W, tok, ncopy, h, ldh);
+    if (fmt == KOPS_S8_K) return launch(s, dim3(nb), dim3(KOPS_D / 4), 0, k_embed_s8k, (const uint8_t *)W, tok, ncopy, h, ldh, early(PDLE_SMALL));
     if (fmt != KOPS_IQ4_XS && fmt != KOPS_Q8_0 && fmt != KOPS_BF16 && fmt != KOPS_F32) return (int)cudaErrorInvalidValue;
-    return launch(s, dim3(nb), dim3(96), 0, k_embed, fmt, (const uint8_t *)W, row_bytes(fmt), tok, ncopy, h, ldh);
+    return launch(s, dim3(nb), dim3(96), 0, k_embed, fmt, (const uint8_t *)W, row_bytes(fmt), tok, ncopy, h, ldh, early(PDLE_SMALL));
 }
 
 extern "C" int kops_resid(kops_stream s, int nb, float *h, const float *out, const float *inj) {
-    return launch(s, dim3((nb * KOPS_HCD + 255) / 256), dim3(256), 0, k_resid, nb, h, out, inj);
+    return launch(s, dim3((nb * KOPS_HCD + 255) / 256), dim3(256), 0, k_resid, nb, h, out, inj, early(PDLE_SMALL));
 }

@@ -7,8 +7,8 @@ constexpr int E = KOPS_E, TOPK = KOPS_TOPK, GU = KOPS_NBMAX * KOPS_TOPK;
 // block b 的 warp w 選第 8b + w 個 token 的前 TOPK（router_select_warp，同值取編號小的）、softmax、shared gate；之後去重
 // （ms 不是 NULL 時只有一個 block、nb ≤ KOPS_NBMAX）。w10 / sg 不是 NULL 時另寫 wts 的前 TOPK 個與 shared gate（給 routed / shared expert）
 __global__ void __launch_bounds__(256) k_router_select(int nb, const float *logits, int32_t *ids_o, float *wts, float *w10, float *sg,
-                                                       kops_moe_sel *ms) {
-    gdep_wait();
+                                                       kops_moe_sel *ms, bool ed) {
+    gdep_wait_go(ed);
     __shared__ uint32_t ids[GU], first[E], lead[GU], mask[GU];
     const int tid = threadIdx.x, lane = tid & 31, w = tid >> 5, t = blockIdx.x * 8 + w;
     if (t < nb) {
@@ -56,8 +56,8 @@ __global__ void __launch_bounds__(256) k_router_select(int nb, const float *logi
     __syncthreads();
     if (tid < GU) ms->mask[tid] = mask[tid];
 }
-__global__ void k_moe_combine(int nb, const float *Pe, const float *Psh, const float *wts, float *out) {
-    gdep_wait();
+__global__ void k_moe_combine(int nb, const float *Pe, const float *Psh, const float *wts, float *out, bool ed) {
+    gdep_wait_go(ed);
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= nb * KOPS_D) return;
     const int t = i / KOPS_D, j = i % KOPS_D;
@@ -72,7 +72,7 @@ __global__ void k_moe_combine(int nb, const float *Pe, const float *Psh, const f
 using namespace kops;
 
 extern "C" int kops_moe_combine(kops_stream s, int nb, const float *Pe, const float *Psh, const float *wts, float *out) {
-    return launch(s, dim3((nb * KOPS_D + 255) / 256), dim3(256), 0, k_moe_combine, nb, Pe, Psh, wts, out);
+    return launch(s, dim3((nb * KOPS_D + 255) / 256), dim3(256), 0, k_moe_combine, nb, Pe, Psh, wts, out, early(PDLE_SMALL));
 }
 
 extern "C" int kops_router(kops_stream s, int nb, kops_w Wr, kops_w Wsg, const float *x, float *logits, int32_t *ids, float *wts,
@@ -81,5 +81,5 @@ extern "C" int kops_router(kops_stream s, int nb, kops_w Wr, kops_w Wsg, const f
     const kops_mv m[2] = {{(const uint16_t *)Wr.p, E, logits, E + 1}, {(const uint16_t *)Wsg.p, 1, logits + E, E + 1}};
     int e = mv_launch(s, nb, 2, m, KOPS_D, x, KOPS_D, Wr.dt == KOPS_F32);
     if (e) return e;
-    return launch(s, dim3((nb + 7) / 8), dim3(256), 0, k_router_select, nb, (const float *)logits, ids, wts, w10, sg, sel);
+    return launch(s, dim3((nb + 7) / 8), dim3(256), 0, k_router_select, nb, (const float *)logits, ids, wts, w10, sg, sel, early(PDLE_ROUTER));
 }
