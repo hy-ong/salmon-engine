@@ -11,22 +11,46 @@
 void sm_dc_path(const char *dir, uint64_t h, uint32_t fp, int len, const char *ext, char *p, size_t n) {
     snprintf(p, n, "%s/%016llx_%08x_%d%s", dir, (unsigned long long)h, fp, len, ext);
 }
+static int cmp_pfx(const void *a, const void *b) {
+    const sm_pfx *x = a, *y = b;
+    return x->len != y->len ? (x->len > y->len) - (x->len < y->len) : (x->id > y->id) - (x->id < y->id);
+}
+const sm_pfx *sm_pfx_longest(const int32_t *t, sm_pfx *c, int n) {
+    if (n > 1) qsort(c, (size_t)n, sizeof *c, cmp_pfx);
+    const sm_pfx *best = NULL;
+    uint64_t h = tok_hash(t, 0);
+    for (int i = 0, k = 0; i < n; i++) {
+        for (; k < c[i].len; k++) h = tok_hash1(h, t[k]);
+        if (c[i].h == h && (!best || c[i].len > best->len)) best = &c[i];
+    }
+    return best;
+}
 static bool has_ext(const char *n, const char *ext) { const size_t l = strlen(n), k = strlen(ext); return l > k && !strcmp(n + l - k, ext); }
 
 int sm_dc_find(const char *dir, const char *ext, uint32_t fp, const int32_t *prompt, int np, int min_len, char *bp, size_t nbp) {
     DIR *d = opendir(dir);
     if (!d) return -1;
-    int best = 0;
+    sm_pfx *c = NULL;
+    int n = 0, cap = 0;
     for (struct dirent *de; (de = readdir(d));) {
         unsigned long long h;
         unsigned f;
         int len;
         if (!has_ext(de->d_name, ext) || sscanf(de->d_name, "%16llx_%8x_%d", &h, &f, &len) != 3) continue;
-        if (f != fp || len <= min_len || len <= best || len > np - 1 || len % SM_CK || tok_hash(prompt, len) != h) continue;
-        best = len;
-        if (bp) snprintf(bp, nbp, "%s/%s", dir, de->d_name);
+        if (f != fp || len <= min_len || len > np - 1 || len % SM_CK) continue;
+        if (n == cap) {
+            sm_pfx *q = realloc(c, sizeof *c * (size_t)(cap = cap ? 2 * cap : 64));
+            if (!q) break;
+            c = q;
+        }
+        c[n] = (sm_pfx){h, len, n};
+        n++;
     }
     closedir(d);
+    const sm_pfx *b = sm_pfx_longest(prompt, c, n);
+    const int best = b ? b->len : 0;
+    if (b && bp) sm_dc_path(dir, b->h, fp, best, ext, bp, nbp);
+    free(c);
     return best;
 }
 

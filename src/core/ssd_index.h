@@ -10,12 +10,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+static inline uint64_t tok_hash1(uint64_t h, int32_t t) { return (h ^ (uint32_t)t) * 1099511628211ull; } // 接一個 token
 static inline uint64_t tok_hash(const int32_t *t, int n) {
     uint64_t h = 1469598103934665603ull;
-    for (int i = 0; i < n; i++) h = (h ^ (uint32_t)t[i]) * 1099511628211ull;
+    for (int i = 0; i < n; i++) h = tok_hash1(h, t[i]);
     return h;
 }
-static inline double dc_lim(void) { return env_f("SALMON_CACHE_GB", 20) * 1e9; } // SSD 快取目錄的上限（位元組）
+static inline double dc_lim(double def_gb) { return env_f("SALMON_CACHE_GB", def_gb) * 1e9; } // SSD 快取目錄的上限（位元組）；預設值各後端自己給
 static inline double evict_min(void) { return env_f("SALMON_EVICT_PERSIST_MIN", 4096); } // slot 釋放時至少這麼長的狀態才寫 SSD
 
 // 累計（SM_DC_*）：serve 的 /status 從別的執行緒讀，所以用 __atomic
@@ -40,6 +41,10 @@ static inline bool finite32(const void *p, size_t n) {
 
 // 下面的 ext 是含點的副檔名（".qwc"、".smc"）
 void sm_dc_path(const char *dir, uint64_t h, uint32_t fp, int len, const char *ext, char *p, size_t n);
+// 前綴雜湊的比對：c[0 … n)（長度 len 的前綴、雜湊 h；id 給呼叫端用）裡，t 的前 len 個 token 雜湊相同的最長的（同長取 id 小的），沒有就是 NULL。
+// 依長度排序後掃一次 t，不逐筆從頭算雜湊。c 會被重排；len 都要 ≤ t 的長度
+typedef struct { uint64_t h; int len, id; } sm_pfx;
+const sm_pfx *sm_pfx_longest(const int32_t *t, sm_pfx *c, int n);
 // 最長的檔（指紋與雜湊相同、min_len < len ≤ np − 1、SM_CK 的倍數）：回傳長度，路徑寫到 bp（可為 NULL）；0 = 沒有，−1 = 開不了目錄
 int sm_dc_find(const char *dir, const char *ext, uint32_t fp, const int32_t *prompt, int np, int min_len, char *bp, size_t nbp);
 // 目錄裡的檔合計超過 lim 時刪掉最舊的一個（atime：依最後讀取時間，否則依修改時間）。
