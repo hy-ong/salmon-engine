@@ -2694,6 +2694,7 @@ static void lt_on_signal(int sig, void *ctx) {
     sigaddset(&m, sig);
     pthread_sigmask(SIG_UNBLOCK, &m, NULL); // 這個執行緒擋著 sig（sigwait 用）：解開後 raise 送給自己（等 stop_wait 時再收到一次也會立刻結束）
     if (stop_wait()) lt_save(true); // 第一次存完之後才完成的請求
+    else sm_engine_ssd_wait(E);     // slot 不寫（--parallel 1、還在載入）：已經排進背景的還是等它寫完
     raise(sig);
     usleep(200 * 1000); // 還在就用 shell 慣例的 128 + sig 結束
     _exit(128 + sig);
@@ -2891,6 +2892,7 @@ static void stop_save(job **act, int na) {
         par_fail(act[i], 529, STOP_MSG);
     }
     const int ns = sm_engine_par_slots(E);
+    sm_engine_ssd_wait(E); // 之前排進背景的先寫完：下面量到的才是這一組自己的時間
     double rate = 1e9; // 位元組 / 秒；還沒量過時保守一點（實測約 2.5 GB/s）
     int saved = 0, left = 0;
     unsigned long long seen = 0;
@@ -2907,7 +2909,8 @@ static void stop_save(job **act, int na) {
         const double t = sm_now();
         if ((double)b / rate > stop_t + sm_engine_mem.stop_s - t) { left++; continue; }
         sm_engine_dc_stats(E, d0);
-        sm_engine_par_trim(E, ~(1ull << s), 0, false); // 只放這一組
+        sm_engine_par_trim(E, ~(1ull << s), 0, false); // 只放這一組（CUDA 只是排進背景寫檔）
+        sm_engine_ssd_wait(E);                         // 寫完才算：量得到速度，程序結束時也沒有寫到一半的
         sm_engine_dc_stats(E, d1);
         saved++;
         const double w = (double)(d1[SM_DC_WRITE_BYTES] - d0[SM_DC_WRITE_BYTES]);
