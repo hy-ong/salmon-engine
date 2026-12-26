@@ -135,9 +135,16 @@ The prefill and TTFT figures belong to the build at 1872cf5: the GGUF prefill nu
 
 `par_cost` / `par_plain` (`src/cuda/eng_spec.c`) decide how many drafts a concurrent round verifies and when it does not speculate at all. The coefficients are picked by model. `PAR_GGUF` was fitted on this file with 128 rows per round (57 points, mean GPU time per round): mean error 1.7 %, max 5.4 %; the plain step within 1.2 %. The Ultra values used before were 8.9 % too low on average. In the server the two sets give the same throughput at every N within the noise (N = 2-64, 4-5 rounds).
 
-Rows per round: 128 by default (`SM_BMAX`, `make BMAX=<64-128>`; `SALMON_PAR_ROWS` lowers it at run time). Against 72 rows, same prompts, 5 alternating rounds, 256 tokens per request: total throughput at N = 64 337.7 → 367.5 tok/s (+8.8 %), N = 2-32 within ±1.1 %, all replies identical.
+Rows per round: 128 by default (`SM_BMAX`, `make BMAX=<64-128>`; `SALMON_PAR_ROWS` lowers it at run time). Total throughput against 72 rows (server, same prompts, alternating rounds; all replies identical):
 
-Switching between concurrent MTP and batched decode: with 72 rows and 55-64 conversations there is almost no room for drafts, so the two are about even and the scheduler changes sides once per N. With 128 rows no N changed sides twice in any run. The three switches at N = 32 of the 2026-12-13 sweep did not come back in 15 runs of the 72-row build, so the cause of that slow round is still unknown.
+| N | 256 tokens per request (3-5 rounds) | 768 tokens per request (2 rounds) |
+|---:|---|---|
+| 2-16 | within ±1.1 % | - |
+| 32 | 313.6 → 313.7 | 367.3 → 373.3 (+1.6 %) |
+| 48 | - | 359.6 → 414.6 (+15.3 %) |
+| 64 | 337.7 → 367.5 (+8.8 %) | 386.6 → 429.9 (+11.2 %) |
+
+Switching between concurrent MTP and batched decode: with 72 rows and about 48-64 conversations there is little room for drafts (B = 48: a round is stuck at 72 tokens, 384-409 tok/s against 386-407 for batched decode), so the two are about even and the scheduler may change sides. With 128 rows MTP is ahead (467-502 against 402) and no N changed sides in any run. The three switches at N = 32 of the 2026-12-13 sweep did not come back in 16 runs of the 72-row build, so the cause of that slow round is still unknown.
 
 To refit (GPU otherwise idle, `P=$(MODEL=models/ou-gguf tests/par_prompts.sh /tmp/pp $B)`, B different prompts):
 
