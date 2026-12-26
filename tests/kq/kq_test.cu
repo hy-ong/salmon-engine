@@ -489,7 +489,7 @@ static void sxmoe_random(const char *what, const std::vector<std::pair<int, int>
     }
     std::vector<int> pool(E);
     for (int e = 0; e < E; e++) pool[e] = e;
-    for (int NB : {1, 3, 8, 16, 72}) sxmoe_check(what, dir, buf, sxd, D, I, topk, sx_route(pool, NB, topk, rng), NB, rng);
+    for (int NB : {1, 3, 8, 16, 72, SM_BMAX}) sxmoe_check(what, dir, buf, sxd, D, I, topk, sx_route(pool, NB, topk, rng), NB, rng);
 }
 
 // ---------------------------------------------------------------- GGUF Q8_0 的 routed expert（kq_sxmoe_q8_*）：對 CPU 整數參考逐位元
@@ -663,7 +663,7 @@ static void sxq_random(std::mt19937 &rng) {
     M.dir[24].expert_id = 24, M.dir[24].gu_code = M.dir[24].dn_code = 8;
     std::vector<int> pool(E);
     for (int e = 0; e < E; e++) pool[e] = e;
-    for (int NB : {1, 3, 8, 16, 32, 64, 72}) sxq_check("隨機（含 1 個非 Q8 code）", M, sx_route(pool, NB, SQ_TOPK, rng), NB, rng);
+    for (int NB : {1, 3, 8, 16, 32, 64, 72, SM_BMAX}) sxq_check("隨機（含 1 個非 Q8 code）", M, sx_route(pool, NB, SQ_TOPK, rng), NB, rng);
 }
 // 真實 GGUF：第 layer 層前 nE 個 expert（ffn_{gate,up,down}_exps 依 offset 唯讀）
 static void sxq_gguf(const char *dir, int layer, int nE) {
@@ -690,7 +690,7 @@ static void sxq_gguf(const char *dir, int layer, int nE) {
     printf("== GGUF Q8_0 expert：%s 第 %d 層前 %d 個\n", dir, layer, nE);
     char what[64];
     snprintf(what, sizeof what, "GGUF L%d", layer);
-    for (int NB : {1, 8, 32, 72}) sxq_check(what, M, sx_route(pool, NB, SQ_TOPK, rng), NB, rng);
+    for (int NB : {1, 8, 32, 72, SM_BMAX}) sxq_check(what, M, sx_route(pool, NB, SQ_TOPK, rng), NB, rng);
 }
 
 // ---------------------------------------------------------------- 不用模型
@@ -805,7 +805,7 @@ static void run_model(const char *dir) {
 }
 
 // ---------------------------------------------------------------- 真實的 .strata 檔：選定層的 expert slab
-// dequant（gate/up 與 down 的列，GPU vs CPU 逐位元）與 kq_sxmoe（對 FP64、NB 1 / 8 / 72 與每列單獨算逐位元）。只讀選到的 slab
+// dequant（gate/up 與 down 的列，GPU vs CPU 逐位元）與 kq_sxmoe（對 FP64、NB 1 / 8 / 72 / SM_BMAX 與每列單獨算逐位元）。只讀選到的 slab
 static void run_strata(const char *path, const std::vector<int> &layers) {
     StrataFile sf;
     if (!sf.open(path)) { fprintf(stderr, "讀不了 %s 的 .strata 檔頭\n", path); exit(2); }
@@ -852,7 +852,7 @@ static void run_strata(const char *path, const std::vector<int> &layers) {
             if (std::find(pool.begin(), pool.end(), e) == pool.end()) dir[e] = {};
         char what[64];
         snprintf(what, sizeof what, "L%d（%s）", L, sxd ? "有 S_xd" : "沒有 S_xd");
-        for (int NB : {1, 8, 72}) sxmoe_check(what, dir, buf, sxd, D, I, topk, sx_route(pool, NB, topk, rng), NB, rng);
+        for (int NB : {1, 8, 72, SM_BMAX}) sxmoe_check(what, dir, buf, sxd, D, I, topk, sx_route(pool, NB, topk, rng), NB, rng);
     }
 }
 

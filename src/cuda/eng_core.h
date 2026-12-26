@@ -24,7 +24,7 @@ enum {
     E_E = SM_EXPERTS, E_TOPK = SM_TOPK, E_FF = SM_MOE_INTER, // MoE
     E_TR = E_LR + E_HC,     // HC 的 down 輸出 t 與 inject 輸出 raw 相鄰（raw = t + E_LR）
     E_TMAX = 8,             // 一個 slot 一次 forward 最多幾個 token（kops 的 NB 上限）
-    E_BMAX = SM_BMAX,       // 一次 forward 最多幾列（並發 MTP 的驗證：各 slot 的 [目前 token, 猜測 …] 合計；預設 72，make BMAX=128 可以加大）
+    E_BMAX = SM_BMAX,       // 一次 forward 最多幾列（並發 MTP 的驗證：各 slot 的 [目前 token, 猜測 …] 合計；預設 128；GB10、GGUF、64 個對話時總吞吐比 72 列多 ~8%，≤ 32 個對話持平；make BMAX=… 可以改小）
     E_EOS = SM_EOS,
     E_KV_ALIGN = SM_KV_ALIGN, // KV 容量的對齊
 };

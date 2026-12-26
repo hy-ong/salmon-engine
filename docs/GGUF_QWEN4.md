@@ -131,20 +131,22 @@ The prefill and TTFT figures belong to the build at 1872cf5: the GGUF prefill nu
 | GGUF (ms) | 18.09 | 23.26 | 32.88 | 48.26 | 74.05 | 113.20 | 166.66 |
 | Ultra (ms) | 15.90 | 20.07 | 28.37 | 41.79 | 63.03 | 96.15 | - |
 
-### Refitting the concurrent MTP cost model
+### Concurrent MTP cost model and rows per round (2026-12-26)
 
-`par_cost` / `par_plain` (`src/cuda/eng_spec.c`) decide how many drafts a concurrent round verifies and when it does not speculate at all. The coefficients are picked by model; `PAR_GGUF` still holds the Ultra values, which are too low for this file (`par_plain(64)` ≈ 150 ms, measured 166.7 ms above). To refit it, with the GPU otherwise idle and `P=$(MODEL=models/ou-gguf tests/par_prompts.sh /tmp/pp $B)` (B different prompts):
+`par_cost` / `par_plain` (`src/cuda/eng_spec.c`) decide how many drafts a concurrent round verifies and when it does not speculate at all. The coefficients are picked by model. `PAR_GGUF` was fitted on this file with 128 rows per round (57 points, mean GPU time per round): mean error 1.7 %, max 5.4 %; the plain step within 1.2 %. The Ultra values used before were 8.9 % too low on average. In the server the two sets give the same throughput at every N within the noise (N = 2-64, 4-5 rounds).
+
+Rows per round: 128 by default (`SM_BMAX`, `make BMAX=<64-128>`; `SALMON_PAR_ROWS` lowers it at run time). Against 72 rows, same prompts, 5 alternating rounds, 256 tokens per request: total throughput at N = 64 337.7 → 367.5 tok/s (+8.8 %), N = 2-32 within ±1.1 %, all replies identical.
+
+Switching between concurrent MTP and batched decode: with 72 rows and 55-64 conversations there is almost no room for drafts, so the two are about even and the scheduler changes sides once per N. With 128 rows no N changed sides twice in any run. The three switches at N = 32 of the 2026-12-13 sweep did not come back in 15 runs of the 72-row build, so the cause of that slow round is still unknown.
+
+To refit (GPU otherwise idle, `P=$(MODEL=models/ou-gguf tests/par_prompts.sh /tmp/pp $B)`, B different prompts):
 
 1. Speculating rounds. For B = 2, 4, 8, 16, 24, 32, 48, 64 and d = 0, 1, 2, 3:
    `SALMON_MODEL=models/ou-gguf SALMON_SLOTS=64 SALMON_PAR=$P SALMON_PARM=1 SALMON_PAR_NOREF=1 SALMON_PAR_PROF=1 SALMON_PAR_FIX=$d build/run @/tmp/pp/p00.ids 128`.
-   `SALMON_PAR_FIX` verifies d drafts per conversation, up to `SALMON_PAR_ROWS` rows, and never skips a round. On exit stderr has one `[cost] B … R … n … ms … min …` line per (conversations, rows). Use `min` for n ≥ 5. Finished conversations leave the round, so one run also gives points at smaller B.
+   `SALMON_PAR_FIX` verifies d drafts per conversation, up to `SALMON_PAR_ROWS` rows, and never skips a round. On exit stderr has one `[cost] B … R … n … ms … min …` line per (conversations, rows). Use `ms` for n ≥ 5 (`min` fits worse: 2.2 %). Finished conversations leave the round, so one run also gives points at smaller B.
 2. Plain steps: the same without `SALMON_PARM`, `SALMON_PAR_FIX`; one GPU time per B.
-3. Least squares for `c0 + cb·B + ce·U(B + rx·(R − B)) + cr·R` with U(x) = E·(1 − (1 − 16/E)^x), E = the number of experts (`E_E`), scanning rx over 0.3 … 1.0; and `p0 + pb·B + pe·U(B)` for the plain steps. Weight by 1/ms (relative error).
-4. Accept only if the fit is within about 2 % on average **and** `SALMON_PARM` without `SALMON_PAR_FIX` is not slower at any B: for Ultra, a refit that matched the data better lost 1.7 % at B = 64.
-
-Fit with the switches that will be used in production (`SALMON_GRAPH_MIX`, `SALMON_GRAPH_MTP`): they change the constant term.
-
-Rows per round: `make BMAX=128 BUILD=build-b128` builds the kernels and buffers for up to 128 rows; `SALMON_PAR_ROWS` (default 72) sets how many a round uses. Neither has been measured yet.
+3. Least squares for `c0 + cb·B + ce·U(B + rx·(R − B)) + cr·R` with U(x) = E·(1 − (1 − 16/E)^x), E = the number of experts (`E_E`), scanning rx over 0.2 … 1.0; and `p0 + pb·B + pe·U(B)` for the plain steps. Weight by 1/ms (relative error).
+4. Accept only if the fit is within about 2 % on average **and** the server is not slower at any N: for Ultra, a refit that matched the data better lost 1.7 % at B = 64.
 
 ### Prefill and TTFT (`src/core/run.c`, GPU only)
 

@@ -138,10 +138,10 @@ static void check_api(cudaStream_t s, std::mt19937 &rng) {
     for (void *p : {(void *)dW, (void *)dW2, (void *)dx, (void *)dsc, (void *)dy1, (void *)dy2, (void *)dz, (void *)dz2, (void *)dm1, (void *)dm2}) cudaFree(p);
 }
 
-// kq_gemm_qx_multi（兩個矩陣一次 launch）：跟兩個矩陣接成一個的 kq_gemm_qx 逐位元相同；每列的結果跟 M 無關（M = 1…72，對照 M = 72）；
+// kq_gemm_qx_multi（兩個矩陣一次 launch）：跟兩個矩陣接成一個的 kq_gemm_qx 逐位元相同；每列的結果跟 M 無關（M = 1…SM_BMAX，對照 M = SM_BMAX）；
 // 對 matvec 的誤差
 static void check_qx_multi(cudaStream_t s, int N0, int N1, int K, std::mt19937 &rng) {
-    const int MM = 72, N = N0 + N1;
+    const int MM = SM_BMAX, N = N0 + N1;
     const std::vector<uint8_t> w0 = rnd_weights(KQ_S8_K, N0, K, rng), w1 = rnd_weights(KQ_S8_K, N1, K, rng);
     std::vector<uint8_t> wc(w0);
     wc.insert(wc.end(), w1.begin(), w1.end());
@@ -231,7 +231,7 @@ static void check_kl(cudaStream_t s, const uint8_t *dW, int N, int K, const char
     cudaFree(dr);
 }
 
-// ---------------------------------------------------------------- Q8_0：對 CPU 整數參考逐位元、所有 kernel 路徑之間逐位元、M = 1…72
+// ---------------------------------------------------------------- Q8_0：對 CPU 整數參考逐位元、所有 kernel 路徑之間逐位元、M = 1…SM_BMAX
 extern "C" void kq_gemm_force(int path); // kq_gemm_i8.cu（測試用）
 extern "C" int kq_gemm_spb(int N, int K);
 // 路徑：0 自動、1 k_q8d4（M ≤ 8）、10 + nt k_q8gemm、20 + nt k_q8gemt（nt 0 = 128 × 32 的 tile）
@@ -378,9 +378,9 @@ static void check_q8_api(cudaStream_t s, std::mt19937 &rng) {
 
 static void run_q8(cudaStream_t s, std::mt19937 &rng, const char *gguf) {
     printf("== Q8_0（activation %d 片）：對 CPU 整數參考逐位元；路徑 = 自動 / k_q8d4 / k_q8gemm NT 1 2 4 5 w / k_q8gemt NT 1 2 4 5 w\n", (int)KQ_QX_NS);
-    std::vector<int> m72(72);
-    for (int i = 0; i < 72; i++) m72[i] = i + 1;
-    const std::vector<int> mbig = {1, 2, 8, 9, 33, 64, 72};
+    std::vector<int> mall(SM_BMAX);
+    for (int i = 0; i < SM_BMAX; i++) mall[i] = i + 1;
+    const std::vector<int> mbig = {1, 2, 8, 9, 33, 64, 72, SM_BMAX};
     const std::vector<int> all(std::begin(kQ8Paths), std::end(kQ8Paths));
     check_q8_api(s, rng);
     struct Sh {
@@ -391,7 +391,7 @@ static void run_q8(cudaStream_t s, std::mt19937 &rng, const char *gguf) {
                          {"attn k / v", 512, 0, 2048},          {"shared gate + up", 512, 512, 2048}, {"PLE key + value", 8192, 2048, 2048},
                          {"shared down", 2048, 0, 512},         {"N 不是 tile 的倍數", 1000, 0, 512}, {"N 小、K 大", 77, 0, 8192},
                          {"兩矩陣、N0 不是 tile 的倍數", 300, 500, 2048}};
-    for (const Sh &h : shapes) check_q8(s, h.what, rnd_q8((long)h.N0 + h.N1, h.K, rng), h.N0, h.N1, h.K, m72, all, rng);
+    for (const Sh &h : shapes) check_q8(s, h.what, rnd_q8((long)h.N0 + h.N1, h.K, rng), h.N0, h.N1, h.K, mall, all, rng);
     check_q8(s, "lm_head（隨機）", rnd_q8(248320, 2048, rng, 8, 12), 248320, 0, 2048, mbig, all, rng);
     if (!gguf) return;
     Gguf gg;
@@ -418,7 +418,7 @@ static void run_q8(cudaStream_t s, std::mt19937 &rng, const char *gguf) {
             w.insert(w.end(), wb.begin(), wb.end());
             N1 = (int)b->rows();
         }
-        check_q8(s, r.a, w, (int)a->rows(), N1, a->K(), a->rows() > 65536 ? mbig : m72, all, rng);
+        check_q8(s, r.a, w, (int)a->rows(), N1, a->K(), a->rows() > 65536 ? mbig : mall, all, rng);
     }
 }
 

@@ -8,9 +8,9 @@
 // 判準（test）：
 //   - 不旋轉的 producer：與官方 rot = 0（不寫 yq）的輸出逐位元相同；量化（kops_qx）與 CPU 照 kq_qact.cuh 的算法由輸出重算的逐位元相同；
 //     多序列（_ms / _vms）每一列與單獨呼叫逐位元相同；nb 個 token 一起與逐 token 呼叫逐位元相同
-//   - kops_hcb：對 float64 參考的最大相對誤差（FP32 誤差，門檻 1e-5）；任何 nb（1 … 72）的第 t 列與 nb = 1 單獨算第 t 個 token 逐位元相同；
+//   - kops_hcb：對 float64 參考的最大相對誤差（FP32 誤差，門檻 1e-5）；任何 nb（1 … SM_BMAX）的第 t 列與 nb = 1 單獨算第 t 個 token 逐位元相同；
 //     xq 與 CPU 由 x 重算的逐位元相同
-//   - BF16 matvec：indexer（q 512 列 + k 128 列）與 a / b（[beta | alpha] 的兩個視圖）nm = 2，nb 1 … 72 與 nb = 1 逐位元相同
+//   - BF16 matvec：indexer（q 512 列 + k 128 列）與 a / b（[beta | alpha] 的兩個視圖）nm = 2，nb 1 … SM_BMAX 與 nb = 1 逐位元相同
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <fcntl.h>
@@ -534,9 +534,9 @@ static void hcb_check(const HCW &w, const char *tag, float hsc, float osc) {
         }
         snprintf(nm, sizeof nm, "hcb %s %s: 對 float64 (x / h' / inj_out)", tag, mn);
         result(nm, ex < 1e-5 && eh < 1e-6 && ei < 1e-5 && finite_all(xah.data(), xah.size()), "%.2e / %.2e / %.2e", ex, eh, ei);
-        snprintf(nm, sizeof nm, "hcb %s %s: xq 與 CPU 由 x 重算逐位元 (72 列)", tag, mn);
+        snprintf(nm, sizeof nm, "hcb %s %s: xq 與 CPU 由 x 重算逐位元 (全部列)", tag, mn);
         result(nm, qx_check(qa, 0, NB, xah.data()));
-        // batch：nb = 1 … 72，第 t 列 = 單獨
+        // batch：nb = 1 … NB，第 t 列 = 單獨
         int bad = 0, first = 0;
         for (int nb = 1; nb <= NB; nb++) {
             CK(cudaMemcpy(h, h0, (size_t)nb * HCD * 4, cudaMemcpyDeviceToDevice));
@@ -550,7 +550,7 @@ static void hcb_check(const HCW &w, const char *tag, float hsc, float osc) {
                             (!inject || same(dget(io, (size_t)nb * 16).data(), ioah.data(), (size_t)nb * 64)) && qx_same(qx, 0, qa, 0, nb);
             if (!ok && !bad++) first = nb;
         }
-        snprintf(nm, sizeof nm, "hcb %s %s: nb 1…72 每列 = nb=1 單獨 (x、h'、inj_out、xq)", tag, mn);
+        snprintf(nm, sizeof nm, "hcb %s %s: nb 1…SM_BMAX 每列 = nb=1 單獨 (x、h'、inj_out、xq)", tag, mn);
         result(nm, bad == 0, bad ? "%d 個 nb 不同，第一個 nb=%d" : "", bad, first);
     }
 }
@@ -562,7 +562,7 @@ static void t_hcb() {
 // ================================================================ BF16 matvec 的兩個分開矩陣（GGUF 的 indexer q / k、ssm_beta_alpha 的兩個視圖）
 static void mv2_check(const char *tag, const uint16_t *W0, int N0, const uint16_t *W1, int N1, const std::vector<uint16_t> &h0, const std::vector<uint16_t> &h1,
                       int ldy, int y1off) {
-    const int NB = 72;
+    const int NB = SM_BMAX;
     auto xh = vrand((size_t)NB * D, 1);
     float *xd = dup(xh), *y = dnew<float>((size_t)NB * ldy), *ya = dnew<float>((size_t)NB * ldy);
     for (int t = 0; t < NB; t++) {
@@ -589,7 +589,7 @@ static void mv2_check(const char *tag, const uint16_t *W0, int N0, const uint16_
             e = fmax(e, fabs(g - r)); ma = fmax(ma, fabs(r));
         }
     char nm[160];
-    snprintf(nm, sizeof nm, "bf16_mv nm=2 %s: nb 2…72 = nb=1；對 float64", tag);
+    snprintf(nm, sizeof nm, "bf16_mv nm=2 %s: nb 2…SM_BMAX = nb=1；對 float64", tag);
     result(nm, bad == 0 && e / ma < 1e-5 && finite_all(yah.data(), yah.size()), "%d 個 nb 不同；max|err| / max|ref| = %.2e", bad, e / ma);
 }
 static void t_mv2() {
@@ -705,7 +705,7 @@ static void bench() {
     for (int pdl = 0; pdl < 2; pdl++) {
         kops_set_pdl(pdl);
         printf("  PDL %s\n  %4s %22s %22s %10s\n", pdl ? "開" : "關", "nb", "融合 kops_hcb µs", "分開 µs", "融合 GB/s");
-        for (int nb : {1, 2, 3, 4, 5, 8, 16, 32, 64, 72}) {
+        for (int nb : {1, 2, 3, 4, 5, 8, 16, 32, 64, 72, SM_BMAX}) {
             float f[2], sp[2];
             for (int k = 0; k < 2; k++) { f[k] = fused(nb); sp[k] = split(nb); }
             printf("  %4d %10.2f / %-10.2f %10.2f / %-10.2f %10.1f\n", nb, f[0], f[1], sp[0], sp[1], hcb_bytes / (fminf(f[0], f[1]) * 1e-6) / 1e9);
@@ -736,11 +736,11 @@ static void bench() {
         }
     }
     { // shared expert 的 silu·mul（rows × 512）
-        float *g = dup(vrand((size_t)72 * 512, 3)), *uu = dup(vrand((size_t)72 * 512, 3)), *y = dnew<float>((size_t)72 * 512);
+        float *g = dup(vrand((size_t)SM_BMAX * 512, 3)), *uu = dup(vrand((size_t)SM_BMAX * 512, 3)), *y = dnew<float>((size_t)SM_BMAX * 512);
         QX q;
-        q.alloc(512, 72);
+        q.alloc(512, SM_BMAX);
         const kops_qx yq = q.view();
-        for (int rows : {1, 8, 72}) {
+        for (int rows : {1, 8, 72, SM_BMAX}) {
             float a[2], b[2];
             for (int k = 0; k < 2; k++) {
                 a[k] = graph_us(NW, 20, [&](int) { KK(kops_silu_mul_fwht(S, rows, 512, g, uu, y, &yq)); });

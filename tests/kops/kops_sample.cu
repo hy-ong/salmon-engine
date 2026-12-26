@@ -1,5 +1,5 @@
 // kops_sample 的單元測試（make kops 會編成 build/kops_sample；要 GPU，跑之前拿 gpu.lock）：
-// 72 列 logits（亂數 + 同值的最大值，測同值取編號小的），每列不同的取樣設定（greedy / 各種 T、top_k、top_p），一次 kops_sample 全部列，
+// SM_BMAX 列 logits（亂數 + 同值的最大值，測同值取編號小的），每列不同的取樣設定（greedy / 各種 T、top_k、top_p），一次 kops_sample 全部列，
 // 與逐列的既有 kernel 比：greedy = kops_argmax、取樣 = kops_spec_accept（nd = 0：kops_topk → make_dist → dist_draw）的 token 與 rng，
 // 也與 kops_sample 一次只算一列比（結果與 nb 無關）。有幾列放 NaN / inf：bad 要是 1（其餘列是 0；這幾列的 token 不比）。
 // 連跑 R 輪（rng 前進、計數器與旗標自己歸零）。全部逐位元相同才 exit 0
@@ -29,7 +29,7 @@ static uint32_t rnd() {
 static float frand() { return (rnd() & 0xffffff) / 16777216.0f; }
 
 int main() {
-    enum { NB = 72, R = 4 };
+    enum { NB = SM_BMAX, R = 4 };
     const int V = KOPS_VOCAB;
     cudaStream_t s;
     CK(cudaStreamCreate(&s));

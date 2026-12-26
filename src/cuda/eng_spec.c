@@ -730,14 +730,14 @@ done:
 // 選同一批 expert）是擬合出來的形狀參數。所有列數走同一個 int8 定義（941f19e、1d09deb、fd4ade2），不再分 ≤ 8 / > 8 兩段。
 // 驗證改走多序列的 kernel 之後，這組係數在新路徑上平均高估 9.9%（max 17.9%）；照新路徑重擬合（49 點 mean 1.2%）在 SALMON_PARM 量起來
 // B ≤ 48 持平（±0.7%）、B = 64 慢 1.7%（B = 64 落在推測與一起 decode 打平的邊緣，改成反覆重新開始推測），所以沿用
-// 係數依模型分兩組（eng_df.pc，依 E->gguf）：上面的擬合都是 Ultra。GGUF 那組還沒擬合，先填相同的值
-// （量測步驟見 docs/GGUF_QWEN4.md 的 Refitting the concurrent MTP cost model）
+// 係數依模型分兩組（eng_df.pc，依 E->gguf）：上面的擬合都是 Ultra。GGUF 那組 2026-12-26 擬合（一輪最多 128 列，57 點，平均誤差 1.7%、max 5.4%；
+// 以前用 Ultra 的值，平均低估 8.9%）。量測步驟見 docs/GGUF_QWEN4.md 的 Concurrent MTP cost model and rows per round
 struct par_cf {
     float c0, cb, ce, cr, rx; // 推測的一輪：固定、每 slot、每個讀到的 expert、每列；draft 列算幾個本列（expert 數）
     float p0, pb, pe;         // 一起 decode 一步：固定、每 slot、每個讀到的 expert
 };
 static const par_cf PAR_ULTRA = {16.1f, 1.043f, 0.1937f, 0.905f, 0.55f, 11.81f, 1.427f, 0.1883f};
-static const par_cf PAR_GGUF = {16.1f, 1.043f, 0.1937f, 0.905f, 0.55f, 11.81f, 1.427f, 0.1883f};
+static const par_cf PAR_GGUF = {16.4141f, 0.8369f, 0.2465f, 1.0061f, 0.51f, 12.8775f, 1.4725f, 0.2302f};
 static float par_cost(const par_cf *c, int B, int R) {
     const float rx = (float)B + c->rx * (float)(R - B);
     return c->c0 + c->cb * B + c->ce * (float)E_E * (1.f - powf(1.f - 16.f / E_E, rx)) + c->cr * R;
@@ -749,10 +749,10 @@ static float par_cost(const par_cf *c, int B, int R) {
 // 之後剩 hook、待重放緩衝區、沒有 graph：1.0 … 2.1 ms；之前每個 slot 各自 launch 時 3.6 … 23.2 ms）
 static float par_plain(const par_cf *c, int B) { return c->p0 + c->pb * B + c->pe * (float)E_E * (1.f - powf(1.f - 16.f / E_E, (float)B)); }
 
-// 並發的設定。列數上限預設 72：E_BMAX 加大的 build（make BMAX=128）也要設 SALMON_PAR_ROWS 才會用到更多列
+// 並發的設定。一輪的列數上限預設是這個 build 的上限（E_BMAX）；SALMON_PAR_ROWS 可以改小
 static void par_open(eng_df *D, const eng *E) {
     D->pc = E->gguf ? &PAR_GGUF : &PAR_ULTRA;
-    D->rmax = getenv("SALMON_PAR_ROWS") ? atoi(getenv("SALMON_PAR_ROWS")) : 72;
+    D->rmax = getenv("SALMON_PAR_ROWS") ? atoi(getenv("SALMON_PAR_ROWS")) : E_BMAX;
     if (D->rmax < 1 || D->rmax > E_BMAX) {
         fprintf(stderr, "[engine] SALMON_PAR_ROWS=%d 超出這個 build 的範圍（1 … %d）：用 %d\n", D->rmax, E_BMAX, E_BMAX);
         D->rmax = E_BMAX;

@@ -40,9 +40,9 @@ typedef struct {
     float *xs;
 } kops_qx;
 
-// 一次 forward 最多幾列（decode、並發 MTP 的驗證）：編譯時決定（make BMAX=128；kq.h、kops.h 同一個巨集），kernel 的靜態暫存與引擎的工作區依它配置
+// 一次 forward 最多幾列（decode、並發 MTP 的驗證）：編譯時決定（make BMAX=…，預設 128；kq.h、kops.h 同一個巨集），kernel 的靜態暫存與引擎的工作區依它配置
 #ifndef SM_BMAX
-#define SM_BMAX 72
+#define SM_BMAX 128
 #endif
 #ifndef KOPS_ATT_NCH_
 #define KOPS_ATT_NCH_ 64
