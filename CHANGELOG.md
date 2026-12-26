@@ -12,6 +12,14 @@ The project is now **salmon-engine**: qwental (Metal, this repository up to 1.8.
 - SSD cache files keep their format and fingerprint.
 - CUDA: the SSD cache limit defaults to 300 GB (`SALMON_CACHE_GB`; Metal stays at 20). Files are written in the background, and a cached prefix is read back whenever that is faster than recomputing it (`SALMON_SSD_WORTH=0`: only when less than half of the prompt is in memory, as before).
 
+### Spark deployment 0.2.0 — 2026-12-26
+
+- On SIGTERM the server writes every slot to the SSD cache (45 s limit), so conversations resume after a restart.
+- Slot memory: admission checks whether every running request can still finish, the budget follows the available memory, and the CUDA floor is 10 % + 1 % instead of 20 %. A request over the current budget gets 529 instead of 400.
+- Decode and vision defaults, all bit-identical to before: DeltaNet state written back every 4 steps (`SALMON_GDN_LAZY`), early PDL release (`SALMON_PDL_EARLY`, `SALMON_GDN_PDL`), 12-warp vision attention (`KVIS_ATTN_NW`). 64 conversations +7.8 %, 8 conversations +3.2 %, one conversation +1–2 %.
+- Images keep encoding while another conversation runs; each prompt is tokenized once.
+- Fix: the host read the decode ring without acquire order, which on AArch64 could end one token short of the snapshot.
+
 ## 1.8.0 — 2026-11-26
 
 Faster idle follow-ups, cold long prefills and greedy prose, and a guard against NaN / inf. Engine output unchanged: default and INT8 outputs (greedy and seeded sampling, `build/run` and serve) match 1.7.4 bit for bit, and cached / concurrent output still matches running alone (cache fuzz 0 mismatches).
