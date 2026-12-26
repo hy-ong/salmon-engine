@@ -271,7 +271,7 @@ __global__ void __launch_bounds__(NT) k_hcf_up(float *__restrict__ h, const floa
     stage<HC, BI * SB / 16>(wst, Wu + (size_t)b * BI * SB, (size_t)D * SB, HC); // 第 q 段：流 q 的列 b·BI …（各 BI 列）
     __syncthreads();
     ld64((const uint8_t *)wst + (s * BI + wi * 2 + ii) * SB, sub, w);
-    // ed（SALMON_PDL_EARLY 的 PDLE_HC，預設關）：wait 之後就放行，後面的 dense kernel 在 B 還在算時先讀權重。x / xr 由最後到的 block
+    // ed（SALMON_PDL_EARLY 的 PDLE_HC，預設開）：wait 之後就放行，後面的 dense kernel 在 B 還在算時先讀權重。x / xr 由最後到的 block
     // 寫完，但後繼 kernel（kq 的 dense、router、kops）在自己的 wait 之前都只讀權重，wait 等 B 整個結束。預設等每個 block 結束才放行
     gdep_wait_go(ed);
     up_tok<NB>(0, h, out, inj, norm, w, inj_out, x, trot, hns);

@@ -752,11 +752,12 @@ static bool trace_resid(eng *E, const float *inj, float *dst) {
 }
 
 #define ON(b) (E->kb_mask & (b))
-// 不推測的 decode 累積幾步才寫回一次 DeltaNet 的 S（SALMON_GDN_LAZY = 1 … KOPS_NBMAX；預設 1 = 每步寫回，走原本的 kernel）
+// 不推測的 decode 累積幾步才寫回一次 DeltaNet 的 S（SALMON_GDN_LAZY = 1 … KOPS_NBMAX；預設 4；1 = 每步寫回，走原本的 kernel）。
+// GB10 實測（greedy、逐位元相同）：4 比 1 快 1.2%（單路）、3.2%（8 個對話）、7.8%（64 個）
 static int lz_k(void) {
     static int v = 0;
     if (!v) {
-        v = getenv("SALMON_GDN_LAZY") ? atoi(getenv("SALMON_GDN_LAZY")) : 1;
+        v = getenv("SALMON_GDN_LAZY") ? atoi(getenv("SALMON_GDN_LAZY")) : 4;
         v = v < 1 ? 1 : v > KOPS_NBMAX ? KOPS_NBMAX : v;
     }
     return v;

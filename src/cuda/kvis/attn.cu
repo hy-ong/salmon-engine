@@ -274,13 +274,13 @@ template <int NW, int BKV, bool LR> static int launch(cudaStream_t s, const uint
     return (int)cudaGetLastError();
 }
 
-// 一個 CTA 幾個 warp：8（預設；暫存器 200 / thread，每個 SM 子分割只放得下 2 個 warp，每個 SM 就是 1 個 CTA。4 warp 時慢 44%）；
-// KVIS_ATTN_NW=12 改用 LR 版（暫存器 ≤ 168，每個子分割 3 個 warp、每個 SM 仍是 1 個 CTA）。兩者逐位元相同
+// 一個 CTA 幾個 warp：8（KVIS_ATTN_NW=8；暫存器 200 / thread，每個 SM 子分割只放得下 2 個 warp，每個 SM 就是 1 個 CTA。4 warp 時慢 44%）；
+// 預設 12，用 LR 版（暫存器 ≤ 168，每個子分割 3 個 warp、每個 SM 仍是 1 個 CTA）。兩者逐位元相同；GB10 上 4047 個 token 的圖 1.76 → 1.65 秒
 static int attn_nw() {
     static int nw = 0;
     if (!nw) {
         const char *ev = getenv("KVIS_ATTN_NW");
-        nw = ev && atoi(ev) == 12 ? 12 : 8;
+        nw = ev && atoi(ev) == 8 ? 8 : 12;
     }
     return nw;
 }

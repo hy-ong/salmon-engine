@@ -11,9 +11,9 @@ constexpr int GV = VH / KH; // 一個 key head 配幾個 value head（相鄰的 
 static_assert(VH % KH == 0 && DV == 128, "GDN 形狀");
 
 // PDL 的重疊（樣板參數 EP；host 的 gdn_ep()，環境變數 SALMON_GDN_PDL）：
-//   0 = 每個 kernel 一進來就 wait、不提早放行（預設）
+//   0 = 每個 kernel 一進來就 wait、不提早放行
 //   1 = k_gdn_in* 在自己的 wait 之後就放行 k_gdn_step*；k_gdn_step* 在 wait 之前先讀狀態並重放待重放的步數
-//   2 = 1，再加上 k_gdn_step* 在自己的 wait 之後就放行下一個 kernel
+//   2 = 1，再加上 k_gdn_step* 在自己的 wait 之後就放行下一個 kernel（預設；GB10 單路快 1%）
 // 1 的前提：k_gdn_step* 的前一個 kernel 不寫這一層的狀態 S、pend、sp、sq。k_gdn_in* 只寫 conv、cv、gab，所以只有緊接在同一條 stream 的
 // k_gdn_in* 後面時才成立（引擎都是；測試有連續送 k_gdn_step* 的）：gdn_ep_step 檢查，不是就用 0 並印一行。
 // 更早的 kernel 在 k_gdn_in* 的 wait 時都已完成（先 wait 才放行），所以 wait 之前讀到的是上一個 forward 寫完的值。寫入一律在 wait 之後。
@@ -27,7 +27,7 @@ static int gdn_ep() {
     static int v = -1;
     if (v < 0) {
         const char *ev = getenv("SALMON_GDN_PDL");
-        v = ev ? atoi(ev) : 0;
+        v = ev ? atoi(ev) : 2;
         v = v < 0 ? 0 : v > 2 ? 2 : v;
     }
     return g_pdl ? v : 0;
