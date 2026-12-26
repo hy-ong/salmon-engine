@@ -42,11 +42,11 @@ static void test_fp(void) {
     CHECK(sm_dc_gguf_id(&g, s, sizeof s) == 2);
     unlink(p);
     CHECK(sm_dc_gguf_id(&g, s, sizeof s) == 1);
-    CHECK(sm_dc_fp("qwenark-cuda-1|||pf=tc") == 0x2e6719ed);
-    snprintf(s, sizeof s, "qwenark-cuda-1|||pf=tc|pf=q8tc5|%s", id);
-    CHECK(sm_dc_fp(s) == 0xea39b2a3);
-    snprintf(s, sizeof s, "qwenark-cuda-1|||pf=tc|pf=dec|%s", id);
-    CHECK(sm_dc_fp(s) == 0x01270443);
+    CHECK(sm_dc_fp("salmon-cuda-1|||pf=tc") == 0x11a3f8a1);
+    snprintf(s, sizeof s, "salmon-cuda-1|||pf=tc|pf=q8tc5|%s", id);
+    CHECK(sm_dc_fp(s) == 0x38c52041);
+    snprintf(s, sizeof s, "salmon-cuda-1|||pf=tc|pf=dec|%s", id);
+    CHECK(sm_dc_fp(s) == 0x84d0bd2d);
     snprintf(s, sizeof s, "salmon-metal-1|pf=mm|%s", id);
     CHECK(sm_dc_fp(s) == 0x34d3d143);
 }

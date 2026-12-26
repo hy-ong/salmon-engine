@@ -436,9 +436,9 @@ _Static_assert(sizeof(kops_gdn_st) == 4, "SSD 快取把整個遞迴狀態當 FP3
 typedef struct { char magic[4]; uint32_t len, last_eos, fp; uint64_t hash; } qwc_hdr;
 static uint32_t qwc_fp(const sm_engine *e) { // 狀態由模型與 prefill 的格式決定（逐位元），不同的檔不能混用
     char s[2048];
-    // pf=tc：prefill 一律是 kpf（字串照舊，現有的檔還能讀；以前借 decode forward 算的 prefill 是 pf=dec，指紋不同、不會讀到）。
+    // pf=tc：prefill 一律是 kpf（以前借 decode forward 算的 prefill 是 pf=dec，指紋不同、不會讀到）。
     // Ultra 的字串不變（e->fp_model 是空字串）；GGUF 另接模型身分（fp_model_gguf），Ultra 留下的檔不會被讀到
-    snprintf(s, sizeof s, "qwenark-cuda-1|%s|%s|pf=tc%s", getenv("SALMON_GGUF") ? getenv("SALMON_GGUF") : "", getenv("SALMON_GGUF_PARTS") ? getenv("SALMON_GGUF_PARTS") : "",
+    snprintf(s, sizeof s, "salmon-cuda-1|%s|%s|pf=tc%s", getenv("SALMON_GGUF") ? getenv("SALMON_GGUF") : "", getenv("SALMON_GGUF_PARTS") ? getenv("SALMON_GGUF_PARTS") : "",
              e->fp_model);
     return sm_dc_fp(s);
 }
