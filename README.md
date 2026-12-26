@@ -7,7 +7,7 @@ A hand-written C23 engine and Anthropic-compatible server for Qwen4-35B-A3B, wit
 
 The backend is picked from the operating system (`BACKEND=metal|cuda` overrides it).
 
-salmon-engine is the merge of qwental (Metal, this repository up to 1.8.0) and qwenark (CUDA). The merged version is not released yet; the first release will be 2.0.0.
+salmon-engine is the merge of qwental (Metal, this repository up to 1.8.0) and qwenark (CUDA). The merged version is not released yet; releases stay on the 0.x numbering that `--version` reports.
 
 The last release, 1.8.0, is qwental: the Qwen3.8-Flash-Next engine for Apple silicon (tag `v1.8.0`).
 
