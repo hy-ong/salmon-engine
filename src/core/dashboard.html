@@ -297,8 +297,9 @@ html,body{margin:0;background:var(--st-bg);color:var(--st-ink);font-family:var(-
               <th class="num" title="Prompt tokens the engine already had in its cache (not read again)">Reused</th><th class="num" title="Answer tokens, thinking included">Output</th>
               <th class="num" title="(Prompt − Reused) ÷ the engine's prefill compute time for this request (waiting between prompt segments not counted); only when the prompt was read to the end">Prefill t/s</th>
               <th class="num" title="Answer tokens ÷ the time from its first answer token to the last; none under 2 tokens">Decode t/s</th>
+              <th class="num">E2E t/s</th><th class="num">Queue</th>
               <th class="num" title="From receiving the request to its end (queue, prompt and answer)">Duration</th></tr></thead>
-            <tbody id="req-body"><tr><td colspan="8" class="muted">No requests yet</td></tr></tbody>
+            <tbody id="req-body"><tr><td colspan="10" class="muted">No requests yet</td></tr></tbody>
           </table>
         </div>
         <p class="muted req-totals" id="req-totals"></p>
@@ -358,6 +359,7 @@ $("metrics").innerHTML = METRICS.map((m) => `
     <span class="st-metric__label" id="ml-${m.key}"${m.hint ? ` title="${esc(m.hint)}"` : ""}>${icon(m.icon, "st-icon st-icon--sm")}${esc(m.label)}</span>
     ${m.key === "speed" ? `<div class="speed-values">
       <div><span class="st-metric__value" id="mv-speed">-</span><span class="st-metric__sub" id="ms-speed">Decode</span><span class="st-metric__sub speed-range" id="sr-speed"></span></div>
+      <div><span class="st-metric__value" id="mv-e2e">-</span><span class="st-metric__sub" id="ms-e2e">End to end</span><span class="st-metric__sub speed-range" id="sr-e2e"></span></div>
       <div class="speed-prefill"><span class="st-metric__value" id="mv-prefill">-</span><span class="st-metric__sub" id="ms-prefill">Prefill</span><span class="st-metric__sub speed-range" id="sr-prefill"></span></div>
     </div>` : m.key === "model" ? `<span class="st-metric__value model-card__name" id="mv-model">–</span>
     <span class="st-metric__sub" id="ms-model"></span>` : m.key === "usage" ? `<span class="st-metric__value" id="mv-usage">–</span>
@@ -475,7 +477,7 @@ function render(s) {
   if (L.dec.length) setPill("generating", `Generating · ${fmt(liveRate, 1)} tok/s`);
   else if (L.pf.length) setPill("reading", L.total ? `Reading prompt · ${Math.round((100 * L.read) / L.total)}%` : "Reading prompt");
   else setPill("idle", "Idle");
-  if (L.queued > 0) setPill("queued", `${L.queued} queued`);
+  if (L.queued > 0) setPill("queued", `${L.queued} queued · longest ${secs(s.queue_wait_max_s)}`);
   renderState(L, last);
   renderCards(s, L, last);
   renderParallel(s, L);
@@ -506,7 +508,7 @@ function renderState(L, last) {
              (L.pf.length > 1 ? ` · ${L.pf.length} prompts` : "");
   } else if (last) {
     delete prog.dataset.tone;
-    detail = `last: ${fmt(last.output_tokens)} tokens${last.decode_tok_s ? ` at ${fmt(last.decode_tok_s, 1)} tok/s` : ""}`;
+    detail = `last: ${fmt(last.output_tokens)} tokens${last.decode_tok_s ? ` at ${fmt(last.decode_tok_s, 1)} tok/s · ${fmt(last.e2e_tok_s, 1)} tok/s end to end` : ""} · queue ${secs(last.queue_s)}`;
   }
   if (L.queued && !L.act.length) label = "Queued";
   $("state-label").textContent = label;
@@ -529,7 +531,7 @@ const prefillOf = (r) => (r.ttft_s != null && r.prompt_ms > 0 && r.prompt_tokens
                           ? (r.prompt_tokens - (r.reused || 0)) / (r.prompt_ms / 1000) : null);
 function fillSpeedRange() {
   const rows = [...speedWin.values()];
-  for (const [id, get, d] of [["sr-speed", (r) => r.decode_tok_s, 1], ["sr-prefill", prefillOf, 0]]) {
+  for (const [id, get, d] of [["sr-speed", (r) => r.decode_tok_s, 1], ["sr-e2e", (r) => r.e2e_tok_s, 1], ["sr-prefill", prefillOf, 0]]) {
     const v = rows.map(get).filter((x) => x != null && x > 0), el = $(id);
     el.textContent = v.length ? `min ${fmt(Math.min(...v), d)} · max ${fmt(Math.max(...v), d)}` : "";
     el.title = v.length ? `The slowest and the fastest of the last ${fmt(v.length)} requests (one request each). The server keeps up to 500.` : "";
@@ -569,12 +571,18 @@ function renderCards(s, L, last) {
   // run averages over the same finished requests on both sides of the division (see /status: decode_tokens / decode_ms are the
   // requests with 2+ answer tokens, first answer token to the last; prefill_tokens / prompt_ms the requests whose prompt was read)
   const avgDecode = s.decode_ms > 0 && s.decode_tokens > 0 ? s.decode_tokens / (s.decode_ms / 1000) : null;
+  const avgE2e = s.e2e_ms > 0 && s.decode_tokens > 0 ? s.decode_tokens / (s.e2e_ms / 1000) : null; // the same requests as avgDecode
   const avgPrefill = s.prompt_ms > 0 && s.prefill_tokens > 0 ? s.prefill_tokens / (s.prompt_ms / 1000) : null;
   // Speed: while requests are writing, the tokens all of them wrote per second (from two polls); idle, the run average
   // (answer tokens over the time spent writing them, per request, like Strata's totals)
   const speed = L.dec.length ? liveRate : avgDecode != null ? avgDecode : last ? last.decode_tok_s : null;
   setMetric("speed", speed == null ? null : fmt(speed, 1), "t/s",
             L.dec.length ? (L.dec.length > 1 ? `Decode now · ${L.dec.length} requests together` : "Decode now") : avgDecode != null ? "Decode · run average" : last ? "Decode last request" : "Decode");
+  // End to end: answer tokens ÷ the time since each request was received (queue and prompt included), per request
+  const age = L.dec.reduce((n, a) => n + (a.age_s || 0), 0), e2eNow = L.dec.length && age > 0 ? L.gen / age : null;
+  const e2e = L.dec.length ? e2eNow : avgE2e != null ? avgE2e : last ? last.e2e_tok_s : null;
+  setMetric("e2e", e2e == null ? null : fmt(e2e, 1), "t/s",
+            L.dec.length ? "End to end now · per request" : avgE2e != null ? "End to end · run average" : last ? "End to end last request" : "End to end");
   // Prefill: when the engine read prompts since the last poll, the tokens it read over the time it spent reading them; else the run average
   const prefill = pfRate != null ? pfRate : avgPrefill != null ? avgPrefill : last ? prefillOf(last) : null;
   setMetric("prefill", prefill == null ? null : fmt(prefill), "t/s",
@@ -646,6 +654,7 @@ function renderCards(s, L, last) {
   if (s.done) {
     avg.push(["Decode avg", avgDecode != null ? `${fmt(avgDecode, 1)} t/s` : "–",
               "Average answer speed of one request since the server started: answer tokens divided by the time each request spent writing them. Waiting in the queue and reading the prompt are not counted."]);
+    avg.push(["End to end avg", avgE2e != null ? `${fmt(avgE2e, 1)} t/s` : "–", ""]);
     avg.push(["Prefill avg", avgPrefill != null ? `${fmt(avgPrefill)} t/s` : "–",
               "Average prompt speed since the server started, counting only the tokens that were really read. What came from the cache is left out."]);
     avg.push(["Per request", `${fmt(s.prompt_tokens / s.done)} in · ${fmt(s.output_tokens / s.done, 1)} out`, "Prompt tokens ÷ finished requests · answer tokens ÷ finished requests."]);
@@ -673,7 +682,7 @@ const FIN = {stop: ["done", "Done"], length: ["length", "Max tokens"], context: 
 // speculative decoding: tokens written per verification round (1 verified + the accepted guesses)
 const perRound = (x) => (x.rounds > 0 ? (x.rounds + x.accepted) / x.rounds : null);
 function slotCell(k, a, r) {
-  let st = "idle", tag = "Free", bar = 0, tone = "muted", l1 = ["", ""], l2 = ["", ""], l3 = ["", ""], tip = `Slot ${k}: free, nothing served yet`;
+  let st = "idle", tag = "Free", bar = 0, tone = "muted", l1 = ["", ""], l2 = ["", ""], l3 = ["", ""], l4 = ["", ""], tip = `Slot ${k}: free, nothing served yet`;
   if (a) {
     const tpr = perRound(a);
     if (reading(a)) {
@@ -687,6 +696,7 @@ function slotCell(k, a, r) {
       bar = a.max_tokens ? Math.min(100, (100 * a.generated) / a.max_tokens) : 0;
       l1 = [`${kfmt(a.generated)} / ${kfmt(a.max_tokens)}`, a.decode_tok_s != null ? `${fmt(a.decode_tok_s, 1)} t/s` : ""];
       l2 = [`TTFT ${secs(a.ttft_s)}`, secs(a.age_s)];
+      l4 = [`queue ${secs(a.queue_s)}`, a.e2e_tok_s != null ? `E2E ${fmt(a.e2e_tok_s, 1)} t/s` : ""];
     }
     l3 = [`reuse ${kfmt(a.cached)}`, tpr != null ? `${fmt(tpr, 2)} t/rnd` : ""];
     tip = `Slot ${k} · request #${a.id} · ${tag}${a.follows ? ` (waits to copy the prompt prefix of #${a.follows})` : ""}\n` +
@@ -701,6 +711,7 @@ function slotCell(k, a, r) {
     const tpr = perRound(r);
     l1 = [`${kfmt(r.output_tokens)} out`, r.decode_tok_s != null ? `${fmt(r.decode_tok_s, 1)} t/s` : ""];
     l2 = [`TTFT ${secs(r.ttft_s)}`, secs(r.duration_s)];
+    l4 = [`queue ${secs(r.queue_s)}`, r.e2e_tok_s != null ? `E2E ${fmt(r.e2e_tok_s, 1)} t/s` : ""];
     l3 = [`reuse ${kfmt(r.reused)}`, tpr != null ? `${fmt(tpr, 2)} t/rnd` : ""];
     tip = `Slot ${k} · last request #${r.id} · ${text}, ${new Date(r.time * 1000).toLocaleTimeString()}\n` +
           `prompt ${fmt(r.prompt_tokens)} tokens, ${fmt(r.reused)} reused · output ${fmt(r.output_tokens)} · ${fmt(r.decode_tok_s, 1)} tok/s\n` +
@@ -711,7 +722,7 @@ function slotCell(k, a, r) {
   return `<button type="button" class="slot${selSlot === k ? " sel" : ""}" data-s="${st}" data-k="${k}" title="${esc(tip)}">
     <div class="sh"><span>#${k}${a || r ? ` <span class="muted" style="font-weight:400">req ${(a || r).id}</span>` : ""}</span><span class="tag">${esc(tag)}</span></div>
     <div class="st-progress"${tone ? ` data-tone="${tone}"` : ""}><div class="st-progress__bar" style="width:${bar.toFixed(1)}%"></div></div>
-    ${ln(l1)}${ln(l2)}${ln(l3)}</button>`;
+    ${ln(l1)}${ln(l2)}${ln(l3)}${ln(l4)}</button>`;
 }
 function renderParallel(s, L) {
   const par = s.parallel || 1;
@@ -728,6 +739,7 @@ function renderParallel(s, L) {
   $("par-sum").innerHTML = [
     cell("Running", `${L.act.length} / ${par}`, "", "Requests that have a KV slot now, of the --parallel limit."),
     cell("Queued", fmt(L.queued), reason, "Requests waiting for a slot. 'all slots busy': --parallel requests are running; 'waiting for memory': the slot memory budget is taken by running requests; 'engine busy': the engine takes it at its next step."),
+    cell("Longest wait", L.queued ? secs(s.queue_wait_max_s) : "–"),
     cell("Throughput", fmt(liveRate || 0, 1), "tok/s", "Answer tokens all requests together wrote per second, between the last two polls (about 1 s): Δ(answer tokens of finished + running requests) ÷ Δt. Not a sum of per-request speeds."),
     cell("This round", L.act.length && rd.rows != null ? `${rd.rows} rows` : "–", L.act.length && rd.mode ? MODE[rd.mode] || rd.mode : "",
          "The latest scheduler round: how many requests were decoded together in one step, and how."),
@@ -804,7 +816,7 @@ function renderContext(s) {
 // ------------------------------------------------------------------ recent requests (Strata's table; no VRAM hit rate: salmon-engine has no expert cache)
 function renderRequests(s) {
   const requests = s.requests || [], body = $("req-body");
-  if (!requests.length) body.innerHTML = `<tr><td colspan="8" class="muted">No requests yet</td></tr>`;
+  if (!requests.length) body.innerHTML = `<tr><td colspan="10" class="muted">No requests yet</td></tr>`;
   else {
     const badge = {stop: ["", "Done"], length: ["", "Max tokens"], context: ["", "Context full"], disconnect: ["st-badge--queued", "Closed"], error: ["st-badge--error", "Error"]};
     body.innerHTML = requests.slice(0, reqShowAll ? requests.length : 12).map((r) => {
@@ -812,7 +824,8 @@ function renderRequests(s) {
       const t = new Date(r.time * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
       return `<tr title="request #${r.id}${r.slot >= 0 ? ` · slot ${r.slot}` : ""} · TTFT ${secs(r.ttft_s)}"><td>${esc(t)}</td><td><span class="st-badge ${cls}">${esc(text)}</span></td>
         <td class="num">${fmt(r.prompt_tokens)}</td><td class="num">${fmt(r.reused)}</td><td class="num">${fmt(r.output_tokens)}</td>
-        <td class="num">${fmt(prefillOf(r))}</td><td class="num">${fmt(r.decode_tok_s, 1)}</td><td class="num">${fmt(r.duration_s, 1)} s</td></tr>`;
+        <td class="num">${fmt(prefillOf(r))}</td><td class="num">${fmt(r.decode_tok_s, 1)}</td>
+        <td class="num">${fmt(r.e2e_tok_s, 1)}</td><td class="num">${fmt(r.queue_s, 1)} s</td><td class="num">${fmt(r.duration_s, 1)} s</td></tr>`;
     }).join("");
   }
   const all = $("req-all"), kept = s.requests_kept == null ? requests.length : s.requests_kept;
@@ -826,7 +839,7 @@ function renderTotals(s) {
   const since = new Date((Date.now() / 1000 - s.uptime_s) * 1000).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"});
   const read = s.prefill_tokens;
   const pSpeed = s.prompt_ms > 0 && read > 0 ? ` at ${fmt(read / (s.prompt_ms / 1000))} tok/s` : "";
-  const oSpeed = s.decode_ms > 0 && s.decode_tokens > 0 ? ` at ${fmt(s.decode_tokens / (s.decode_ms / 1000), 1)} tok/s` : "";
+  const oSpeed = s.decode_ms > 0 && s.decode_tokens > 0 ? ` at ${fmt(s.decode_tokens / (s.decode_ms / 1000), 1)} tok/s${s.e2e_ms > 0 ? ` (${fmt(s.decode_tokens / (s.e2e_ms / 1000), 1)} end to end)` : ""}` : "";
   const extra = [s.cancelled ? `${fmt(s.cancelled)} closed` : null, s.errors ? `${fmt(s.errors)} errors` : null, s.rejected ? `${fmt(s.rejected)} turned away (529)` : null].filter(Boolean);
   if (!s.done) return "";
   return `Since ${since}: ${fmt(s.done)} requests · ${fmt(read)} prompt tokens read${pSpeed} (${fmt(s.cached_tokens)} reused) · ` +

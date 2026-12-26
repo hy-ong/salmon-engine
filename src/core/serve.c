@@ -1156,7 +1156,8 @@ static long long st_rejected; // 進場控制回 529 的次數
 // dashboard（/status）的平均速度（同 Strata 的 totals），分子分母只算同一批請求：
 //   prefill：prompt 算完的請求（st.prompt > 0）要新算的 token（np − cached）與它們的 prefill 計算時間（pfc_ms）
 //   decode：生成 ≥ 2 個 token 的請求的 token 數與生成時間（第一個 token → 結束，gen_ms）
-static long long st_pf_tok, st_pfms_us, st_dec_tok, st_decms_us;
+//   端到端：與 decode 同一批請求，token 數 ÷ 收到請求 → 結束的時間（含排隊與 prefill）
+static long long st_pf_tok, st_pfms_us, st_dec_tok, st_decms_us, st_e2e_us;
 static long long st_reused_n; // 重用了一部分 prompt（cached > 0）的請求數
 // engine 執行緒的 prefill 呼叫：牆鐘合計（µs）與算了幾個 prompt token（不含從快取還原的）。dashboard 用兩次輪詢之間的增量：
 // prefill 占用比例 = Δ牆鐘 ÷ 經過時間；prefill 速度 = Δtoken ÷ Δ牆鐘。每段 prefill 加一次
@@ -2715,6 +2716,7 @@ typedef struct {
     int id, slot, np, cached, gen, rounds, acc;
     char fin;                    // 's' 停止、'l' max_tokens、'c' context 滿、'd' 用戶端斷線、'e' 錯誤
     double t, dur, ttft, pf_ms, dec_ms; // t = 結束的 unix 時間；dur = 收到 → 結束；ttft < 0 = prompt 沒算完
+    double queue; // 排隊（收到 → engine 收進來；沒收進來就結束的 = dur）
 } rq_rec;
 enum { RQ_KEEP = 500, RQ_SHOW = 12 };
 static rq_rec rq_ring[RQ_KEEP], rq_slot[SM_PAR_MAX];
@@ -2728,6 +2730,8 @@ static void rq_add(const job *j, bool dead) {
                 .fin = dead ? 'd' : j->fin == SM_FIN_ERROR ? 'e' : j->fin == SM_FIN_LENGTH ? 'l' : j->fin == SM_FIN_CTX ? 'c' : 's',
                 .t = wall_now(), .dur = sm_now() - j->tc, .ttft = st->prompt ? (j->t0 > 0 ? j->t0 - j->tc : 0) + st->prefill_ms / 1e3 : -1,
                 .pf_ms = j->pfc_ms, .dec_ms = st->gen_ms};
+    r.queue = j->t0 > 0 ? j->t0 - j->tc : r.dur;
+    if (r.gen >= 2 && r.dec_ms > 0) __atomic_fetch_add(&st_e2e_us, (long long)(r.dur * 1e6), __ATOMIC_RELAXED); // 同 st_dec_tok 的條件
     pthread_mutex_lock(&rq_mu);
     rq_ring[rq_pos] = r;
     rq_pos = (rq_pos + 1) % RQ_KEEP;
@@ -2744,14 +2748,19 @@ static void rq_json(sbuf *o, const rq_rec *r, bool slot) { // 一筆（slot：�
     else sb_puts(o, ",\"ttft_s\":null");
     if (r->gen >= 2 && r->dec_ms > 0) sb_printf(o, ",\"decode_tok_s\":%.2f", r->gen / r->dec_ms * 1e3); // 同 Strata：一個 token 沒有速度
     else sb_puts(o, ",\"decode_tok_s\":null");
+    if (r->gen >= 2 && r->dec_ms > 0 && r->dur > 0) sb_printf(o, ",\"e2e_tok_s\":%.2f", r->gen / r->dur);
+    else sb_puts(o, ",\"e2e_tok_s\":null");
+    sb_printf(o, ",\"queue_s\":%.3f", r->queue);
     if (!slot) sb_printf(o, ",\"prompt_ms\":%.1f,\"decode_ms\":%.1f", r->pf_ms, r->dec_ms);
     sb_puts(o, "}");
 }
 static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days=N：lifetime 加上最近 N 天的 bucket）
     sbuf o = {0};
     int queued = 0;
+    double q_tc = 0; // 排隊中最早收到的那個
     pthread_mutex_lock(&q_mu);
-    for (job *q = q_head; q; q = q->next) queued++;
+    for (job *q = q_head; q; q = q->next)
+        if (!queued++ || q->tc < q_tc) q_tc = q->tc;
     pthread_mutex_unlock(&q_mu);
     // output_tokens 與 live_output_tokens 在同一個 st_mu 區段裡讀（st_retire 在裡面換手：兩者的和不會跳）
     long long out, live = 0, backlog = 0;
@@ -2762,6 +2771,8 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
     sb_printf(&o, "{\"version\":\"%s\",\"profile\":\"%s\",\"uptime_s\":%.0f,\"parallel\":%d,\"done\":%lld,\"prompt_tokens\":%lld,"
                   "\"cached_tokens\":%lld,\"output_tokens\":%lld,\"queued\":%d,\"cancelled\":%lld,\"errors\":%lld",
               SM_VERSION, PROFILE, sm_now() - T_START, PAR, st_done, st_in, st_cached, out, queued, st_cancel, st_err);
+    if (queued) sb_printf(&o, ",\"queue_wait_max_s\":%.1f", sm_now() - q_tc);
+    else sb_puts(&o, ",\"queue_wait_max_s\":null");
     // 圖片輸入：能不能用、每張圖的 token 上限、收到的圖片數與它們佔的 token 數
     sb_printf(&o, ",\"vision\":{\"available\":%s,\"image_max_tokens\":%d,\"images\":%lld,\"image_tokens\":%lld,\"encoded\":%lld,\"cache_hits\":%lld}",
               VIS_OK ? "true" : "false", IMG_MAX_TOKENS, __atomic_load_n(&st_img, __ATOMIC_RELAXED), __atomic_load_n(&st_img_tok, __ATOMIC_RELAXED),
@@ -2794,10 +2805,11 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
     sb_printf(&o, ",\"rejected\":%lld", st_rejected);
     // dashboard（同 Strata 的 engine / totals / requests）：模型、context、完成的請求的 prefill / 生成時間合計、engine 花在 prefill 的牆鐘、
     // 最近的請求（新的在前；預設 RQ_SHOW 個，?requests=all 全部）
-    sb_printf(&o, ",\"model\":\"%s\",\"ctx\":%d,\"prefill_tokens\":%lld,\"prompt_ms\":%.1f,\"decode_tokens\":%lld,\"decode_ms\":%.1f,"
+    sb_printf(&o, ",\"model\":\"%s\",\"ctx\":%d,\"prefill_tokens\":%lld,\"prompt_ms\":%.1f,\"decode_tokens\":%lld,\"decode_ms\":%.1f,\"e2e_ms\":%.1f,"
                   "\"prefill_wall_ms\":%.1f,\"prefill_wall_tokens\":%lld,\"requests_reused\":%lld",
               MODEL_ID, CTX, __atomic_load_n(&st_pf_tok, __ATOMIC_RELAXED), __atomic_load_n(&st_pfms_us, __ATOMIC_RELAXED) / 1e3,
               __atomic_load_n(&st_dec_tok, __ATOMIC_RELAXED), __atomic_load_n(&st_decms_us, __ATOMIC_RELAXED) / 1e3,
+              __atomic_load_n(&st_e2e_us, __ATOMIC_RELAXED) / 1e3,
               __atomic_load_n(&st_pfwall_us, __ATOMIC_RELAXED) / 1e3, __atomic_load_n(&st_pfwall_tok, __ATOMIC_RELAXED),
               __atomic_load_n(&st_reused_n, __ATOMIC_RELAXED));
     {
@@ -2846,7 +2858,9 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
             if (st_job[i].ttft_s >= 0) sb_printf(&o, "\"ttft_s\":%.3f,", st_job[i].ttft_s);
             else sb_puts(&o, "\"ttft_s\":null,");
             // 這路的 decode 速度：第一個 token 到 got 更新時生成的 token ÷ 經過時間（同結束時的 decode_tok_s；< 2 個 token 沒有）
-            const double gs = st_job[i].pub_t - st_job[i].tg0;
+            const double gs = st_job[i].pub_t - st_job[i].tg0, es = st_job[i].pub_t - st_job[i].t0;
+            if (st_job[i].tg0 > 0 && st_job[i].got >= 2 && es > 0) sb_printf(&o, "\"e2e_tok_s\":%.2f,", st_job[i].got / es);
+            else sb_puts(&o, "\"e2e_tok_s\":null,");
             if (st_job[i].tg0 > 0 && st_job[i].got >= 2 && gs > 0) sb_printf(&o, "\"decode_tok_s\":%.2f,\"model\":", st_job[i].got / gs);
             else sb_puts(&o, "\"decode_tok_s\":null,\"model\":");
             sb_json_str(&o, st_job[i].model, strlen(st_job[i].model), false);

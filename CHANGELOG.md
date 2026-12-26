@@ -9,6 +9,7 @@ The project is now **salmon-engine**: qwental (Metal, this repository up to 1.8.
 - C identifiers: `qw_*` / `QW_*` → `sm_*` / `SM_*`.
 - systemd templates: `deploy/salmon-serve.service`, `deploy/salmon-serve.env.example`.
 - One GPU lock file for every script and make target: `~/salmon-engine-gpu.lock` (before, `~/qwenark/build/gpu.lock` and `~/qwenark-gpu.lock` did not exclude each other).
+- Dashboard and `/status`: end-to-end speed (`e2e_tok_s`, `e2e_ms`; queue and prompt included) next to the decode speed, the queue time of each request (`queue_s`) and the longest current wait (`queue_wait_max_s`).
 - SSD cache files keep their format and fingerprint.
 - CUDA: the SSD cache limit defaults to 300 GB (`SALMON_CACHE_GB`; Metal stays at 20). Files are written in the background, and a cached prefix is read back whenever that is faster than recomputing it (`SALMON_SSD_WORTH=0`: only when less than half of the prompt is in memory, as before).
 
