@@ -69,13 +69,16 @@ __global__ void __launch_bounds__(256) k_sx_fq(const float *__restrict__ A, int 
 template <int NTH> __device__ __forceinline__ int sx_route(const SxArgs &a, int *list, int &cnt, uint32_t *bm, int *wsum) {
     constexpr int PER = (SX_RMAX + NTH - 1) / NTH;
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
-    const int R = a.nbatch * a.topk, i0 = tid * PER, i1 = min(i0 + PER, R);
+    const int R = a.nbatch * a.topk;
+    // 照這批的格數平分給 NTH 個執行緒（以前照上限 PER：格數少時集中在前幾個執行緒，列數上限加大後 NB 32 每次慢 ~2%）
+    const int per = (R + NTH - 1) / NTH, i0 = tid * per, i1 = min(i0 + per, R);
     const int nw = (a.E + 31) >> 5;
     for (int w = tid; w < nw; w += NTH) bm[w] = 0;
     __syncthreads();
     int idv[PER];
 #pragma unroll
     for (int q = 0; q < PER; q++) {
+        if (q >= per) break;
         const int i = i0 + q;
         int e = i < i1 ? a.ids[i] : -1;
         if (e >= a.E) e = -1;
@@ -102,7 +105,10 @@ template <int NTH> __device__ __forceinline__ int sx_route(const SxArgs &a, int 
     if (e < 0) return -1;
     int c = 0;
 #pragma unroll
-    for (int q = 0; q < PER; q++) c += idv[q] == e;
+    for (int q = 0; q < PER; q++) {
+        if (q >= per) break;
+        c += idv[q] == e;
+    }
     int inc = c;
 #pragma unroll
     for (int d = 1; d < 32; d <<= 1) {
@@ -118,8 +124,10 @@ template <int NTH> __device__ __forceinline__ int sx_route(const SxArgs &a, int 
     for (int w = 0; w < NTH / 32; w++) tot += wsum[w];
     cnt = tot;
 #pragma unroll
-    for (int q = 0; q < PER; q++)
+    for (int q = 0; q < PER; q++) {
+        if (q >= per) break;
         if (idv[q] == e) list[pos++] = i0 + q;
+    }
     __syncthreads();
     return e;
 }
