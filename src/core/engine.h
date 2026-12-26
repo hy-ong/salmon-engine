@@ -3,7 +3,7 @@
 // 後端無關：serve.c / run.c 只經由這個檔用引擎，連結時選後端（src/cuda/engine_cuda.c 或 src/metal/engine_metal.c）。
 #pragma once
 
-#define SM_VERSION "0.2.0" // CUDA 引擎沿用的版本號，每次部署到 Spark 加一版；合併後正式發布的第一版是 2.0.0
+#define SM_VERSION "0.2.1" // CUDA 引擎沿用的版本號，每次部署到 Spark 加一版；合併後正式發布的第一版是 2.0.0
 #define SM_BASE_VERSION "v1.8.0"
 #include <stdbool.h>
 #include <stddef.h>

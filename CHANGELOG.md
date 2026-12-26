@@ -10,8 +10,17 @@ The project is now **salmon-engine**: qwental (Metal, this repository up to 1.8.
 - systemd templates: `deploy/salmon-serve.service`, `deploy/salmon-serve.env.example`.
 - One GPU lock file for every script and make target: `~/salmon-engine-gpu.lock` (before, `~/qwenark/build/gpu.lock` and `~/qwenark-gpu.lock` did not exclude each other).
 - Dashboard and `/status`: end-to-end speed (`e2e_tok_s`, `e2e_ms`; queue and prompt included) next to the decode speed, the queue time of each request (`queue_s`) and the longest current wait (`queue_wait_max_s`).
-- SSD cache files keep their format and fingerprint.
+- SSD cache files keep their format. The CUDA fingerprint string is now `salmon-cuda-1` (0.2.1), so files written before it are not read.
 - CUDA: the SSD cache limit defaults to 300 GB (`SALMON_CACHE_GB`; Metal stays at 20). Files are written in the background, and a cached prefix is read back whenever that is faster than recomputing it (`SALMON_SSD_WORTH=0`: only when less than half of the prompt is in memory, as before).
+
+### Spark deployment 0.2.1 — 2026-12-26
+
+- Concurrent MTP verifies up to 128 rows per round instead of 72 (`SM_BMAX`, `SALMON_PAR_ROWS`): total throughput +15 % at 48 conversations, +9–11 % at 64, unchanged up to 32. Replies are identical.
+- Routed experts: the routing work is split by the actual batch (32 conversations: 109.4 → 108.5 ms per step).
+- DeltaNet state written back every 8 steps instead of 4: plain decode steps up to 0.9 % faster, same bits.
+- The concurrent MTP cost model has its own coefficients for the GGUF model (no measurable change in throughput).
+- Dashboard and `/status`: end-to-end speed and queue time (see above).
+- The SSD cache fingerprint changed; older cache files are not read and can be deleted.
 
 ### Spark deployment 0.2.0 — 2026-12-26
 
