@@ -9,6 +9,11 @@ CFLAGS  ?= -O2
 CFLAGS  += -std=$(CSTD) -Wall -Wextra -fopenmp -D_GNU_SOURCE -Isrc -Isrc/core -Isrc/plat -Isrc/plat/linux -Isrc/cuda -Itools -I$(BUILD) -I$(CUDA)/include
 NVFLAGS ?= -O3 -lineinfo
 NVFLAGS += -std=c++17 -arch=$(ARCH) -Isrc -Isrc/core -Isrc/cuda -Xcompiler -Wall
+# 一次 forward 最多幾列（預設 72，見 kops.h 的 SM_BMAX）。改了要用另一個 BUILD 目錄（物件檔不會因為它重編）：make BMAX=128 BUILD=build-b128
+ifdef BMAX
+CFLAGS  += -DSM_BMAX=$(BMAX)
+NVFLAGS += -DSM_BMAX=$(BMAX)
+endif
 LDLIBS  := -fopenmp -L$(CUDA)/lib64 -lcudart_static -lstdc++ -ldl -lrt -lpthread -lm -lzstd
 LDCPU   := -fopenmp -ldl -lpthread -lm -lzstd
 # vision 的 JPEG 解碼：系統的 libjpeg-turbo（libjpeg.so.8；標頭在 src/third_party/libjpeg-turbo）。用到的目標才檢查，
@@ -63,7 +68,7 @@ include mk/kvis.mk
 # Qwen4 第 1 階段：推測解碼（eng_spec.c 的 SM_SPEC_QWEN38：DFlash2 的 kdraft、MTP 的 eng_mtp*）、
 # HC 的 FP8 影子（eng_hc.cu）都不建進 engine（之後的階段重做）
 # vision：eng_vis（圖片 → embedding）、vis_dev（權重載進 GPU）、vis_img / vis_pre（前處理，連結要 $(LDJPEG)）、libkvis（encoder）
-ENGINE := $(O)/engine_cuda.o $(O)/eng_core.o $(O)/eng_kv.o $(O)/eng_bench.o $(O)/eng_k.o $(O)/eng_nf.o $(O)/eng_pf.o $(O)/eng_spec.o $(O)/eng_mtp4.o $(O)/eng_mtp4_k.o $(O)/eng_vr.o $(O)/eng_err.o $(O)/eng_stub.o \
+ENGINE := $(O)/engine_cuda.o $(O)/eng_core.o $(O)/eng_kv.o $(O)/qwc_io.o $(O)/eng_bench.o $(O)/eng_k.o $(O)/eng_nf.o $(O)/eng_pf.o $(O)/eng_spec.o $(O)/eng_mtp4.o $(O)/eng_mtp4_k.o $(O)/eng_vr.o $(O)/eng_err.o $(O)/eng_stub.o \
           $(O)/eng_vis.o $(O)/vis_dev.o $(O)/vis_img.o $(O)/vis_pre.o \
           $(O)/spec_policy.o $(O)/spec_suffix.o $(O)/kq.o $(O)/kq_gemm_i8.o $(O)/kq_cpu.o $(KPF_LIB) $(KVIS_LIB) $(KOPS_LIB) $(O)/engine_cpu.o $(O)/wload.o $(MODELO) $(TOK) $(CHAT) $(CORE) $(O)/gpu_cuda.o
 ENGINE += $(O)/sched_calc.o $(O)/ssd_index.o

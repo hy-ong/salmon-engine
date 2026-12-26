@@ -8,6 +8,8 @@
 //               直接量化成 o_proj 的 activation（kpf_q4_qa 的版面，不寫 FP32）。
 // 一個 token 的結果只跟它那一組（這段的第 8g … 8g + 7 個 token）有關：在 8 的倍數切開的 prefill 與一次做完逐位元相同。
 #include "kpf_q4.h"
+#include "kpf_ms.h"
+#include <algorithm>
 #include <type_traits>
 #include "../kops/select.cuh"
 #include "../kops/kv.cuh"
@@ -27,11 +29,11 @@ constexpr int SC_SMEM = (SC_T * ID + SC_B * SC_KS) * 4;
 
 // grid (⌈nvmax / 64⌉, ⌈nr / 64⌉) × 256：這段的第 ta … ta + nr − 1 個 token（位置 p0 + t），分數寫到 score 的第 t − ta 列。
 // warp w 管 8 個 token（8w …），lane 管 2 個區塊（lane、lane + 32）
-__global__ void __launch_bounds__(256) k_score(int p0, int ta, int nr, const float *iq, kops_kv kv, float *score, int smax) {
+// 本體：一塊 = 第 tb … tb + nt − 1 個 token（nt ≤ 64）× 第 n0 … n0 + 63 個區塊；第 tb + t 個 token 的分數寫到 so 的第 t 列
+__device__ __forceinline__ void score_body(int p0, int tb, int nt, int n0, const float *iq, const kops_kv &kv, float *so, int smax) {
     extern __shared__ __align__(16) float sm[];
     float *qs = sm, *ks = sm + SC_T * ID;
     const int tid = threadIdx.x, lane = tid & 31, w = tid >> 5;
-    const int tb = ta + blockIdx.y * SC_T, nt = min(SC_T, ta + nr - tb), n0 = blockIdx.x * SC_B;
     const int nvl = (p0 + tb + nt) / CR; // 這塊最後一個 token 的區塊數
     if (n0 >= nvl) return;
     for (int i = tid; i < SC_B * (ID / 8); i += 256) {
@@ -110,13 +112,35 @@ __global__ void __launch_bounds__(256) k_score(int p0, int ta, int nr, const flo
         const int t = w * 8 + a;
         if (t >= nt) break;
         const int nv = (p0 + tb + t + 1) / CR;
-        float *o = score + (size_t)(tb + t - ta) * smax;
+        float *o = so + (size_t)t * smax;
 #pragma unroll
         for (int i = 0; i < 2; i++) {
             const int n = n0 + lane + 32 * i;
             if (n < nv) o[n] = s[a][i] * sc;
         }
     }
+}
+__global__ void __launch_bounds__(256) k_score(int p0, int ta, int nr, const float *iq, kops_kv kv, float *score, int smax) {
+    const int tb = ta + blockIdx.y * SC_T, nt = min(SC_T, ta + nr - tb), n0 = blockIdx.x * SC_B;
+    score_body(p0, tb, nt, n0, iq, kv, score + (size_t)(tb - ta) * smax, smax);
+}
+// 多序列（kpf_ms_qsa）：grid = 這一輪各塊的 block 數合計；這一輪第 k 塊的分數寫到 score 的第 64k … 列（列距 sd）
+__device__ __forceinline__ kops_kv ms_kv(const kpf_mseq *s, int ai) {
+    kops_kv kv = s->kv;
+    kv.lofs += ai * KOPS_KV_LBYTES;
+    return kv;
+}
+__global__ void __launch_bounds__(256) k_score_ms(const kpf_mseq *sq, const kpf_mstile *ts, int nt, int ai, const float *iq, float *score, int sd) {
+    const int b = blockIdx.x + ts[0].cum;
+    int lo = 0, hi = nt - 1; // 最後一個 cum ≤ b 的塊
+    while (lo < hi) {
+        const int mid = (lo + hi + 1) >> 1;
+        if (ts[mid].cum <= b) lo = mid;
+        else hi = mid - 1;
+    }
+    const kpf_mstile t = ts[lo];
+    const kpf_mseq *s = sq + t.seq;
+    score_body(s->p0, t.ta, t.nr, (b - t.cum) * SC_B, iq + (size_t)s->r0 * IH * ID, ms_kv(s, ai), score + (size_t)lo * SC_T * sd, sd);
 }
 
 // ---------------------------------------------------------------- 2. 前 512 個（同 kops 的 k_qsa_topk）：一個 token 一個 block
@@ -125,11 +149,9 @@ __device__ __forceinline__ uint32_t skey(float f) { // 分數 ≥ 0：位元當 
     const uint32_t u = __float_as_uint(f);
     return (u & 0x80000000u) ? 0u : u;
 }
-__global__ void __launch_bounds__(TK_T) k_topk(int p0, int ta, const float *score, int smax, uint32_t *sel0) {
+__device__ __forceinline__ void topk_body(int p0, int t, const float *sc, uint32_t *sel) { // 第 t 個 token：分數 sc → sel [SEL]
     __shared__ sel_smem S;
-    const int t = ta + blockIdx.x, tid = threadIdx.x, nv = (p0 + t + 1) / CR;
-    const float *sc = score + (size_t)blockIdx.x * smax;
-    uint32_t *sel = sel0 + (size_t)t * SEL;
+    const int tid = threadIdx.x, nv = (p0 + t + 1) / CR;
     if (nv <= SEL) {
         for (int i = tid; i < nv; i += TK_T) sel[i] = i;
         return;
@@ -138,6 +160,18 @@ __global__ void __launch_bounds__(TK_T) k_topk(int p0, int ta, const float *scor
     int need;
     const uint32_t thr = radix_kth<TK_T>(key, nv, SEL, S, need);
     radix_emit<TK_T>(key, nv, thr, need, S, [sel](uint32_t o, int i) { sel[o] = (uint32_t)i; });
+}
+__global__ void __launch_bounds__(TK_T) k_topk(int p0, int ta, const float *score, int smax, uint32_t *sel0) {
+    const int t = ta + blockIdx.x;
+    topk_body(p0, t, score + (size_t)blockIdx.x * smax, sel0 + (size_t)t * SEL);
+}
+// 多序列：grid = 這一輪的塊數 × 64；sel0 是整段的（第 r 列 = 這段第 r 列）
+__global__ void __launch_bounds__(TK_T) k_topk_ms(const kpf_mseq *sq, const kpf_mstile *ts, const float *score, int sd, uint32_t *sel0) {
+    const kpf_mstile t = ts[blockIdx.x / SC_T];
+    const int i = blockIdx.x % SC_T;
+    if (i >= t.nr) return;
+    const kpf_mseq *s = sq + t.seq;
+    topk_body(s->p0, t.ta + i, score + (size_t)blockIdx.x * sd, sel0 + (size_t)(s->r0 + t.ta + i) * SEL);
 }
 
 // ---------------------------------------------------------------- 3. attention 核心
@@ -246,20 +280,17 @@ template <> constexpr bool kOPT<KvF16NRT> = true;
 // （block_sum 的兩層 xor 加總、x·r·w、rope 的兩個 FFMA），逐位元相同。q 不是 NULL 時另把 FP32 的結果寫到 q（驗證用）。
 // GH：qg 是 FP16（GEMM 的 KPF_GM_F16；轉 FP32 後算式不變 = 吃 FP32(qg16) 逐位元相同）
 // rt（FQ）：rope 的 cos / sin 表（kops_rope_tab，第 t 列 = 位置 p0 + t）
-template <class KF, bool FQ = false, bool GH = false>
-__global__ void __launch_bounds__(AT_T, 1) k_attn(int p0, int n, const float *q, const void *qg, kops_kv kv, const uint32_t *sel0,
-                                                  int8_t *__restrict__ y1, int8_t *__restrict__ y2, float2 *__restrict__ ysc, kops_w qn,
-                                                  const float2 *__restrict__ rt) {
+// 本體：第 bx 組、kv head kvh（k_attn 與多序列的 k_attn_ms 共用；指標都指到這個序列的第 0 列）
+template <class KF, bool FQ, bool GH>
+__device__ __forceinline__ void attn_body(int bx, int kvh, int p0, int n, const float *q, const void *qg, const kops_kv &kv, const uint32_t *sel0,
+                                          int8_t *__restrict__ y1, int8_t *__restrict__ y2, float2 *__restrict__ ysc, const kops_w &qn,
+                                          const float2 *__restrict__ rt) {
     extern __shared__ __align__(16) uint8_t smem[];
     int *mpos = (int *)(smem + OFF_POS);
     uint32_t *mmsk = (uint32_t *)(mpos + 2 * TK);
     const int tid = threadIdx.x, lane = tid & 31, w = tid >> 5;
     constexpr bool OPT = kOPT<KF>, DC = OPT && FQ && GH;
     static_assert(!FQ || OPT, "FQ 只配 kOPT");
-    int bx = blockIdx.x, kvh = blockIdx.y;
-    if constexpr (OPT) {
-        bx = gridDim.x - 1 - blockIdx.x; // 每個 kv head 的組依大到小（head 0 的全部先派：同時在跑的 block 選到的 KV 重疊，長 context 時 L2 重用跟原本一樣）
-    }
     const int t0 = bx * GT, nz = min(GT, n - t0), pf = p0 + t0, Lmax = pf + nz, nblk = (Lmax + CR - 1) / CR;
     const int uc = at_uc(nblk), nw = (nblk + 31) / 32, bw = at_bw(nblk);
     uint32_t *ulist = (uint32_t *)(smem + OFF_PLAN);
@@ -857,6 +888,25 @@ __global__ void __launch_bounds__(AT_T, 1) k_attn(int p0, int n, const float *q,
         }
     }
 }
+template <class KF, bool FQ = false, bool GH = false>
+__global__ void __launch_bounds__(AT_T, 1) k_attn(int p0, int n, const float *q, const void *qg, kops_kv kv, const uint32_t *sel0,
+                                                  int8_t *__restrict__ y1, int8_t *__restrict__ y2, float2 *__restrict__ ysc, kops_w qn,
+                                                  const float2 *__restrict__ rt) {
+    int bx = blockIdx.x;
+    if constexpr (kOPT<KF>)
+        bx = gridDim.x - 1 - blockIdx.x; // 每個 kv head 的組依大到小（head 0 的全部先派：同時在跑的 block 選到的 KV 重疊，長 context 時 L2 重用跟原本一樣）
+    attn_body<KF, FQ, GH>(bx, blockIdx.y, p0, n, q, qg, kv, sel0, y1, y2, ysc, qn, rt);
+}
+// 多序列（kpf_ms_qsa，正式的 GGUF 路徑 DC）：grid (組數, KVH)，第 x 組查表 g；qg、sel、y、rt 是整段的
+__global__ void __launch_bounds__(AT_T, 1) k_attn_ms(const kpf_mseq *sq, const kpf_msgrp *gs, int ai, const __half *qg, const uint32_t *sel0,
+                                                     int8_t *__restrict__ y1, int8_t *__restrict__ y2, float2 *__restrict__ ysc, kops_w qn,
+                                                     const float2 *__restrict__ rt) {
+    const kpf_msgrp g = gs[blockIdx.x];
+    const kpf_mseq *s = sq + g.seq;
+    const size_t r = (size_t)s->r0;
+    attn_body<KvF16NRT, true, true>(g.t0 / GT, blockIdx.y, s->p0, s->n, nullptr, qg + r * 2 * QH * HD, ms_kv(s, ai), sel0 + r * SEL, y1 + r * QH * HD,
+                                    y2 ? y2 + r * QH * HD : nullptr, ysc + r * (QH * HD / 64), qn, rt + r * 32);
+}
 
 // 分數一輪幾個 token：暫存 [R][smax] 約 64 MB 以內，64 的倍數
 static int score_rows(int tmax, int smax) {
@@ -935,4 +985,42 @@ extern "C" int kpf_q8_qsa_fq1(kpf_stream s, int n, int pos0, kops_w q_norm, cons
                               int tmax, void *ws, void *ybuf, int yT, int r0, kpf_q4a *a, float *qdbg, const float *rt, int one) {
     if (qg16) return qsa_run<KvF16NRT, true, true>(s, n, pos0, qdbg, iq, qg, kv, smax, tmax, ws, ybuf, yT, r0, a, q_norm, rt, one);
     return qsa_run<KvF16NRT, true>(s, n, pos0, qdbg, iq, qg, kv, smax, tmax, ws, ybuf, yT, r0, a, q_norm, rt, one);
+}
+// 多序列一次 launch（kpf_ms.h）：分數一輪放得下幾塊（64 個 token）由分數暫存的大小與這段最多的區塊數決定
+extern "C" int kpf_ms_qsa(kpf_stream s, const kpf_ms *m, int ai, kops_w q_norm, const float *iq, const void *qg16, int smax, int tmax, void *ws,
+                          void *ybuf, kpf_q4a *a, const float *rt, int one) {
+    if (!m || m->T > tmax || m->nvmax > smax || ai < 0 || ai >= KOPS_NATT || !iq || !qg16 || !rt || !a) return KPF_EARG;
+    if (((uintptr_t)ws | (uintptr_t)ybuf) & 255) return KPF_EALIGN;
+    kpf_q4_qa_view(ybuf, m->T, QH * HD, a);
+    if (one) a->q2 = nullptr;
+    const cudaStream_t st = (cudaStream_t)s;
+    uint32_t *sel = (uint32_t *)ws;
+    float *score = (float *)((char *)ws + al256((size_t)tmax * SEL * 4));
+    static int dev_smem = 0;
+    if (!dev_smem) {
+        int dev = 0, v = 0;
+        cudaError_t e = cudaGetDevice(&dev);
+        if (e == cudaSuccess) e = cudaDeviceGetAttribute(&v, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev);
+        if (e == cudaSuccess) e = cudaFuncSetAttribute(k_score_ms, cudaFuncAttributeMaxDynamicSharedMemorySize, SC_SMEM);
+        if (e == cudaSuccess) e = cudaFuncSetAttribute(k_attn_ms, cudaFuncAttributeMaxDynamicSharedMemorySize, v);
+        if (e != cudaSuccess) return (int)e;
+        dev_smem = v;
+    }
+    // shared 用量隨區塊數單調增加（at_smem_opt）：整次 launch 用最長那個序列的
+    const size_t sb = at_smem_opt(m->nblk, true);
+    if (sb > (size_t)dev_smem) return KPF_EARG;
+    if (m->nt) {
+        const int sd = std::min((m->nvmax + 15) & ~15, smax);
+        const long nk = (long)((size_t)score_rows(tmax, smax) * smax / ((size_t)SC_T * sd)); // 一輪幾塊
+        for (int k0 = 0; k0 < m->nt; k0 += (int)nk) {
+            const int k1 = m->nt - k0 < nk ? m->nt : k0 + (int)nk;
+            const kpf_mstile *l = m->ht + k1 - 1;
+            const int nb = l->cum + l->nb - m->ht[k0].cum;
+            k_score_ms<<<nb, 256, SC_SMEM, st>>>(m->sq, m->t + k0, k1 - k0, ai, iq, score, sd);
+            k_topk_ms<<<(k1 - k0) * SC_T, TK_T, 0, st>>>(m->sq, m->t + k0, score, sd, sel);
+        }
+    }
+    k_attn_ms<<<dim3(m->ng, KVH), AT_T, sb, st>>>(m->sq, m->g, ai, (const __half *)qg16, sel, (int8_t *)a->q1, (int8_t *)a->q2, (float2 *)a->sc, q_norm,
+                                                  (const float2 *)rt);
+    return (int)cudaGetLastError();
 }

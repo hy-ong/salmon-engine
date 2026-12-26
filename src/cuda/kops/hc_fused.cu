@@ -8,7 +8,7 @@
 //                 up 的 64 列（16 個 i × 4 條流，一個執行緒 64 個值）、x = mean_s σ(u)·hn、殘差 h' 寫回 h；
 //                 同一段 128 的 8 個 block 最後到的做 xr = FWHT-128(x)（與它的量化 xq）；block 0 寫 inj_out
 // 權重在等前一個 kernel（griddepcontrol.wait）之前就讀進 shared / 暫存器（只讀權重，前一個 kernel 的輸出一律在 wait 之後才讀）；
-// A 一開始就放行 B（launch_dependents），B 的權重與 A 同時讀；B 不提早放行（見 k_hcf_up）。
+// A 一開始就放行 B（launch_dependents），B 的權重與 A 同時讀；B 預設不提早放行（見 k_hcf_up）。
 // 殘差 h += out·js 在 A 只用來算 RMSNorm（不寫），B 才寫回（A 的各 block 都要讀到舊的 h）。
 // nb > NBS 是 4 個 kernel（P → D → M → U，見下面那段），每個 token 的運算與加總順序跟 A + B 相同。
 // 所以每個 token 的結果跟 nb 無關（batch == alone 逐位元相同，nb = 1 … KOPS_HCF_NBMAX）；跟舊路徑差在 GEMV 與平方和的加總順序（FP32 誤差）。
@@ -260,7 +260,7 @@ __device__ __forceinline__ void up_tok(int t0, float *__restrict__ h, const floa
 template <int NB>
 __global__ void __launch_bounds__(NT) k_hcf_up(float *__restrict__ h, const float *__restrict__ out, const float *__restrict__ inj,
                                                const float *__restrict__ norm, const uint8_t *__restrict__ Wu, float *__restrict__ inj_out,
-                                               float *__restrict__ x, float *__restrict__ xr, kops_qx xq) {
+                                               float *__restrict__ x, float *__restrict__ xr, kops_qx xq, bool ed) {
     __shared__ __align__(16) uint4 wst[STG];
     __shared__ __align__(16) float trot[NB][LR / 64 * GP];
     __shared__ float hns[NB][HC * BI]; // 只有寫的那個執行緒自己讀（不用同步）
@@ -271,9 +271,9 @@ __global__ void __launch_bounds__(NT) k_hcf_up(float *__restrict__ h, const floa
     stage<HC, BI * SB / 16>(wst, Wu + (size_t)b * BI * SB, (size_t)D * SB, HC); // 第 q 段：流 q 的列 b·BI …（各 BI 列）
     __syncthreads();
     ld64((const uint8_t *)wst + (s * BI + wi * 2 + ii) * SB, sub, w);
-    gdep_wait();
-    // B 不提早放行下一個 kernel（launch_dependents）：x / xr 由最後到的 block 寫完，後面有 kernel 在 wait 之前就讀輸入（kq），
-    // 所以等每個 block 結束（隱含的放行）才讓下一個 kernel 開始
+    // ed（SALMON_PDL_EARLY 的 PDLE_HC，預設開）：wait 之後就放行，後面的 dense kernel 在 B 還在算時先讀權重。x / xr 由最後到的 block
+    // 寫完，但後繼 kernel（kq 的 dense、router、kops）在自己的 wait 之前都只讀權重，wait 等 B 整個結束。預設等每個 block 結束才放行
+    gdep_wait_go(ed);
     up_tok<NB>(0, h, out, inj, norm, w, inj_out, x, trot, hns);
     if (!xr) return;
     // 同一段 128 的 8 個 block 最後到的做 xr = FWHT-128(x)
@@ -311,7 +311,7 @@ __global__ void __launch_bounds__(NT) k_hcf_up(float *__restrict__ h, const floa
 // 同一個執行緒裡的 a·b + c 會被 nvcc 合成 fma（結果不同）。
 // D、U 的 warp 是同一個子 scale 的 32 列（讀 shared 的 x 時整個 warp 同一個位址）。權重的 64 個值每 TC 個 token 重新解碼一次
 // （fresh 的 asm 讓編譯器不能把解碼提到迴圈外；不加的版本 GB10 nb 16 / 32 / 64 每次 47.0 / 72.5 / 124.7 µs，加了 45.9 / 67.1 / 119.8）。
-// PDL：P 一開始就放行 D，D 讀完權重放行 M，M 一開始放行 U；U 不提早放行（同 B）。
+// PDL：P 一開始就放行 D，D 讀完權重放行 M，M 一開始放行 U；U 預設不提早放行（同 B）。
 // GB10（µs / 次，權重與 activation 輪流 24 份、graph 重播，交替 2 輪的平均）nb 16 / 32 / 64：45.8 / 66.7 / 118.9（舊的 kq_gemm_qx 路徑 61.2 / 85.4 / 136.6，
 // A + B 111.3 / 210.0 / 402.7）；nb 64 的分解（nsys，不開 PDL）：P 21.2、D 48.2、M 4.0、U 46.8
 __device__ float g_rot[NBF * HC * D];
@@ -467,7 +467,7 @@ __global__ void __launch_bounds__(64) k_hcf_mid(float *__restrict__ inj_out) {
 }
 template <int TC>
 __global__ void __launch_bounds__(NT, 2) k_hcf_upb(int nb, const float *__restrict__ h, const float *__restrict__ norm, const uint8_t *__restrict__ Wu,
-                                                   float *__restrict__ x, float *__restrict__ xr, kops_qx xq) {
+                                                   float *__restrict__ x, float *__restrict__ xr, kops_qx xq, bool ed) {
     constexpr int RB = TC * 256 * 4, SM = (2 * RB > STG * 16 ? 2 * RB : STG * 16), PF = TC * 64 / NT;
     __shared__ __align__(16) uint8_t sm[SM]; // 先放權重，之後放 trot 與 red
     float(*trot)[256] = (float(*)[256])sm;
@@ -480,7 +480,7 @@ __global__ void __launch_bounds__(NT, 2) k_hcf_upb(int nb, const float *__restri
     Q64 w;
     ld64(sm + r64 * SB, sub, w);
     __syncthreads();
-    gdep_wait();
+    gdep_wait_go(ed);
     // 收尾的執行緒 (ii, t)：tid < BI·TC，i = b·BI + ii，第 t0 + t 個 token
     const int eii = tid % BI, et = tid / BI, ei = b * BI + eii;
     float nrm[HC], hp[HC], rp[HC];
@@ -561,7 +561,7 @@ extern "C" int kops_hcf(kops_stream s, int nb, float *h, const float *out, const
         auto ab = [&](auto kn, auto ku) {
             int e = launch(s, dim3(NG, HC), dim3(NT), 0, kn, (const float *)h, out, inj, norm, (const uint8_t *)down, (const uint8_t *)inject);
             if (e) return e;
-            return launch(s, dim3(D / BI), dim3(NT), 0, ku, h, out, inj, norm, (const uint8_t *)up, inject ? inj_out : nullptr, x, xr, qx_arg(xq));
+            return launch(s, dim3(D / BI), dim3(NT), 0, ku, h, out, inj, norm, (const uint8_t *)up, inject ? inj_out : nullptr, x, xr, qx_arg(xq), early(PDLE_HC));
         };
         static_assert(NBS == 2, "NBS");
         return nb == 1 ? ab(k_hcf_nd<1>, k_hcf_up<1>) : ab(k_hcf_nd<2>, k_hcf_up<2>);
@@ -575,7 +575,7 @@ extern "C" int kops_hcf(kops_stream s, int nb, float *h, const float *out, const
         if (e) return e;
         e = launch(s, dim3(nb), dim3(64), 0, k_hcf_mid, inject ? inj_out : nullptr);
         if (e) return e;
-        return launch(s, dim3(D / BI), dim3(NT), 0, ku, nb, (const float *)h, norm, (const uint8_t *)up, x, xr, qx_arg(xq));
+        return launch(s, dim3(D / BI), dim3(NT), 0, ku, nb, (const float *)h, norm, (const uint8_t *)up, x, xr, qx_arg(xq), early(PDLE_HC));
     };
     return nb <= 4 ? pdmu(k_hcf_dn<4>, k_hcf_upb<4>) : pdmu(k_hcf_dn<8>, k_hcf_upb<8>);
 }

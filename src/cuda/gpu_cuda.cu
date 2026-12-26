@@ -94,6 +94,8 @@ struct sm_gpu {
     int dev;
     cudaDeviceProp prop;
     size_t allocated, budget, headroom;
+    bool (*reclaim)(void *ctx); // sm_gpu_set_reclaim
+    void *reclaim_ctx;
 };
 struct sm_stream { cudaStream_t s; };
 struct sm_event { cudaEvent_t e; };
@@ -127,7 +129,7 @@ extern "C" sm_gpu *sm_gpu_open(void) {
         return NULL;
     }
     g->budget = (size_t)(env_gb("SALMON_GPU_MAX_GB", 100) * 1e9);
-    g->headroom = (size_t)(env_gb("SALMON_GPU_HEADROOM_GB", 8) * 1e9);
+    g->headroom = (size_t)(env_gb("SALMON_GPU_HEADROOM_GB", SM_GPU_HEADROOM_GB) * 1e9);
     cudaFree(0); // 建 context
     return g;
 }
@@ -152,7 +154,7 @@ extern "C" bool sm_gpu_sync(sm_gpu *g) {
     return true;
 }
 
-extern "C" bool sm_dbuf_new(sm_gpu *g, size_t size, sm_dbuf *out) {
+static bool dbuf_try(sm_gpu *g, size_t size, sm_dbuf *out) {
     memset(out, 0, sizeof *out);
     if (g->allocated + size > g->budget) {
         seterr("GPU 配置 %.2f GB 會超過預算（已配置 %.2f GB，上限 SALMON_GPU_MAX_GB = %.0f GB）", size / 1e9, g->allocated / 1e9, g->budget / 1e9);
@@ -160,7 +162,7 @@ extern "C" bool sm_dbuf_new(sm_gpu *g, size_t size, sm_dbuf *out) {
     }
     const size_t av = mem_avail();
     if (av && size + g->headroom > av) {
-        seterr("GPU 配置 %.2f GB：系統可用記憶體只有 %.2f GB（要留 %.0f GB 餘裕，SALMON_GPU_HEADROOM_GB）", size / 1e9, av / 1e9, g->headroom / 1e9);
+        seterr("GPU 配置 %.2f GB：系統可用記憶體只有 %.2f GB（要留 %.1f GB 餘裕，SALMON_GPU_HEADROOM_GB）", size / 1e9, av / 1e9, g->headroom / 1e9);
         return false;
     }
     void *p = NULL;
@@ -168,6 +170,12 @@ extern "C" bool sm_dbuf_new(sm_gpu *g, size_t size, sm_dbuf *out) {
     out->dev = p;
     out->size = size;
     g->allocated += size;
+    return true;
+}
+extern "C" void sm_gpu_set_reclaim(sm_gpu *g, bool (*f)(void *ctx), void *ctx) { g->reclaim = f; g->reclaim_ctx = ctx; }
+extern "C" bool sm_dbuf_new(sm_gpu *g, size_t size, sm_dbuf *out) {
+    while (!dbuf_try(g, size, out))
+        if (!g->reclaim || !g->reclaim(g->reclaim_ctx)) return false;
     return true;
 }
 extern "C" void sm_dbuf_free(sm_gpu *g, sm_dbuf *b) {

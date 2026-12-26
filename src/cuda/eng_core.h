@@ -24,10 +24,12 @@ enum {
     E_E = SM_EXPERTS, E_TOPK = SM_TOPK, E_FF = SM_MOE_INTER, // MoE
     E_TR = E_LR + E_HC,     // HC 的 down 輸出 t 與 inject 輸出 raw 相鄰（raw = t + E_LR）
     E_TMAX = 8,             // 一個 slot 一次 forward 最多幾個 token（kops 的 NB 上限）
-    E_BMAX = 72,            // 一次 forward 最多幾列（並發 MTP 的驗證：各 slot 的 [目前 token, 猜測 …] 合計；= KQ_SXMOE_NB_MAX）
+    E_BMAX = SM_BMAX,       // 一次 forward 最多幾列（並發 MTP 的驗證：各 slot 的 [目前 token, 猜測 …] 合計；預設 72，make BMAX=128 可以加大）
     E_EOS = SM_EOS,
     E_KV_ALIGN = SM_KV_ALIGN, // KV 容量的對齊
 };
+_Static_assert((int)E_BMAX == (int)KQ_SXMOE_NB_MAX && (int)E_BMAX == (int)KOPS_HCF_NBMAX && (int)E_BMAX == (int)KOPS_HCB_NBMAX, "一次 forward 的列數上限");
+_Static_assert((int)E_BMAX >= (int)SM_PAR_MAX && E_BMAX <= 128, "E_BMAX：每個對話至少一列；mtp4_prep / mtp4_pos 一次最多 128 個 slot");
 
 // 一個量化矩陣（Strata S_K：t = KQ_STRATA + 格式碼；吃 FWHT-128 過的輸入）。
 // GGUF 模型（E->gguf）：t = KQ_Q8_0（原始基底、吃未旋轉的 x）或 KQ_BF16（HC、indexer；kops_hcb / kops_bf16_mv）
@@ -103,6 +105,10 @@ typedef struct eng_slot {
     uint64_t *rng_d;        // kops_spec_accept 取樣用的 splitmix64 狀態
     sm_dbuf spb;            // 待重放緩衝區（第一次驗證時配置）：DeltaNet 遞迴、conv 各 E_NLIN 層 × 2 組，PLE conv 2 組
     float *gdn_pend, *conv_pend, *ple_pend;
+    // 不推測的 decode 累積幾步才寫回 S（SALMON_GDN_LAZY = k > 1；kops_gdn_step_lz）：lz 是裝置上的累積計數（small 的開頭 256 位元組裡），
+    // 用 gdn_pend 的第 0 組。lzp：裝置上可能有還沒寫回的步數（裝置的 J 才是準的）。不會與 spJ 同時有：驗證前先寫回 lz，累積前先寫回 spJ
+    kops_spec *lz;
+    bool lzp;
     int spJ;                // host：裝置上待重放的步數（0 = 沒有；eng_verify_accept 設、eng_spec_commit / 下一次驗證清掉）
     // vision（圖片輸入；engine.h 的 sm_img）：目前這條 token 序列（hist，列號 = 位置）的圖片表。nimg = 0：純文字，一律走官方 kernel 與 graph。
     // host 的 hist 存虛擬 id（快取的 key），裝置的 hist_d 存 PLE 用的 token（img[i].ple）。vt_h / vt_d：kops_vimg 的位置表（[0].r0 = nimg），
@@ -229,6 +235,7 @@ typedef struct eng {
     void *sws;              // kops_sample 的工作區（E_BMAX 列）
     int nsamp;              // EF_SAMPLE：前幾段取樣（呼叫端每次 forward 前設）
     int smax;
+    float *rtd;             // rope 的 cos / sin 表 [E_BMAX][2][32][2]（kops_rope_dec；SALMON_ROPE_TAB=1 才用）
     eng_trace *trace_d;
     // host（pinned）
     int32_t *in_tok;        // [E_BMAX]
@@ -246,6 +253,7 @@ typedef struct eng {
     eng_graph *gc;
     int ngc;
     unsigned long long clock;
+    struct { long long hit, cap, evict; double ms; } gst[2]; // 重用、擷取、因此換掉的次數與擷取 + instantiate 的 ms；[1] = 多個 slot 的驗證，[0] = 其他
     // 統計
     double last_ms;
     unsigned kb_mask;       // 平常 KB_ALL
@@ -284,9 +292,13 @@ bool eng_kv_own(eng *E, eng_slot *s, int from, int to);       // 同上，範圍
 bool eng_kv_share(eng *E, eng_slot *d, const eng_slot *src, int upto); // d 的 [0, upto) 與 src 共用（整頁 refcount + 1，不滿的一頁複製）
 void eng_kv_drop(eng *E, eng_slot *s, int keep);             // 放掉位置 ≥ keep 的頁
 void eng_kv_gc(eng *E);                                       // 空的 chunk 放回
-size_t eng_kv_bytes(const eng_slot *s);                       // s 佔的 KV（共用的頁依 refcount 分攤）
+size_t eng_kv_bytes(const eng_slot *s);                       // s 佔的 KV（共用的頁由幾個 slot 平分；背景寫檔留住的不算一份）
 size_t eng_kv_page_bytes(const eng *E);
 void *eng_kv_page(const eng *E, const eng_slot *s, int i);    // 第 i 頁的裝置位址
+// 背景寫 SSD 時留住 s 的前 np 頁（refcount + 1：s 放掉或改寫都動不到這一份）：頁號與位址寫到 pgi、addr；寫完用 eng_kv_unhold 還
+void eng_kv_hold(eng *E, const eng_slot *s, int np, int32_t *pgi, uint64_t *addr);
+void eng_kv_unhold(eng *E, const int32_t *pgi, int np);       // 之後要 eng_kv_gc
+size_t eng_kv_held(const eng *E); // 只剩寫入在用的頁（slot 也在用的算 slot 的：eng_kv_bytes）
 // 快照：存（狀態 src、位置 pos；src = NULL 是目前狀態）、還原（到快照 i，pos = 快照的位置）
 bool eng_snap_save(eng *E, eng_slot *s, const void *src, int pos);
 bool eng_snap_store(eng *E, eng_slot *s, int i, const void *src, int pos);
@@ -300,6 +312,7 @@ bool eng_fwd(eng *E, const eng_seq *q, int nq, unsigned fl);
 // 非同步版：送出就回傳（之後 eng_sync）
 bool eng_fwd_async(eng *E, const eng_seq *q, int nq, unsigned fl);
 bool eng_sync(eng *E);
+void eng_graph_prof(const eng *E); // graph 快取的累計印到 stderr（SALMON_PAR_PROF：並發 MTP 每 50 輪與關閉時）
 // decode 迴圈：slot s，第一個 token 在 tok_d[0]（已在 hist），每步依 *sp 取樣（kops_sample；rng 在 sps_d[0] 前進），一直生成到停止條件（ring）。
 // 送出就回傳
 bool eng_loop_launch(eng *E, eng_slot *s, const kops_samp *sp);
@@ -313,9 +326,11 @@ bool eng_verify(eng *E, eng_slot *S, const int32_t *tok, int nb, unsigned fl);
 // 接受判定（裝置上，kops_spec_accept；draft = 驗證的 tok[1 …]；g.temperature ≤ 0 = greedy），緊接在 eng_verify 之後。
 // 結果：*j = 接受幾個猜測、*next = 下一個 token；S->pos += j + 1，待重放 j + 1 步（下一次驗證開頭重放，或 eng_spec_commit）
 bool eng_verify_accept(eng *E, eng_slot *S, int nb, kops_gen g, int *j, int32_t *next);
-// 把待重放的步數寫回狀態（狀態與逐 token 跑那幾步逐位元相同）。eng_fwd / decode 迴圈會自己先做；
+// 把待重放的步數（推測解碼的 spJ、decode 累積的 lz）寫回狀態（狀態與逐 token 跑那幾步逐位元相同）。eng_fwd / decode 迴圈會自己先做；
 // 直接讀寫狀態的（eng_pf_fwd_ms、快照、SSD）要先呼叫
 bool eng_spec_commit(eng *E, eng_slot *S);
+// 待重放的步數作廢（狀態要整個換掉：快照還原、複製別的 slot、SSD 讀回）
+bool eng_spec_drop(eng *E, eng_slot *S);
 // vision：換掉 slot 的圖片表（n = 0：純文字），算 rope 起點、上傳 vt_d。表已檢查過（engine_cuda.c 的 img_check）
 bool eng_img_set(eng *E, eng_slot *S, const sm_img *im, int n);
 // host 的 hist 前 n + 2 項（位置 0 … n − 1 + 前面 2 個 EOS）上傳到 hist_d：圖片位置換成 ple（純文字時就是原本的一次複製）。同步執行完才回傳

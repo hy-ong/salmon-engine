@@ -22,6 +22,11 @@
 // 每列只跟該列有關的性質不變（切段、多序列與單獨跑逐位元相同）；prefill 與 decode 不逐位元相同（官方也一樣）。
 //
 // SALMON_PF_CHUNK：一段最多幾個 token（預設 8192，64 的倍數）。
+// 下面幾個開關各換一段 launch 的切法，每列的算式與順序不變（設計上與預設路徑逐位元相同）；預設都關，還沒在 GPU 上驗證與量測：
+//   SALMON_PF_PK2=1：attention 的 k 與 v、shared expert 的 gate 與 up 各併成一次 launch（kpf_q8pk_gemm2，預排複本的形狀才用）
+//   SALMON_PF_NF=1：狀態的非有限值檢查併進寫狀態的 kernel（kpf_gdn 的 nf），PLE 狀態、殘差流與位置更新所有序列一次 launch（eng_pf_tail）
+//   SALMON_PF_MS=1：GGUF、兩個以上的序列、都沒有圖片時，PLE 查表與投影、rope 表、attention 的 prep 與 QSA 所有序列一次 launch（kpf_ms.h）
+//   SALMON_PF_GDN=B（1 … 8，0 = 關）：最多兩個序列、最長的 ≥ PF_GDN_SPT 個 token 時 DeltaNet 走分段版（kpf_gdn_sp，一批 B 個 chunk；環借用 gy）
 // 段中檢查點（nmid 個）：同一次 forward 裡由 kpf_gdn（DeltaNet 的 S / conv）與 PLE 那組之後的複製寫到 eng_pf_mid（切開各自 forward 時每段都要多讀一次權重）。
 // exact（「分段 prefill == 一次 prefill」）：DeltaNet 的 chunk 與 kops 的 8 個一組都從段首算，段首是 64 的倍數時才維持
 // （GEMM、router、MoE 每列的結果跟 T 無關）。
@@ -44,12 +49,13 @@
 #include "eng_core.h"
 #include "eng_nf.h"
 #include "kpf/kpf.h"
+#include "kpf/kpf_ms.h"
 #include "plat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { PF_ALIGN = 64, PF_G = E_TMAX, PF_SPLIT_N = 640 }; // PF_SPLIT_N：kpf GEMM 會 split-K 的 N 上限（5 個 N tile）
+enum { PF_ALIGN = 64, PF_G = E_TMAX, PF_GDN_SPT = 1024, PF_SPLIT_N = 640 }; // PF_SPLIT_N：kpf GEMM 會 split-K 的 N 上限（5 個 N tile）；PF_GDN_SPT：DeltaNet 分段版的 T 下限（還沒量過）
 
 typedef struct {
     kpf_gw di, up; // HC：down 與 inject 接在一起的複本 [260][HCD]（一個 GEMM 寫 tr 的 t | raw）、up（mixer 不在這裡：只算最後一個 token）
@@ -99,6 +105,11 @@ struct eng_pf {
     // 第一次有圖片列又有 MTP 時配置 [tmax][D]
     sm_dbuf vb;
     bool vin; // 這段有圖片列（pf_mtp 給 hook 的 ve）
+    // 開關（檔頭；eng_pf_open 讀一次）
+    bool o_pk2, o_nf, o_ms;
+    int o_gdn;
+    sm_dbuf msb; // kpf_ms 的表（裝置；o_ms 才配）
+    void *ms_h;  // 同上的 pinned host 那份
 };
 
 #define pfail eng_fail
@@ -108,6 +119,7 @@ struct eng_pf {
 #define EK(x) do { int e_ = (x); if (e_) return pfail("%s:%d %s：%s", __FILE__, __LINE__, #x, cudaGetErrorString((cudaError_t)e_)); } while (0)
 
 static size_t al(size_t n) { return (n + 255) / 256 * 256; }
+static int envi(const char *k) { const char *v = getenv(k); return v ? atoi(v) : 0; }
 
 // ---------------------------------------------------------------- 設定
 static int cfg_tmax(void) {
@@ -264,6 +276,17 @@ bool eng_pf_open(eng *E) {
     if (cats(E, P, P->cat.dev) != cb) return pfail("prefill 權重複本：%s", cudaGetErrorString(cudaGetLastError()));
     CU(cudaMallocHost((void **)&P->tok_h, (size_t)(P->tmax + E_BMAX) * 4));
     CU(cudaMallocHost((void **)&P->pos_h, (size_t)(P->tmax / PF_G + E_BMAX) * 4));
+    P->o_pk2 = envi("SALMON_PF_PK2") > 0;
+    P->o_nf = envi("SALMON_PF_NF") > 0;
+    P->o_ms = P->gg && envi("SALMON_PF_MS") > 0;
+    P->o_gdn = envi("SALMON_PF_GDN");
+    if (P->o_gdn < 0) P->o_gdn = 0;
+    if (P->o_gdn > KPF_GDN_SP_BMAX) P->o_gdn = KPF_GDN_SP_BMAX;
+    if (P->o_ms) {
+        const size_t mb = kpf_ms_bytes(P->tmax);
+        if (!sm_dbuf_new(E->g, mb, &P->msb)) return pfail("多序列 prefill 的表：%s", sm_gpu_error());
+        CU(cudaMallocHost(&P->ms_h, mb));
+    }
     CU(cudaEventCreate(&P->ev[0]));
     CU(cudaEventCreate(&P->ev[1]));
     fprintf(stderr, "[engine] prefill%s：tensor core GEMM + chunked DeltaNet，一段最多 %d 個 token；工作區 %.2f GB、權重複本 %.2f GB\n",
@@ -278,6 +301,8 @@ void eng_pf_close(eng *E) {
     sm_dbuf_free(E->g, &P->mid);
     sm_dbuf_free(E->g, &P->cat);
     sm_dbuf_free(E->g, &P->vb);
+    sm_dbuf_free(E->g, &P->msb);
+    if (P->ms_h) cudaFreeHost(P->ms_h);
     if (P->tok_h) cudaFreeHost(P->tok_h);
     if (P->pos_h) cudaFreeHost(P->pos_h);
     if (P->ev[0]) cudaEventDestroy(P->ev[0]);
@@ -301,6 +326,16 @@ static bool gemm(eng *E, const kpf_q4a *a, const kpf_gw *w, float *y, int ldy, i
     if (w->sh && w->type == KQ_Q8_0 && kpf_q8pk_ok(a->T, w->N, w->K)) KF(kpf_q8pk_gemm(E->s, a, w->sh, w->N, y, ldy, mode, g, 0));
     else KF(kpf_q4_gemm(E->s, a, w->w, w->type, w->N, y, ldy, mode, g));
     return true;
+}
+
+// 同一份 activation 的兩個同形狀的 GEMM（STORE）。SALMON_PF_PK2：兩個都有預排複本時一次 launch（逐位元同分開做）
+static bool gemm2(eng *E, const kpf_q4a *a, const kpf_gw *w1, float *y1, const kpf_gw *w2, float *y2, int ldy) {
+    if (E->pf->o_pk2 && w1->sh && w2->sh && w1->type == KQ_Q8_0 && w2->type == KQ_Q8_0 && w1->N == w2->N && w1->K == w2->K &&
+        kpf_q8pk_ok(a->T, w1->N, w1->K)) {
+        KF(kpf_q8pk_gemm2(E->s, a, w1->sh, w2->sh, w1->N, y1, y2, ldy));
+        return true;
+    }
+    return gemm(E, a, w1, y1, ldy, KPF_GM_STORE, NULL) && gemm(E, a, w2, y2, ldy, KPF_GM_STORE, NULL);
 }
 
 // hyper-connection over T（同 eng_core.c 的 hc）：out 不是 NULL 時先套用延後的殘差。輸出 x（FP32）與給 GEMM 的
@@ -496,6 +531,23 @@ static bool embed_vis(eng *E, int T, int nv) {
     return true;
 }
 
+// SALMON_PF_MS：這段的序列表（kpf_ms.h）。段中檢查點的 PLE 狀態寫到 mid_st 的同一個位置
+static bool ms_build(eng *E, const pf_sq *q, int nq, kpf_ms *m) {
+    eng_pf *P = E->pf;
+    static_assert((int)KPF_MS_NQ >= (int)E_BMAX && (int)KPF_MS_MID == (int)E_PF_MID, "kpf_ms 的上限");
+    kpf_mseq sq[E_BMAX];
+    for (int i = 0; i < nq; i++) {
+        const eng_slot *S = q[i].S;
+        sq[i] = (kpf_mseq){.n = q[i].n, .r0 = q[i].r0, .p0 = S->pos, .nmid = q[i].nmid, .hist = S->hist_d, .plest = S->plest, .kv = S->kvl[0]};
+        for (int k = 0; k < q[i].nmid; k++) {
+            sq[i].mid[k] = q[i].mid[k];
+            sq[i].mst[k] = (float *)((char *)mid_st(P, q[i].m0 + k) + E_S_BYTES + E_CONV_FLOATS * 4);
+        }
+    }
+    KF(kpf_ms_build(E->s, nq, sq, P->tmax, P->ms_h, P->msb.dev, m));
+    return true;
+}
+
 static bool encode(eng *E, pf_sq *q, int nq, int T) {
     eng_pf *P = E->pf;
     cudaStream_t s = E->s;
@@ -516,13 +568,20 @@ static bool encode(eng *E, pf_sq *q, int nq, int T) {
     for (int i = 0; i < nq; i++)
         CU(cudaMemcpyAsync(q[i].S->hist_d + q[i].S->pos + 2, P->tok + q[i].r0, (size_t)q[i].n * 4, cudaMemcpyDeviceToDevice, s));
     kpf_q4a a, a3;
+    const bool ms = P->o_ms && nq > 1 && !vis; // 每個序列自己的步驟改成一次 launch（kpf_ms.h）
+    kpf_ms mt;
+    if (ms) {
+        if (!ms_build(E, q, nq, &mt)) return false;
+        KF(kpf_ms_gather(s, &mt, &E->ple, P->ple_e));
+        KF(kpf_ms_rope(s, &mt, P->rt));
+    }
     // PLE 的查表（每個序列一次 launch，n 個 token；位置 posv[g0] = S->pos）與投影（第 1 層用）
-    for (int i = 0; i < nq; i++) {
+    for (int i = 0; i < nq && !ms; i++) {
         if (P->gg) KO(kops_ple_gather_raw_pf(s, q[i].n, &E->ple, q[i].S->hist_d, P->posv + q[i].g0, P->ple_e + (size_t)q[i].r0 * E_D, NULL)); // GGUF：不旋轉
         else KO(kops_ple_gather_gpu_pf(s, q[i].n, &E->ple, q[i].S->hist_d, P->posv + q[i].g0, P->ple_e + (size_t)q[i].r0 * E_D));
     }
     // GGUF、沒有圖片的序列：rope 的 cos / sin 表（每個序列一次，10 個 attention 層的 prep 與 attention 共用）
-    for (int i = 0; i < nq && P->gg; i++)
+    for (int i = 0; i < nq && P->gg && !ms; i++)
         if (!q[i].S->nimg) KO(kops_rope_tab(s, q[i].n, P->posv + q[i].g0, P->rt + (size_t)q[i].r0 * 64));
     if (!act(E, T, P->ple_e, E_D, P->qa, &a) || !gemm(E, &a, &P->ple_key, P->ple_k, E_HCD, KPF_GM_STORE, NULL) ||
         !gemm(E, &a, &P->ple_val, P->ple_v, E_D, KPF_GM_STORE, NULL))
@@ -542,7 +601,8 @@ static bool encode(eng *E, pf_sq *q, int nq, int T) {
             pending = false;
             // PLE over T（同 kops_ple，逐位元相同），每個序列用自己的 conv 狀態，在段中檢查點切開（切不切逐位元相同），
             // 切點之後的 conv 狀態寫到 mid_st。cn 的暫存借 qkv（E_QKV = E_HCD，DeltaNet 還沒用到）
-            for (int i = 0; i < nq; i++) {
+            if (ms) KF(kpf_ms_ple(s, &mt, P->h, P->ple_k, P->ple_v, E->ple_nk, E->ple_nq, E->ple_nc, E->ple_cw, P->qkv));
+            for (int i = 0; i < nq && !ms; i++) {
                 const size_t r = (size_t)q[i].r0;
                 for (int k = 0, a0 = 0; k <= q[i].nmid; k++) {
                     const int a1 = k < q[i].nmid ? q[i].mid[k] : q[i].n;
@@ -569,6 +629,7 @@ static bool encode(eng *E, pf_sq *q, int nq, int T) {
             kpf_q4_qa_view(P->qa, T, E_Z, &a);
             if (one) a.q2 = NULL;
             kpf_gdn_seq gq[E_BMAX];
+            int nmax = 0;
             for (int i = 0; i < nq; i++) {
                 const size_t r = (size_t)q[i].r0;
                 eng_slot *S = q[i].S;
@@ -581,9 +642,15 @@ static bool encode(eng *E, pf_sq *q, int nq, int T) {
                 }
                 gq[i] = (kpf_gdn_seq){q[i].n, P->qkv + r * E_QKV, P->ab + r * 2 * E_VH, P->ab + r * 2 * E_VH + E_VH, P->z + r * E_Z,
                                       S->conv + (size_t)li * 3 * E_QKV, S->S + (size_t)li * E_VH * 128 * 128, P->gy + r * E_Z, sn,
-                                      {(int8_t *)a.q1 + r * E_Z, one ? NULL : (int8_t *)a.q2 + r * E_Z, (float *)a.sc + r * (E_Z / 64) * 2}};
+                                      {(int8_t *)a.q1 + r * E_Z, one ? NULL : (int8_t *)a.q2 + r * E_Z, (float *)a.sc + r * (E_Z / 64) * 2},
+                                      P->o_nf ? P->nf + i : NULL};
+                if (q[i].n > nmax) nmax = q[i].n;
             }
-            KF(kpf_gdn(s, nq, gq, 2 * E_VH, W->conv, W->aneg, W->dtb, W->nrm, P->gg ? KPF_GDN_QNR : 0)); // GGUF：qo 不 FWHT（out_proj 原始基底）
+            // SALMON_PF_GDN：分段版的環借用 gy（都有 qo 時 kpf_gdn 不讀不寫 gy）
+            const int gf = P->gg ? KPF_GDN_QNR : 0; // GGUF：qo 不 FWHT（out_proj 原始基底）
+            if (P->o_gdn >= nq && nq <= 2 && nmax >= PF_GDN_SPT && kpf_gdn_sp_bytes(P->o_gdn) <= (size_t)P->tmax * E_Z * 4)
+                KF(kpf_gdn_sp(s, nq, gq, 2 * E_VH, W->conv, W->aneg, W->dtb, W->nrm, gf, P->gy, P->o_gdn));
+            else KF(kpf_gdn(s, nq, gq, 2 * E_VH, W->conv, W->aneg, W->dtb, W->nrm, gf));
             if (!gemm(E, &a, &L->out, P->out, E_D, KPF_GM_STORE, NULL)) return false;
             li++;
         } else {
@@ -591,14 +658,18 @@ static bool encode(eng *E, pf_sq *q, int nq, int T) {
             // q8_test exp-qg 實測 gemm + prep + qsa 每個 T 都快 3–5%）。有圖片時 vision 的 prep 只吃 FP32
             bool qh = P->gg;
             for (int i = 0; i < nq && qh; i++) qh = !q[i].S->nimg;
-            if (!gemm(E, &a, &L->q, P->qg, E_QG, qh ? KPF_GM_F16 : KPF_GM_STORE, NULL) || !gemm(E, &a, &L->k, P->kk, 512, KPF_GM_STORE, NULL) ||
-                !gemm(E, &a, &L->v, P->vv, 512, KPF_GM_STORE, NULL))
+            if (!gemm(E, &a, &L->q, P->qg, E_QG, qh ? KPF_GM_F16 : KPF_GM_STORE, NULL) ||
+                !gemm2(E, &a, &L->k, P->kk, &L->v, P->vv, 512))
                 return false;
             if (P->gg) KF(kpf_bf_gemm(s, T, E_D, P->x, E_D, W->idx.p, E_IQK, P->iqk, E_IQK)); // GGUF：indexer BF16 [q 512 | k 128]，吃 FP32 的 x
             else if (!gemm(E, &a, &L->idx, P->iqk, E_IQK, KPF_GM_STORE, NULL)) return false;
             // 每個序列：prep 一次 n 個（位置 posv[g0] …），選取 + attention（kpf_q4_qsa：輸出 FWHT-128 之後直接量化成 o_proj 的 activation，
             // 寫在 qa 的第 r0 … 列）
-            for (int i = 0; i < nq; i++) {
+            if (ms) { // 沒有圖片：qh 一定是 true
+                KF(kpf_ms_prep(s, &mt, ai, P->kk, P->vv, P->iqk, W->kn, W->iqn, W->ikn, P->iq, P->rt));
+                KF(kpf_ms_qsa(s, &mt, ai, W->qn, P->iq, P->qg, E->smax, P->tmax, P->qsa, P->qa, &a, P->rt, one));
+            }
+            for (int i = 0; i < nq && !ms; i++) {
                 const kops_kv *kv = &q[i].S->kvl[ai];
                 const size_t r = (size_t)q[i].r0;
                 if (q[i].S->nimg) // vision：rope 位置照 slot 的位置表
@@ -641,7 +712,7 @@ static bool encode(eng *E, pf_sq *q, int nq, int T) {
         if (P->gg && !one && (L->sg.sh ? T > PF_SHGU_PK : T >= PF_SHGU)) KF(kpf_q8_shared_gu(s, &a, L->sg.w, L->su.w, T, E_D, E_FF, P->mw, P->qa2, &a3));
         else {
             const kpf_q4a *ag = one ? &a1 : &a;
-            if (!gemm(E, ag, &L->sg, P->shg, E_FF, KPF_GM_STORE, NULL) || !gemm(E, ag, &L->su, P->shu, E_FF, KPF_GM_STORE, NULL)) return false;
+            if (!gemm2(E, ag, &L->sg, P->shg, &L->su, P->shu, E_FF)) return false;
             // silu(g)·u → FWHT-128 → 量化（同 kops_silu_mul_fwht + kpf_q4_qa）；GGUF：不 FWHT（shared down 原始基底），
             // shg、shu 之後不再讀：讀完從 L2 丟掉（不寫回 DRAM）
             if (P->gg) KF(kpf_q8_qa_silu_dc1(s, T, E_FF, P->shg, P->shu, E_FF, P->qa2, &a3, one));
@@ -653,7 +724,14 @@ static bool encode(eng *E, pf_sq *q, int nq, int T) {
     }
     if (P->hqon) KF(kpf_bf_q2h(s, (long)T * E_HCD, P->hq, P->hs, P->h)); // h-i16：MTP、非有限值、mixer 用 FP32 的 h
     if (!pf_mtp(E, q, nq, ji)) return false;
-    for (int i = 0; i < nq; i++) { // 非有限值：各序列的狀態（S、conv、PLE 的 conv 狀態連續放）與殘差流 h 的那幾列
+    if (P->o_nf) { // S、conv 在 kpf_gdn 裡檢查過（gq[i].nf）；其餘與位置更新所有序列一次 launch
+        static_assert((int)ENG_TAIL_HCD == (int)E_HCD, "eng_nf.h 的常數");
+        eng_tailseq ts[E_BMAX];
+        for (int i = 0; i < nq; i++) ts[i] = (eng_tailseq){q[i].S->plest, q[i].S->pos_d, P->nf + i, q[i].r0, q[i].n};
+        for (int i = 0; i < nq; i += ENG_TAIL_NQ) // 預設的 E_BMAX（72）就是一次
+            EK(eng_pf_tail(s, nq - i < ENG_TAIL_NQ ? nq - i : ENG_TAIL_NQ, ts + i, P->h, P->hqon ? P->hs : NULL));
+    }
+    for (int i = 0; i < nq && !P->o_nf; i++) { // 非有限值：各序列的狀態（S、conv、PLE 的 conv 狀態連續放）與殘差流 h 的那幾列
         EK(eng_nf_scan(s, q[i].S->S, E_S_ELEMS, P->nf + i));                         // S
         EK(eng_nf_scan(s, q[i].S->conv, E_CONV_FLOATS + E_PLEST_FLOATS, P->nf + i)); // conv、PLE 的 conv 狀態
         EK(eng_nf_scan(s, P->h + (size_t)q[i].r0 * E_HCD, (size_t)q[i].n * E_HCD, P->nf + i));

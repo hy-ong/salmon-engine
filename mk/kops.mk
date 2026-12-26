@@ -1,7 +1,7 @@
 # kops：decode 用的非 matvec kernel（src/cuda/kops/）與測試（tests/kops/）。由 Makefile 引入。
 KOPS_NVX ?=
 KOPS_CU  := $(wildcard src/cuda/kops/*.cu)
-KOPS_HDR := $(wildcard src/cuda/kops/*.h) $(wildcard src/cuda/kops/*.cuh) src/cuda/kq/kq.h src/cuda/kq/kq_qact.cuh # common.cuh 引入 kq_qact.cuh（producer 的量化）
+KOPS_HDR := $(wildcard src/cuda/kops/*.h) $(wildcard src/cuda/kops/*.cuh) src/cuda/kq/kq.h src/cuda/kq/kq_qact.cuh src/cuda/kq/pdl_early.cuh # common.cuh 引入 kq_qact.cuh（producer 的量化）
 KOPS_OBJ := $(patsubst src/cuda/kops/%.cu,$(BUILD)/obj/kops/%.o,$(KOPS_CU)) $(BUILD)/obj/kops/ple_cpu.o
 KOPS_LIB := $(BUILD)/libkops.a
 

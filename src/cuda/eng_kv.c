@@ -22,6 +22,8 @@ struct eng_kvpool {
     int npg;            // 頁數（配置著的 chunk 合計）
     uint64_t *addr;     // [ncap·E_KV_CHUNK] 裝置位址（第 c 個 chunk = 頁 c·E_KV_CHUNK …）
     int32_t *ref;       // [ncap·E_KV_CHUNK] refcount（0 = 空）
+    int32_t *held;      // [ncap·E_KV_CHUNK] 其中 eng_kv_hold 的
+    int nheld;          // held 的合計
     sm_dbuf *ch;        // [ncap] chunk（dev = NULL：放回了）
     uint32_t *chfree;   // [ncap] 空頁（位元 k = 第 k 頁）
     int *chown;         // [ncap] 正在從這個 chunk 配頁的 slot（−1 = 沒有）
@@ -41,7 +43,7 @@ void eng_kv_close(eng *E) {
     eng_kvpool *P = E->kvp;
     if (!P) return;
     for (int c = 0; c < P->nch; c++) sm_dbuf_free(E->g, &P->ch[c]);
-    free(P->addr); free(P->ref); free(P->ch); free(P->chfree); free(P->chown);
+    free(P->addr); free(P->ref); free(P->held); free(P->ch); free(P->chfree); free(P->chown);
     free(P);
     E->kvp = NULL;
 }
@@ -64,14 +66,16 @@ static int grow(eng *E) {
         if (ad) P->addr = ad;
         int32_t *rf = realloc(P->ref, sizeof *rf * (size_t)n * E_KV_CHUNK);
         if (rf) P->ref = rf;
-        if (!ch || !cf || !co || !ad || !rf) { fail("KV 頁池：記憶體不夠"); return -1; }
+        int32_t *hd = realloc(P->held, sizeof *hd * (size_t)n * E_KV_CHUNK);
+        if (hd) P->held = hd;
+        if (!ch || !cf || !co || !ad || !rf || !hd) { fail("KV 頁池：記憶體不夠"); return -1; }
         P->ncap = n;
     }
     if (c == P->nch) { memset(&P->ch[c], 0, sizeof P->ch[c]); P->nch++; }
     if (!sm_dbuf_new(E->g, P->pb * E_KV_CHUNK, &P->ch[c])) { fail("KV 頁池 +%.0f MB：%s", P->pb * E_KV_CHUNK / 1e6, sm_gpu_error()); return -1; }
     for (int k = 0; k < E_KV_CHUNK; k++) {
         P->addr[c * E_KV_CHUNK + k] = (uint64_t)(uintptr_t)((char *)P->ch[c].dev + (size_t)k * P->pb);
-        P->ref[c * E_KV_CHUNK + k] = 0;
+        P->ref[c * E_KV_CHUNK + k] = P->held[c * E_KV_CHUNK + k] = 0;
     }
     P->chfree[c] = CH_ALL;
     P->chown[c] = -1;
@@ -233,12 +237,37 @@ void eng_kv_drop(eng *E, eng_slot *s, int keep) {
     cudaStreamSynchronize(E->s);
     eng_kv_gc(E);
 }
-// s 佔的 KV（共用的頁依 refcount 分攤；s 正在用的 chunk 裡還空著的頁也算 s 的）
+// s 佔的 KV（共用的頁由用它的 slot 平分，背景寫檔留住的（held）不算一份；s 正在用的 chunk 裡還空著的頁也算 s 的）
 size_t eng_kv_bytes(const eng_slot *s) {
     double b = 0;
-    for (int i = 0; i < s->npg; i++) b += (double)s->kvp->pb / s->kvp->ref[s->pg[i]];
+    for (int i = 0; i < s->npg; i++) b += (double)s->kvp->pb / (s->kvp->ref[s->pg[i]] - s->kvp->held[s->pg[i]]);
     if (s->pg && s->kch >= 0) b += (double)s->kvp->pb * __builtin_popcount(s->kvp->chfree[s->kch]);
     return (size_t)b + s->ptb.size;
 }
 // 第 i 頁的裝置位址（SSD 快取逐頁讀寫用；i < s->npg）
 void *eng_kv_page(const eng *E, const eng_slot *s, int i) { return (void *)(uintptr_t)E->kvp->addr[s->pg[i]]; }
+
+void eng_kv_hold(eng *E, const eng_slot *s, int np, int32_t *pgi, uint64_t *addr) {
+    eng_kvpool *P = E->kvp;
+    for (int i = 0; i < np; i++) {
+        pgi[i] = s->pg[i];
+        addr[i] = P->addr[pgi[i]];
+        P->ref[pgi[i]]++;
+        P->held[pgi[i]]++;
+    }
+    P->nheld += np;
+}
+void eng_kv_unhold(eng *E, const int32_t *pgi, int np) {
+    for (int i = 0; i < np; i++) {
+        E->kvp->held[pgi[i]]--;
+        pg_put(E, pgi[i]);
+    }
+    E->kvp->nheld -= np;
+}
+size_t eng_kv_held(const eng *E) {
+    const eng_kvpool *P = E->kvp;
+    size_t b = 0;
+    for (int c = 0; P->nheld && c < P->nch; c++)
+        for (int i = c * E_KV_CHUNK; P->ch[c].dev && i < (c + 1) * E_KV_CHUNK; i++) if (P->held[i] && P->held[i] == P->ref[i]) b += P->pb;
+    return b;
+}

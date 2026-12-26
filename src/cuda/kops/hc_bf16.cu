@@ -193,7 +193,7 @@ __global__ void __launch_bounds__(NT) k_hcb_nd(const float *__restrict__ h, cons
 template <int NB>
 __global__ void __launch_bounds__(NT) k_hcb_up(float *__restrict__ h, const float *__restrict__ out, const float *__restrict__ inj,
                                                const float *__restrict__ norm, const uint16_t *__restrict__ Wu, float *__restrict__ inj_out,
-                                               float *__restrict__ x, kops_qx xq) {
+                                               float *__restrict__ x, kops_qx xq, bool ed) {
     __shared__ __align__(16) float ds[NB][LR];
     __shared__ float hns[NB][HC][BI], ms[NB][HC][BI];
     __shared__ int last;
@@ -201,8 +201,7 @@ __global__ void __launch_bounds__(NT) k_hcb_up(float *__restrict__ h, const floa
     const int s = wi >> 1, ii = (wi & 1) * 8 + (lane & 7), i = b * BI + ii;
     W64 w;
     ldw64(Wu + (size_t)(s * D + i) * LR, sub, w);
-    gdep_wait();
-    // B 不提早放行下一個 kernel：x / xq 由最後到的 block 寫完（同 hc_fused.cu 的 k_hcf_up）
+    gdep_wait_go(ed); // 預設不提早放行（同 hc_fused.cu 的 k_hcf_up）
 #pragma unroll
     for (int t = 0; t < NB; t++) { // 一個執行緒一列 r = tid
         float a = g_part[(size_t)t * NR + tid];
@@ -362,7 +361,7 @@ __global__ void __launch_bounds__(LR) k_hcb_mid(float *__restrict__ inj_out) {
 }
 template <int TC>
 __global__ void __launch_bounds__(NT, 2) k_hcb_upb(int nb, int tg, const float *__restrict__ h, const float *__restrict__ norm,
-                                                   const uint16_t *__restrict__ Wu, float *__restrict__ x, kops_qx xq) {
+                                                   const uint16_t *__restrict__ Wu, float *__restrict__ x, kops_qx xq, bool ed) {
     constexpr int PF = TC * 64 / NT;
     constexpr int TS = (TC + 3) / 4; // 每個子段 lane 收尾幾個 token（token t 由 sub = t % 4 的 lane 做 σ 與 hn）
     __shared__ __align__(16) float ds[TC][LR];
@@ -373,7 +372,7 @@ __global__ void __launch_bounds__(NT, 2) k_hcb_upb(int nb, int tg, const float *
     const int tb = blockIdx.y * tg, te = min(nb, tb + tg);
     W64 w;
     ldw64(Wu + (size_t)(s * D + i) * LR, sub, w);
-    gdep_wait();
+    gdep_wait_go(ed);
     const float nrm = norm[s * D + i];
     float4 pf[PF];
     float hp[TS], rp[TS]; // 這個 lane 收尾的 token（t = 4j + sub）的 h' 與 rstd
@@ -439,7 +438,7 @@ extern "C" int kops_hcb(kops_stream s, int nb, float *h, const float *out, const
         auto ab = [&](auto kn, auto ku) {
             int e = launch(s, dim3(NG, HC), dim3(NT), 0, kn, (const float *)h, out, inj, norm, down, inject);
             if (e) return e;
-            return launch(s, dim3(D / BI), dim3(NT), 0, ku, h, out, inj, norm, up, io, x, qx_arg(xq));
+            return launch(s, dim3(D / BI), dim3(NT), 0, ku, h, out, inj, norm, up, io, x, qx_arg(xq), early(PDLE_HC));
         };
         static_assert(NBS == 2, "NBS");
         return nb == 1 ? ab(k_hcb_nd<1>, k_hcb_up<1>) : ab(k_hcb_nd<2>, k_hcb_up<2>);
@@ -452,7 +451,7 @@ extern "C" int kops_hcb(kops_stream s, int nb, float *h, const float *out, const
         if (e) return e;
         e = launch(s, dim3(nb), dim3(LR), 0, k_hcb_mid, io);
         if (e) return e;
-        return launch(s, dim3(D / BI, ng), dim3(NT), 0, ku, nb, tg, (const float *)h, norm, up, x, qx_arg(xq));
+        return launch(s, dim3(D / BI, ng), dim3(NT), 0, ku, nb, tg, (const float *)h, norm, up, x, qx_arg(xq), early(PDLE_HC));
     };
     return nb <= 4 ? pdmu(k_hcb_dn<4>, k_hcb_upb<4>) : pdmu(k_hcb_dn<8>, k_hcb_upb<8>);
 }

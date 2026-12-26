@@ -308,6 +308,21 @@ struct PkArgs {
     const float *g;
     int T, K, N, ldy, gm;
 };
+// PR（一對）：兩個同形狀的權重（N、K 相同）吃同一份 activation、一次 launch（k_v2 / k_o1 的 PR；kpf_q8pk_gemm2）。N tile 的編號接在一起：
+// 前 N / 128 個是 pk → y，後 N / 128 個是 pk2 → y2。每個 tile 的計算不變，只是常駐 CTA 分到的 tile 變成兩倍（尾波較滿）
+template <class A> struct Pair : A {
+    const uint8_t *pk2;
+    float *y2;
+};
+template <class A, bool PR> using ArgOf = std::conditional_t<PR, Pair<A>, A>;
+// tile 起點 n0 → 這個 tile 的權重；PR 時 n0 改成在自己那個權重裡的位置
+template <bool PR, class A> __device__ __forceinline__ const uint8_t *tile_w(const A &a, int ns, int &n0, float *&y) {
+    const uint8_t *pk = a.pk;
+    y = a.y;
+    if constexpr (PR)
+        if (n0 >= a.N) n0 -= a.N, pk = a.pk2, y = a.y2;
+    return pk + (size_t)(n0 / PB) * ns * WT;
+}
 // CW 個計算 warp（warp tile 16·MW token × 8·NW 列；WN = 128 / (8·NW) 個 warp 排列方向、WM = CW / WN 個 token 方向）
 // ＋ 1 個搬運 warpgroup（4 warp，只有第一個 warp 的 lane 0 發 TMA）。setmaxnreg：搬運降到 V2_RP、計算升到 rc<CW>()。
 // （17 個 warp 時 ptxas 依 640 thread 配暫存器：上限 96、會 spill → 用整個 warpgroup 搬運＋setmaxnreg）
@@ -325,10 +340,11 @@ __device__ __forceinline__ void v2_release(uint64_t *b, int lane) {
     __syncwarp();
     if (lane == 0) mb_arrive(b);
 }
-template <int MODE, int NS, int CW, int MW, int NW, int G = 0, int PF = 0, bool ER = false>
-__global__ void __launch_bounds__(32 * CW + 128, 1) k_v2(const __grid_constant__ PkArgs a) {
+template <int MODE, int NS, int CW, int MW, int NW, int G = 0, int PF = 0, bool ER = false, bool PR = false>
+__global__ void __launch_bounds__(32 * CW + 128, 1) k_v2(const __grid_constant__ ArgOf<PkArgs, PR> a) {
     constexpr int WN = 128 / (8 * NW), WM = CW / WN;
     static_assert(WM * WN == CW && WM * 16 * MW == PB, "warp 排法");
+    static_assert(!PR || PF == 0, "一對的版本沒有權重預讀");
     extern __shared__ uint8_t smraw[];
     uint8_t *sm = smraw + ((1024 - (sa32(smraw) & 1023)) & 1023);
     uint64_t *fB = (uint64_t *)(sm + NS * V2_STG), *eB = fB + NS;
@@ -338,7 +354,7 @@ __global__ void __launch_bounds__(32 * CW + 128, 1) k_v2(const __grid_constant__
         asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
     }
     __syncthreads();
-    const int nM = (a.T + PB - 1) / PB, nN = a.N / PB, ns = a.K / 64, ntile = nM * nN;
+    const int nM = (a.T + PB - 1) / PB, nN = a.N / PB * (PR ? 2 : 1), ns = a.K / 64, ntile = nM * nN;
     if (warp >= CW) { // ---- 搬運
 #if defined(__CUDA_ARCH_SPECIFIC__) || defined(__CUDA_ARCH_FAMILY_SPECIFIC__)
         asm volatile("setmaxnreg.dec.sync.aligned.u32 %0;\n" ::"n"(V2_RP));
@@ -363,7 +379,8 @@ __global__ void __launch_bounds__(32 * CW + 128, 1) k_v2(const __grid_constant__
         for (int w = blockIdx.x; w < ntile; w += gridDim.x) {
             int m0, n0;
             tmap(w, nM, nN, m0, n0, a.gm);
-            const uint8_t *ws = a.pk + (size_t)(n0 / PB) * ns * WT;
+            float *y;
+            const uint8_t *ws = tile_w<PR>(a, ns, n0, y);
             for (int j = 0; j < ns; j++, s++) {
                 const int st = s % NS;
                 if constexpr (PF > 0) padv();
@@ -407,7 +424,9 @@ __global__ void __launch_bounds__(32 * CW + 128, 1) k_v2(const __grid_constant__
                 v2_release(eB + st, lane);
             }
         }
-        epi<MODE, MW, NW>(acc, m0, n0, a.T, a.y, a.ldy, a.g, wm, wn, lane);
+        float *y;
+        tile_w<PR>(a, ns, n0, y);
+        epi<MODE, MW, NW>(acc, m0, n0, a.T, y, a.ldy, a.g, wm, wn, lane);
     }
 }
 
@@ -470,10 +489,11 @@ struct PkArgs1 {
 };
 // setmaxnreg：搬運降到 V2_RP、計算升到 v2_rc<CW>()；總量要在 launch 時的暫存器池內（v2_pool 假設每 thread 配到 (65536 / thread 數) 取 8 的倍數，
 // 啟動時用 cudaFuncGetAttributes 核對 numRegs，不符就不 launch：setmaxnreg.inc 拿不到暫存器會永遠等）
-template <int MODE, int NS, int CW, int MW, int NW, int PF>
-__global__ void __launch_bounds__(32 * CW + 128, 1) k_o1(const __grid_constant__ PkArgs1 a) {
+template <int MODE, int NS, int CW, int MW, int NW, int PF, bool PR = false>
+__global__ void __launch_bounds__(32 * CW + 128, 1) k_o1(const __grid_constant__ ArgOf<PkArgs1, PR> a) {
     constexpr int WN = 128 / (8 * NW), WM = CW / WN;
     static_assert(WM * WN == CW && WM * 16 * MW == PB, "warp 排法");
+    static_assert(!PR || PF == 0, "一對的版本沒有權重預讀");
     static_assert(32 * CW * v2_rc<CW>() + 128 * V2_RP <= v2_pool<CW>(), "setmaxnreg 總量超過暫存器池");
     static_assert(NS >= 2, "環至少兩級（搬運端要能領先一步）");
     extern __shared__ uint8_t smraw[];
@@ -485,7 +505,7 @@ __global__ void __launch_bounds__(32 * CW + 128, 1) k_o1(const __grid_constant__
         asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
     }
     __syncthreads();
-    const int nM = (a.T + PB - 1) / PB, nN = a.N / PB, ns = a.K / 64, ntile = nM * nN;
+    const int nM = (a.T + PB - 1) / PB, nN = a.N / PB * (PR ? 2 : 1), ns = a.K / 64, ntile = nM * nN;
     if (warp >= CW) { // ---- 搬運
 #if defined(__CUDA_ARCH_SPECIFIC__) || defined(__CUDA_ARCH_FAMILY_SPECIFIC__)
         asm volatile("setmaxnreg.dec.sync.aligned.u32 %0;\n" ::"n"(V2_RP));
@@ -509,7 +529,8 @@ __global__ void __launch_bounds__(32 * CW + 128, 1) k_o1(const __grid_constant__
         for (int w = blockIdx.x; w < ntile; w += gridDim.x) {
             int m0, n0;
             tmap(w, nM, nN, m0, n0, a.gm);
-            const uint8_t *ws = a.pk + (size_t)(n0 / PB) * ns * WT;
+            float *y;
+            const uint8_t *ws = tile_w<PR>(a, ns, n0, y);
             for (int j = 0; j < ns; j++, s++) {
                 const int st = s % NS;
                 if constexpr (PF > 0) padv();
@@ -544,7 +565,9 @@ __global__ void __launch_bounds__(32 * CW + 128, 1) k_o1(const __grid_constant__
             step1<MW, NW>(d, d + V2_A, (j & 1) * 8, d + V2_A + V2_SC, d + V2_A + V2_SC + WPL, wm, wn, lane, acc);
             v2_release(eB + st, lane); // ldmatrix 讀完的 stage 還給 TMA：先 fence.proxy.async.shared::cta
         }
-        epi<MODE, MW, NW>(acc, m0, n0, a.T, a.y, a.ldy, a.g, wm, wn, lane);
+        float *y;
+        tile_w<PR>(a, ns, n0, y);
+        epi<MODE, MW, NW>(acc, m0, n0, a.T, y, a.ldy, a.g, wm, wn, lane);
     }
 }
 
@@ -592,16 +615,17 @@ template <int MODE> static int go_v1(cudaStream_t st, const kpf_q4a *a, const vo
     k_v1<MODE><<<nt, V1_NT, V1_SMEM, st>>>(a->q1, a->q2, (const float2 *)a->sc, a->T, a->K, (const uint8_t *)pk, N, y, ldy, g);
     return (int)cudaGetLastError();
 }
-template <int MODE, int NS, int CW, int MW, int NW, int G = 0, int PF = 0, bool ER = false> static int go_v2(cudaStream_t st, const kpf_q4a *a, const void *pk, int N, float *y, int ldy, const float *g) {
+template <int MODE, int NS, int CW, int MW, int NW, int G = 0, int PF = 0, bool ER = false, bool PR = false>
+static int go_v2(cudaStream_t st, const kpf_q4a *a, const void *pk, int N, float *y, int ldy, const float *g, const void *pk2 = nullptr, float *y2 = nullptr) {
     constexpr int smem = v2_smem<NS>();
     static_assert(smem <= 101376, "smem");
     static bool init = false;
     if (!init) {
-        const cudaError_t e = cudaFuncSetAttribute(k_v2<MODE, NS, CW, MW, NW, G, PF, ER>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
+        const cudaError_t e = cudaFuncSetAttribute(k_v2<MODE, NS, CW, MW, NW, G, PF, ER, PR>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
         if (e != cudaSuccess) return (int)e;
         init = true;
     }
-    PkArgs p;
+    ArgOf<PkArgs, PR> p;
     memset(&p, 0, sizeof p);
     const int T = a->T, K = a->K;
     if (!tmap8(&p.ta1, a->q1, K, T, K, 64, PB, CU_TENSOR_MAP_SWIZZLE_64B) || !tmap8(&p.ta2, a->q2, K, T, K, 64, PB, CU_TENSOR_MAP_SWIZZLE_64B) ||
@@ -611,32 +635,34 @@ template <int MODE, int NS, int CW, int MW, int NW, int G = 0, int PF = 0, bool 
     static int gme = -1;
     if (gme < 0) gme = getenv("KPF_PK_GM") ? atoi(getenv("KPF_PK_GM")) : 0; // 實驗用
     p.gm = gme > 0 ? gme : GMP;
-    const int nt = (T + PB - 1) / PB * (N / PB), grid = nt < nsm() ? nt : nsm();
-    k_v2<MODE, NS, CW, MW, NW, G, PF, ER><<<grid, 32 * CW + 128, smem, st>>>(p);
+    if constexpr (PR) p.pk2 = (const uint8_t *)pk2, p.y2 = y2;
+    const int nt = (T + PB - 1) / PB * (N / PB) * (PR ? 2 : 1), grid = nt < nsm() ? nt : nsm();
+    k_v2<MODE, NS, CW, MW, NW, G, PF, ER, PR><<<grid, 32 * CW + 128, smem, st>>>(p);
     return (int)cudaGetLastError();
 }
-template <int MODE, int NS, int CW, int MW, int NW, int PF>
-static int go_o1(cudaStream_t st, const kpf_q4a *a, const void *pk, int N, float *y, int ldy, const float *g) {
+template <int MODE, int NS, int CW, int MW, int NW, int PF, bool PR = false>
+static int go_o1(cudaStream_t st, const kpf_q4a *a, const void *pk, int N, float *y, int ldy, const float *g, const void *pk2 = nullptr, float *y2 = nullptr) {
     constexpr int smem = o1_smem<NS>();
     static_assert(smem <= 101376, "smem");
     static bool init = false;
     static int ec = 0; // 第一次的檢查結果（cudaError 或 KPF_EARG）
     if (!init) {
         init = true;
-        cudaError_t e = cudaFuncSetAttribute(k_o1<MODE, NS, CW, MW, NW, PF>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
+        cudaError_t e = cudaFuncSetAttribute(k_o1<MODE, NS, CW, MW, NW, PF, PR>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
         cudaFuncAttributes fa;
-        if (e == cudaSuccess) e = cudaFuncGetAttributes(&fa, k_o1<MODE, NS, CW, MW, NW, PF>);
+        if (e == cudaSuccess) e = cudaFuncGetAttributes(&fa, k_o1<MODE, NS, CW, MW, NW, PF, PR>);
         ec = e != cudaSuccess ? (int)e : fa.numRegs * (32 * CW + 128) == v2_pool<CW>() ? 0 : KPF_EARG; // setmaxnreg 的池（見 k_o1）
     }
     if (ec) return ec;
-    PkArgs1 p;
+    ArgOf<PkArgs1, PR> p;
     memset(&p, 0, sizeof p);
     const int T = a->T, K = a->K;
     if (!tmap8(&p.ta, a->q1, K, T, K, 64, PB, CU_TENSOR_MAP_SWIZZLE_64B) || !tmap8(&p.tsc, a->sc, K / 8, T, K / 8, 16, PB, CU_TENSOR_MAP_SWIZZLE_NONE))
         return KPF_EARG;
     p.pk = (const uint8_t *)pk, p.y = y, p.g = g, p.T = T, p.K = K, p.N = N, p.ldy = ldy, p.gm = GMP;
-    const int nt = (T + PB - 1) / PB * (N / PB), grid = nt < nsm() ? nt : nsm();
-    k_o1<MODE, NS, CW, MW, NW, PF><<<grid, 32 * CW + 128, smem, st>>>(p);
+    if constexpr (PR) p.pk2 = (const uint8_t *)pk2, p.y2 = y2;
+    const int nt = (T + PB - 1) / PB * (N / PB) * (PR ? 2 : 1), grid = nt < nsm() ? nt : nsm();
+    k_o1<MODE, NS, CW, MW, NW, PF, PR><<<grid, 32 * CW + 128, smem, st>>>(p);
     return (int)cudaGetLastError();
 }
 template <int MODE> static int go(cudaStream_t st, const kpf_q4a *a, const void *pk, int N, float *y, int ldy, const float *g, int v) {
@@ -699,4 +725,14 @@ extern "C" int kpf_q8pk_gemm(kpf_stream s, const kpf_q4a *a, const void *pk, int
     case KPF_GM_F16: return kq8p::go<KPF_GM_F16>(st, a, pk, N, y, ldy, g, variant);
     default: return KPF_EARG;
     }
+}
+// 兩個同形狀的權重一次 launch（STORE；結果與各自 kpf_q8pk_gemm 逐位元相同）。自動路徑同 variant 0 的無預讀版（v3 / 13）：
+// 用在 N·K < 8192 × 2048 的一對（attention 的 k + v、shared expert 的 gate + up）
+extern "C" int kpf_q8pk_gemm2(kpf_stream s, const kpf_q4a *a, const void *pk1, const void *pk2, int N, float *y1, float *y2, int ldy) {
+    if (!a || a->T < 1 || a->K < 128 || a->K % 128 || N < kq8p::PB || N % kq8p::PB || ldy < N || ldy % 2 || (((uintptr_t)y1 | (uintptr_t)y2) & 7) ||
+        !pk1 || !pk2 || (((uintptr_t)pk1 | (uintptr_t)pk2) & 15) || (((uintptr_t)a->q1 | (uintptr_t)a->q2 | (uintptr_t)a->sc) & 15))
+        return KPF_EARG;
+    const cudaStream_t st = (cudaStream_t)s;
+    if (!a->q2) return kq8p::go_o1<KPF_GM_STORE, 5, 8, 4, 4, 0, true>(st, a, pk1, N, y1, ldy, nullptr, pk2, y2);
+    return kq8p::go_v2<KPF_GM_STORE, 3, 8, 4, 4, 0, 0, false, true>(st, a, pk1, N, y1, ldy, nullptr, pk2, y2);
 }

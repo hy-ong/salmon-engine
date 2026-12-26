@@ -3,7 +3,7 @@
 
 用法：python3 tests/serve_vis/e2e.py URL
   /status 的 vision.available = true：單圖、多圖、圖文交錯、兩種 API、串流／非串流、count_tokens、多輪對話的快取、
-    各種錯誤輸入的狀態碼與訊息、純文字與帶圖請求並發。
+    各種錯誤輸入的狀態碼與訊息、純文字與帶圖請求並發、長的純文字生成途中送圖。
   false（模型目錄沒有 vision 權重）：帶圖的請求回 400 與說明、/v1/models 只有 text。
 問題都能客觀判斷（圖中的數字、顏色、形狀、方向）；temperature 0、不思考。每項印 ok / FAIL，最後一行是 FAIL 數（exit 1 = 有 FAIL）。
 """
@@ -11,10 +11,13 @@
 import base64
 import json
 import os
+import struct
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
+import zlib
 
 U = sys.argv[1].rstrip("/")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -260,6 +263,44 @@ img_ok = all(res[f"i{i}"][0] == 200 and "7392" in res[f"i{i}"][1] for i in range
     res[f"j{i}"][0] == 200 and has(res[f"j{i}"][1], "left") for i in range(2))
 check("concurrent text + image requests: text answers equal the solo run", txt_ok, f"solo {solo!r} got {[res[f't{i}'][1] for i in range(4)]}")
 check("concurrent text + image requests: image answers correct", img_ok, f"{[(k, v[0], v[1][:40]) for k, v in res.items() if k[0] != 't']}")
+
+# ---- 只有一個長的純文字生成在單獨跑時送圖：圖要在途中編完、先回答（以前要等文字整個生成完）
+def noise_png(w, h):  # 每次都不同（embedding 快取不會命中），1024 個 token：要分很多段編碼
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    rows = b"".join(b"\0" + os.urandom(w * 3) for _ in range(h))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows, 1)) + chunk(b"IEND", b"")
+
+
+started = threading.Event()
+long_res = {}
+
+
+def long_text():
+    body = {"model": "m", "max_tokens": 3000, "temperature": 0, "stream": True, "thinking": {"type": "disabled"},
+            "messages": [{"role": "user", "content": "Count from 1 to 2000, one number per line, without skipping any."}]}
+    req = urllib.request.Request(U + "/v1/messages", data=json.dumps(body).encode(), headers={"content-type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            for line in r:
+                if b"content_block_delta" in line:
+                    started.set()
+                elif line.startswith(b"data: ") and b'"message_delta"' in line:
+                    long_res["usage"] = json.loads(line[6:])["usage"]
+    finally:
+        long_res["end"] = time.monotonic()
+        started.set()
+
+
+th = threading.Thread(target=long_text)
+th.start()
+started.wait()
+t_send = time.monotonic()
+s8, t8, _, raw = anth([anth_img("noise.png", base64.b64encode(noise_png(1024, 1024)).decode()), T("Is this a photo of a cat? Answer yes or no.")], max_tokens=8)
+t_img = time.monotonic()
+th.join()
+check(f"image sent during a long solo generation is answered before it ends (image {t_img - t_send:.1f} s, text ran {long_res['end'] - t_send:.1f} s longer)",
+      s8 == 200 and long_res.get("usage", {}).get("output_tokens", 0) >= 1000 and t_img < long_res["end"], f"{s8} {raw[:200]} {long_res}")
 st = get("/status")
 check(f"/status counts images ({st['vision']['images']} images, {st['vision']['image_tokens']} tokens)", st["vision"]["images"] > 0)
 

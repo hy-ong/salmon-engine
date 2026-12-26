@@ -88,7 +88,10 @@ Findings:
   2 KiB 255, ≥ 8 KiB 257–258 GB/s. **Expert-row gathers cost ≤ 4% even at 512 B
   granularity.**
 - cudaMemcpy: D2D 122.7 GB/s (copy engine, slower than a copy kernel at 226);
-  H2D/D2H 59.9 GB/s for both hostreg and pageable memory.
+  H2D/D2H 59.9 GB/s for both hostreg and pageable memory. The pageable buffer
+  here is 2 MiB-aligned, `MADV_HUGEPAGE`, and already touched by the CPU. It
+  does not hold for a fresh `malloc`: the SSD cache once copied D2H into an
+  untouched 1.5 GB `malloc` buffer and got about 130 MB/s. Use pinned staging.
 
 ### 2.3 Decode-like single pass (each launch reads a different buffer once; pool 512 MiB ≫ L2; device memory)
 

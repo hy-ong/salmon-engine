@@ -448,8 +448,12 @@ static int hit_bin(float p) {
     return g < 0 ? 0 : g > 19 ? 19 : g;
 }
 
+static void par_prof(const eng_df *D);
+typedef struct par_cf par_cf;
 struct eng_df {
     eng_mtp4 *m;
+    const par_cf *pc;   // 並發的成本係數（Ultra / GGUF）
+    int rmax, fix;      // 並發一輪最多驗證幾列（SALMON_PAR_ROWS）；量測用的固定深度（SALMON_PAR_FIX，-1 = 依成本選）
     float conf;
     bool ad;    // 自動退回（SALMON_MTP_ADAPT，預設開）
     float cov0; // prompt 最後 ADAPT_COVN 個 token 的覆蓋率（eng_df_begin；不退回時 1）
@@ -458,6 +462,9 @@ struct eng_df {
     const int32_t *prompt;
     pslot *ps; // [E->nslots]
     cudaEvent_t pev[2];
+    bool prof;          // SALMON_PAR_PROF
+    long long nr, nrow; // 並發推測的輪數、驗證的列數合計（par_prof）
+    struct { int n; float mn; double ms; } (*pt)[E_BMAX + 1]; // [B][列數] 的輪數、每輪 GPU ms 的最小值與合計（SALMON_PAR_PROF；前 3 輪不算）
     int pB, pr0[E_BMAX], pn[E_BMAX]; // 上一輪並發：slot 數、各 slot 驗證的第一列、產生幾個（eng_spec_par_row）
     float hn[2][HIT_NB], ha[2][HIT_NB]; // 並發的猜中率：[第 1 個 / 之後的] draft，依機率分格，量到的數與猜中數（指數衰減；見 hit_bin）
     float lc[E_BMAX + 1], lt[E_BMAX + 1]; // 並發 B 個 slot 時每輪的成本（par_cost / par_plain）與產生的 token 數（指數衰減）：λ = lc / lt（ms / token）
@@ -512,6 +519,7 @@ static void adapt_round(adapt *A, int nd, int j, int K) {
     }
 }
 
+static void par_open(eng_df *D, const eng *E);
 eng_df *eng_df_open(eng *E, char *err, size_t errlen) {
     if (errlen) err[0] = 0;
     if (getenv("SALMON_NO_MTP")) return NULL;
@@ -525,6 +533,9 @@ eng_df *eng_df_open(eng *E, char *err, size_t errlen) {
     eng_mtp4_conf(M, D->conf);
     D->ad = !getenv("SALMON_MTP_ADAPT") || atoi(getenv("SALMON_MTP_ADAPT"));
     D->ps = calloc((size_t)E->nslots, sizeof(pslot));
+    D->prof = getenv("SALMON_PAR_PROF") != NULL;
+    if (D->prof) D->pt = calloc(E_BMAX + 1, sizeof *D->pt);
+    par_open(D, E);
     for (int t = 0; t < 2; t++)
         for (int g = 0; g < HIT_NB; g++) D->hn[t][g] = HIT_N0, D->ha[t][g] = HIT_N0 * HIT0[t][g];
     cudaEventCreate(&D->pev[0]);
@@ -538,6 +549,11 @@ eng_df *eng_df_open(eng *E, char *err, size_t errlen) {
 }
 void eng_df_close(eng_df *D) {
     if (!D) return;
+    if (D->prof) par_prof(D);
+    for (int b = 1; D->pt && b <= E_BMAX; b++)
+        for (int r = b; r <= E_BMAX; r++)
+            if (D->pt[b][r].n) fprintf(stderr, "[cost] B %d R %d n %d ms %.3f min %.3f\n", b, r, D->pt[b][r].n, D->pt[b][r].ms / D->pt[b][r].n, D->pt[b][r].mn);
+    free(D->pt);
     eng_mtp4_close(D->m);
     for (int i = 0; i < 2; i++) if (D->pev[i]) cudaEventDestroy(D->pev[i]);
     free(D->ps);
@@ -563,7 +579,7 @@ size_t eng_df_slot_bytes(const eng_df *D, int sid) { return D ? eng_mtp4_slot_by
 void eng_df_slot_free(eng_df *D, int sid) {
     if (D) eng_mtp4_slot_free(D->m, sid);
 }
-size_t eng_df_kv_bytes(const eng_df *D, int ntok) { return D ? eng_mtp4_kv_bytes(ntok) : 0; }
+size_t eng_df_kv_bytes(const eng_df *D, int ntok) { return D ? eng_mtp4_kv_bytes(D->m, ntok) : 0; }
 void eng_df_tap(eng_df *D, eng *E) { (void)D; (void)E; }
 void eng_df_end(eng_df *D, eng *E) {
     (void)E;
@@ -714,27 +730,48 @@ done:
 // 選同一批 expert）是擬合出來的形狀參數。所有列數走同一個 int8 定義（941f19e、1d09deb、fd4ade2），不再分 ≤ 8 / > 8 兩段。
 // 驗證改走多序列的 kernel 之後，這組係數在新路徑上平均高估 9.9%（max 17.9%）；照新路徑重擬合（49 點 mean 1.2%）在 SALMON_PARM 量起來
 // B ≤ 48 持平（±0.7%）、B = 64 慢 1.7%（B = 64 落在推測與一起 decode 打平的邊緣，改成反覆重新開始推測），所以沿用
-static float par_cost(int B, int R) {
-    const float rx = (float)B + 0.55f * (float)(R - B);
-    return 16.1f + 1.043f * B + 0.1937f * (float)E_E * (1.f - powf(1.f - 16.f / E_E, rx)) + 0.905f * R;
+// 係數依模型分兩組（eng_df.pc，依 E->gguf）：上面的擬合都是 Ultra。GGUF 那組還沒擬合，先填相同的值
+// （量測步驟見 docs/GGUF_QWEN4.md 的 Refitting the concurrent MTP cost model）
+struct par_cf {
+    float c0, cb, ce, cr, rx; // 推測的一輪：固定、每 slot、每個讀到的 expert、每列；draft 列算幾個本列（expert 數）
+    float p0, pb, pe;         // 一起 decode 一步：固定、每 slot、每個讀到的 expert
+};
+static const par_cf PAR_ULTRA = {16.1f, 1.043f, 0.1937f, 0.905f, 0.55f, 11.81f, 1.427f, 0.1883f};
+static const par_cf PAR_GGUF = {16.1f, 1.043f, 0.1937f, 0.905f, 0.55f, 11.81f, 1.427f, 0.1883f};
+static float par_cost(const par_cf *c, int B, int R) {
+    const float rx = (float)B + c->rx * (float)(R - B);
+    return c->c0 + c->cb * B + c->ce * (float)E_E * (1.f - powf(1.f - 16.f / E_E, rx)) + c->cr * R;
 }
 
 // 不推測的一輪：一起 decode 一步（sm_engine_par_decode：多序列的 kernel、graph；hook 照寫 MTP 的 KV）的 GPU 時間（ms，GB10 實測擬合：dcec8b9 的
 // SALMON_PAR，tests/par_prompts.sh 的前 B 個 prompt 各 128 個 token，B = 1 … 64 共 11 點，誤差 max 1.6%；形狀同 par_cost）。
 // 並發 MTP 深度 0 的一輪（par_cost(B, B)）比它多：draft head（B = 8 … 64：6.1 … 10.8 ms）與驗證的 forward 本身（驗證走多序列的 kernel
 // 之後剩 hook、待重放緩衝區、沒有 graph：1.0 … 2.1 ms；之前每個 slot 各自 launch 時 3.6 … 23.2 ms）
-static float par_plain(int B) { return 11.81f + 1.427f * B + 0.1883f * (float)E_E * (1.f - powf(1.f - 16.f / E_E, (float)B)); }
+static float par_plain(const par_cf *c, int B) { return c->p0 + c->pb * B + c->pe * (float)E_E * (1.f - powf(1.f - 16.f / E_E, (float)B)); }
+
+// 並發的設定。列數上限預設 72：E_BMAX 加大的 build（make BMAX=128）也要設 SALMON_PAR_ROWS 才會用到更多列
+static void par_open(eng_df *D, const eng *E) {
+    D->pc = E->gguf ? &PAR_GGUF : &PAR_ULTRA;
+    D->rmax = getenv("SALMON_PAR_ROWS") ? atoi(getenv("SALMON_PAR_ROWS")) : 72;
+    if (D->rmax < 1 || D->rmax > E_BMAX) {
+        fprintf(stderr, "[engine] SALMON_PAR_ROWS=%d 超出這個 build 的範圍（1 … %d）：用 %d\n", D->rmax, E_BMAX, E_BMAX);
+        D->rmax = E_BMAX;
+    }
+    D->fix = getenv("SALMON_PAR_FIX") ? atoi(getenv("SALMON_PAR_FIX")) : -1;
+}
 
 // 深度：讓整體吞吐最大。slot i 猜 n 個時期望產生 1 + Σ_{k≤n} Π_{m≤k} q[m] 個（q = 這格的實際猜中率，見 hit_bin），所以先猜整體期望增加最多的
-// （每個 slot 依序；最多 K 個，SALMON_MTP_K），猜 X 個（X = 0 … E_BMAX − B）裡選「期望 token 數 × λ − 成本」最大的：多驗的列只要每個期望 token
-// 的邊際成本低於目前整體的每 token 成本 λ（同樣 B 的最近幾輪，lc / lt）就划算（每輪各自取「token ÷ 成本」最大，門檻是這輪自己的比值，
-// 不是整體的）。同樣 B 還沒跑過時用這輪的比值。成本見 par_cost
+// （每個 slot 依序；最多 K 個，SALMON_MTP_K），猜 X 個（X = 0 … eng_df.rmax − B；SALMON_PAR_ROWS）裡選「期望 token 數 × λ − 成本」最大的：
+// 多驗的列只要每個期望 token 的邊際成本低於目前整體的每 token 成本 λ（同樣 B 的最近幾輪，lc / lt）就划算（每輪各自取「token ÷ 成本」最大，門檻是這輪自己的比值，
+// 不是整體的）。同樣 B 還沒跑過時用這輪的比值。成本見 par_cost。
+// SALMON_PAR_FIX=d（量測用）：不看成本，每個 slot 猜 d 個（列數上限不夠時照同樣的順序取到滿）
 static float par_depth(const eng_df *D, int K, const pslot *const *ps, int B, eng_slot *const *sv, int *nd) {
     float a[E_BMAX][MTP4_KMAX];
     int mx[E_BMAX], at[E_BMAX], pick[E_BMAX];
     for (int i = 0; i < B; i++) {
         const pslot *P = ps[i];
         mx[i] = P->nd > 0 && P->pos == sv[i]->pos ? (P->nd < K ? P->nd : K) : 0;
+        if (D->fix >= 0 && mx[i] > D->fix) mx[i] = D->fix;
         float c = 1;
         for (int k = 0; k < mx[i]; k++) {
             const int g = hit_bin(P->pr[k]);
@@ -743,21 +780,21 @@ static float par_depth(const eng_df *D, int K, const pslot *const *ps, int B, en
         nd[i] = at[i] = 0;
     }
     const float lam = D->lt[B] > 0 ? D->lc[B] / D->lt[B] : 0;
-    float gain = (float)B, best = lam > 0 ? gain * lam - par_cost(B, B) : gain / par_cost(B, B);
+    float gain = (float)B, best = lam > 0 ? gain * lam - par_cost(D->pc, B, B) : gain / par_cost(D->pc, B, B);
     int bx = 0;
-    for (int x = 0; B + x < E_BMAX; x++) {
+    for (int x = 0; B + x < D->rmax; x++) {
         int b = -1;
         for (int i = 0; i < B; i++) if (at[i] < mx[i] && (b < 0 || a[i][at[i]] > a[b][at[b]])) b = i;
         if (b < 0) break;
         gain += a[b][at[b]++];
         pick[x] = b;
-        const float r = lam > 0 ? gain * lam - par_cost(B, B + x + 1) : gain / par_cost(B, B + x + 1);
-        if (r > best) { best = r; bx = x + 1; }
+        const float r = lam > 0 ? gain * lam - par_cost(D->pc, B, B + x + 1) : gain / par_cost(D->pc, B, B + x + 1);
+        if (r > best || D->fix >= 0) { best = r; bx = x + 1; }
     }
     for (int x = 0; x < bx; x++) nd[pick[x]]++;
     int has = 0;
     for (int i = 0; i < B; i++) has |= mx[i];
-    return lam > 0 && has ? best - ((float)B * lam - par_cost(B, B)) : -1.f;
+    return lam > 0 && has ? best - ((float)B * lam - par_cost(D->pc, B, B)) : -1.f;
 }
 
 // 這輪整輪不推測（不驗證猜測、不跑 draft head，改成一起 decode 一步：eng_spec_par 回傳 1）嗎。推測的一輪比一起 decode 多 h(B) =
@@ -768,9 +805,15 @@ static float par_depth(const eng_df *D, int K, const pslot *const *ps, int B, en
 // GB10、dcec8b9：tests/par_prompts.sh 的 64 個 prompt 在 B = 64 時 σ ≈ 13–16、h ≈ 39 → 不推測；B = 48 σ ≈ 36、h ≈ 31，B ≤ 32 σ 是 h 的 2 倍以上
 static bool par_skip(const eng_df *D, int B) {
     const float w = D->sw[B];
-    if (w < 2.f) return false;
+    if (w < 2.f || D->fix >= 0) return false;
     const float m = D->sg[B] / w, v = D->sq[B] / w - m * m;
-    return m + 2.f * sqrtf((v > 0 ? v : 0) / w) < par_cost(B, B) - par_plain(B);
+    return m + 2.f * sqrtf((v > 0 ? v : 0) / w) < par_cost(D->pc, B, B) - par_plain(D->pc, B);
+}
+
+// SALMON_PAR_PROF：並發推測的輪數、每輪平均驗證列數、猜測的 graph（每 50 輪與關閉時；關閉時另印每個 (B, 列數) 的 GPU ms，擬合 par_cf 用）
+static void par_prof(const eng_df *D) {
+    fprintf(stderr, "[spec] 並發推測 %lld 輪，平均每輪驗證 %.1f 列\n", D->nr, D->nr ? (double)D->nrow / D->nr : 0.);
+    eng_mtp4_prof(D->m);
 }
 
 int eng_spec_par(eng_df *D, eng *E, eng_slot *const *sv, const int32_t *last, int B, const kops_gen *kg, uint64_t *rng, int32_t (*out)[8],
@@ -813,11 +856,18 @@ int eng_spec_par(eng_df *D, eng *E, eng_slot *const *sv, const int32_t *last, in
     }
     if (!eng_mtp4_round(M, E, B, sv, rows) || !eng_mtp4_report(M, E, B)) return -1;
     if (gpu_ms) cudaEventRecord(D->pev[1], E->s);
+    D->nr++;
+    D->nrow += T;
+    if (D->prof && D->nr % 50 == 0) { par_prof(D); eng_graph_prof(E); }
     if (!eng_sync(E)) return -1;
     if (gpu_ms) {
         float ms = 0;
         cudaEventElapsedTime(&ms, D->pev[0], D->pev[1]);
         *gpu_ms = ms;
+        if (D->pt && D->nr > 3) {
+            if (!D->pt[B][T].n++ || ms < D->pt[B][T].mn) D->pt[B][T].mn = ms;
+            D->pt[B][T].ms += ms;
+        }
     }
     const mtp4_rep *R = eng_mtp4_rep(M);
     const int K = eng_mtp4_k(M);
@@ -856,7 +906,7 @@ int eng_spec_par(eng_df *D, eng *E, eng_slot *const *sv, const int32_t *last, in
         P->n = j + 1;
         if (samp && kg[i].temperature > 0 && cudaMemcpy(&rng[i], S->rng_d, 8, cudaMemcpyDeviceToHost) != cudaSuccess) { eng_fail("rng"); return -1; }
     }
-    if (ntok > 0) D->lc[B] = D->lc[B] * LAM_DECAY + par_cost(B, T), D->lt[B] = D->lt[B] * LAM_DECAY + (float)ntok;
+    if (ntok > 0) D->lc[B] = D->lc[B] * LAM_DECAY + par_cost(D->pc, B, T), D->lt[B] = D->lt[B] * LAM_DECAY + (float)ntok;
     return 0;
 }
 
@@ -873,7 +923,7 @@ void eng_spec_par_plain(eng_df *D, eng_slot *const *sv, int B, const int *nout) 
     D->sg[B] *= SKIP_DECAY;
     D->sq[B] *= SKIP_DECAY;
     D->sw[B] *= SKIP_DECAY;
-    if (ntok > 0) D->lc[B] = D->lc[B] * LAM_DECAY + par_plain(B), D->lt[B] = D->lt[B] * LAM_DECAY + (float)ntok;
+    if (ntok > 0) D->lc[B] = D->lc[B] * LAM_DECAY + par_plain(D->pc, B), D->lt[B] = D->lt[B] * LAM_DECAY + (float)ntok;
 }
 
 int eng_spec_par_row(const eng_df *D, int i, int t) { return i >= 0 && i < D->pB && t >= 0 && t < D->pn[i] ? D->pr0[i] + t : -1; }

@@ -40,6 +40,10 @@ typedef struct {
     float *xs;
 } kops_qx;
 
+// 一次 forward 最多幾列（decode、並發 MTP 的驗證）：編譯時決定（make BMAX=128；kq.h、kops.h 同一個巨集），kernel 的靜態暫存與引擎的工作區依它配置
+#ifndef SM_BMAX
+#define SM_BMAX 72
+#endif
 #ifndef KOPS_ATT_NCH_
 #define KOPS_ATT_NCH_ 64
 #endif
@@ -149,7 +153,7 @@ int kops_hc_mix(kops_stream s, int nb, const float *hn, const float *u, float *x
 // nb ≤ 2 是 2 個 kernel，其餘 4 個（每個 (token, 流) 的 rot 只算一次，權重只讀一次）；兩種的每個 token 運算與加總順序相同。
 // 數值與通用路徑差在 GEMV / 平方和的加總順序；每個 token 的結果與 nb 無關（任何 nb 都與 nb = 1 逐位元相同）。
 // 用模組內的靜態暫存與計數器：同時只能在一條 stream 上跑。
-enum { KOPS_HCF_NBMAX = 72 };
+enum { KOPS_HCF_NBMAX = SM_BMAX };
 int kops_hcf(kops_stream s, int nb, float *h, const float *out, const float *inj, const float *norm, const void *down, const void *inject,
              const void *up, float *inj_out, float *x, float *xr, const kops_qx *xq);
 // BF16 權重的融合版（hc_bf16.cu；GGUF 的 hc_*_down_inject [LR + HC][HCD]、hc_*_up [HCD][LR]、output_hc_down [LR][HCD]，原始基底、沒有 FWHT）。
@@ -157,7 +161,7 @@ int kops_hcf(kops_stream s, int nb, float *h, const float *out, const float *inj
 // GGUF 的 down_inject 直接傳 down = 起點、inject = 起點 + LR·HCD（零複製）；mixer：inject = NULL（inj_out 不寫）。nb ≤ KOPS_HCB_NBMAX，
 // nb ≤ 2 是 2 個 kernel，其餘 4 個；每個 token 的運算與加總順序固定（見 hc_bf16.cu 開頭的數值定義），任何 nb 都與 nb = 1 逐位元相同。
 // FP32 CUDA core、BF16 權重原值（不轉換成其他格式）。用模組內的靜態暫存與計數器：同時只能在一條 stream 上跑
-enum { KOPS_HCB_NBMAX = 72 };
+enum { KOPS_HCB_NBMAX = SM_BMAX };
 int kops_hcb(kops_stream s, int nb, float *h, const float *out, const float *inj, const float *norm, const uint16_t *down,
              const uint16_t *inject, const uint16_t *up, float *inj_out, float *x, const kops_qx *xq);
 
@@ -194,6 +198,12 @@ int kops_gdn_in(kops_stream s, int nb, const float *qkv, const float *a, const f
 //    一個 head 一個 block（32 × 1024 執行緒）
 int kops_gdn_step(kops_stream s, int nb, const float *cv, const float *gab, kops_gdn_st *S, const float *z, kops_w norm_w, float *gy,
                   const kops_spec *sp, float *pend, int defer, int rot, const kops_qx *yq);
+// 累積 k 步才寫回一次 S（不推測的 decode、nb = 1；k = 1 … KOPS_NBMAX）：gy、yq 與 kops_gdn_step(nb = 1) 逐位元相同，S 停在 lz->J 步之前，
+// 那 J 步的量在 pend 的第 0 組（版面同推測解碼的待重放緩衝區）。lz：這個 slot 的計數（裝置，par = 0；第一次用之前 J = 0）。
+// 所有層做完之後送一次 kops_gdn_lz_adv。要讀 S（快照、prefill、驗證 …）之前先重放寫回再把 J 清 0（引擎：eng_spec_commit）
+int kops_gdn_step_lz(kops_stream s, const float *cv, const float *gab, kops_gdn_st *S, const float *z, kops_w norm_w, float *gy,
+                     const kops_spec *lz, float *pend, int k, int rot, const kops_qx *yq);
+int kops_gdn_lz_adv(kops_stream s, kops_spec *lz, int k);
 
 // ---------------------------------------------------------------- QSA attention（10 層）
 // 位置：*pos = 第 0 個 token 的位置（裝置記憶體），第 t 個 token 在 *pos + t。
@@ -227,6 +237,12 @@ int kops_attn_prep_nq(kops_stream s, int nb, const int32_t *pos, const float *k,
                       kops_w iq_norm, kops_w ik_norm, const kops_kv *kv, float *iq, const float *rt);
 // prefill：rope 的 cos / sin 表 rt [n][32][2] FP32（第 t 列 = 位置 *pos + t；值同 rope_cs），各層共用
 int kops_rope_tab(kops_stream s, int n, const int32_t *pos, float *rt);
+// decode：rope 的 cos / sin 表 rt [列][2][32][2] FP32，每步算一次、各 attention 層共用（值同 rope_cs）。每列（一個 token）前 32 對是它的位置，
+// 後 32 對是它所在區塊的起點（位置 / 4·4，區塊 key 用）。第 t 列 = 位置 *pos + t
+int kops_rope_dec(kops_stream s, int nb, const int32_t *pos, float *rt);
+// 同 kops_attn_prep，rope 讀 kops_rope_dec 的表 rt（同一個 pos、nb），與現算的逐位元相同；rt = NULL：現算（= kops_attn_prep）
+int kops_attn_prep_rt(kops_stream s, int nb, const int32_t *pos, const float *qg, const float *k, const float *v, const float *iqk,
+                      kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, const kops_kv *kv, float *q, float *iq, const float *rt);
 // vision（有圖的 slot）：rope 位置與 KV 列號拆開（Qwen4 的 3D M-RoPE，HF get_rope_index / recomposition_frequencies）。
 // 表 vt（裝置）：vt[0].r0 = 圖片數 m，vt[1 … m] = 各圖，依 r0 遞增、不重疊：列 [r0, r0 + n) 是圖片，每列 gw 格，rope 起點 s。
 // 列 r 的 (t, h, w)：在第 i 張圖裡（k = r − r0）是 (s, s + k / gw, s + k % gw)；第 i 張圖之後的文字是 t = h = w = s + max(n / gw, gw) + (r − r0 − n)；
@@ -386,7 +402,7 @@ typedef struct kops_seq {
     int32_t row, n; // n：驗證的多序列（*_vms）這個序列的 token 數（第 row … row + n − 1 列）
     const kops_vimg *vt; // vision：rope 位置表（kops_attn_prep_v；NULL = rope 位置是列號）。只有 *_v 的 kernel 讀（官方 kernel 不讀，表的大小與排列不變）
     kops_kv kv[KOPS_NATT];
-    const kops_spec *sp;                       // 驗證的多序列：推測解碼的狀態（kops_spec_accept 設定）
+    const kops_spec *sp;                       // 驗證的多序列：推測解碼的狀態（kops_spec_accept 設定）；kops_gdn_step_lz_ms：累積計數
     float *gdn_pend, *conv_pend, *ple_pend;    // 驗證的多序列：待重放緩衝區 gdn [30][2][KOPS_GDN_PEND]、conv [30][2][KOPS_CONV_PEND]、ple [2][KOPS_PLE_PEND]
 } kops_seq;
 int kops_ple_gather_ms(kops_stream s, int ns, const kops_ple_tab *t, const kops_seq *sq, float *dst);
@@ -398,9 +414,18 @@ int kops_gdn_in_ms(kops_stream s, int ns, const kops_seq *sq, int li, const floa
                    kops_w conv_w, const float *A_neg, kops_w dt_bias, float *cv, float *gab);
 int kops_gdn_step_ms(kops_stream s, int ns, const kops_seq *sq, int li, const float *cv, const float *gab, const float *z, kops_w norm_w,
                      float *gy, int rot, const kops_qx *yq);
+// kops_gdn_step_lz / kops_gdn_lz_adv 的多序列：計數是 sq[i].sp、待重放緩衝區是 sq[i].gdn_pend
+int kops_gdn_step_lz_ms(kops_stream s, int ns, const kops_seq *sq, int li, const float *cv, const float *gab, const float *z, kops_w norm_w,
+                        float *gy, int k, int rot, const kops_qx *yq);
+int kops_gdn_lz_adv_ms(kops_stream s, int ns, const kops_seq *sq, int k);
 int kops_attn_prep_ms(kops_stream s, int ns, const kops_seq *sq, int ai, const float *qg, const float *k, const float *v, const float *iqk,
                       kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq);
-// 同上，rope 位置照各序列的 sq[i].vt（kops_attn_prep_v；vt = NULL 的序列與 kops_attn_prep_ms 逐位元相同）
+// kops_rope_dec 的多序列版：nmax = 0 時每個序列 1 個 token（第 sq[i].row 列），nmax > 0（驗證的 *_vms）時序列 i 有 sq[i].n 個（第 sq[i].row 列起）
+int kops_rope_dec_ms(kops_stream s, int ns, int nmax, const kops_seq *sq, float *rt);
+// 同 kops_attn_prep_ms，rope 讀 kops_rope_dec_ms（nmax = 0）的表；rt = NULL：現算
+int kops_attn_prep_ms_rt(kops_stream s, int ns, const kops_seq *sq, int ai, const float *qg, const float *k, const float *v, const float *iqk,
+                         kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq, const float *rt);
+// 同 kops_attn_prep_ms，rope 位置照各序列的 sq[i].vt（kops_attn_prep_v；vt = NULL 的序列與 kops_attn_prep_ms 逐位元相同）
 int kops_attn_prep_ms_v(kops_stream s, int ns, const kops_seq *sq, int ai, const float *qg, const float *k, const float *v, const float *iqk,
                         kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq);
 // cap_max：各序列 KV 容量的上限（score 的 smax ≥ cap_max / 4；ws 每個序列 kops_attn_ms_ws_stride(cap_max) 位元組）
@@ -421,6 +446,9 @@ int kops_ple_vms(kops_stream s, int ns, const kops_seq *sq, float *h, const floa
                  kops_w conv_w);
 int kops_attn_prep_vms(kops_stream s, int ns, int nmax, const kops_seq *sq, int ai, const float *qg, const float *k, const float *v,
                        const float *iqk, kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq);
+// 同上，rope 讀 kops_rope_dec_ms（同一個 nmax）的表；rt = NULL：現算
+int kops_attn_prep_vms_rt(kops_stream s, int ns, int nmax, const kops_seq *sq, int ai, const float *qg, const float *k, const float *v,
+                          const float *iqk, kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq, const float *rt);
 int kops_attn_prep_vms_v(kops_stream s, int ns, int nmax, const kops_seq *sq, int ai, const float *qg, const float *k, const float *v,
                          const float *iqk, kops_w q_norm, kops_w k_norm, kops_w iq_norm, kops_w ik_norm, float *q, float *iq);
 // sq[i].sp->J = 0（同 kops_spec_clear，所有序列一次）

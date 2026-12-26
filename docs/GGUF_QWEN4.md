@@ -117,10 +117,10 @@ The prefill and TTFT figures belong to the build at 1872cf5: the GGUF prefill nu
 
 ### Where the decode time goes (single path, no MTP)
 
-- Bytes read per token, from the tensor shapes (bd4a879): DeltaNet 30 × 35.91 MB = 1077 MB, QSA 10 × 31.59 = 316, HC 81 × 8.45 = 684.4, shared experts 133.7, routers 41.9, routed experts 8 × 3.342 × 40 = 1069.5, PLE projections 22.3, lm_head 540.3: 3.885 GB of weights, plus 2 × 62.9 MB of DeltaNet state, ≈ 4.01 GB. At the measured streaming read bandwidth of 238.5 GB/s that is a floor of 16.8 ms per token (16.3 ms for the weights alone).
-- Measured: 17.88-18.27 ms per token (zh_long, 256 tokens, 3 runs), Ultra 15.65-15.90 ms in the same period (bd4a879); 18.38-18.41 vs 15.97-15.99 ms after the prefill and batch work (1872cf5). The GGUF path is within 9 % of its byte floor; the gap to Ultra comes from the file: Q8_0 experts (34 B per 32 values) and BF16 HC carry more bytes than Ultra's mixed quantization. The design estimate before any code was ≈ 67 tok/s for the GGUF against ≈ 81 tok/s for Ultra without MTP.
+- Bytes read per token, from the tensor shapes (bd4a879): DeltaNet 30 × 35.91 MB = 1077 MB, QSA 10 × 31.59 = 316, HC 81 × 8.45 = 684.4, shared experts 133.7, routers 41.9, routed experts 8 × 3.342 × 40 = 1069.5, PLE projections 22.3, lm_head 540.3: 3.885 GB of weights, plus 2 × 62.9 MB of DeltaNet state, ≈ 4.01 GB. At 255 GB/s, the sustained weight-streaming figure of [SPARK.md](SPARK.md) for the current (post-OTA) host, that is a floor of 15.7 ms per token (15.2 ms for the weights alone). An earlier version of this page used 238.5 GB/s, which is the pre-OTA level.
+- Measured: 17.88-18.27 ms per token (zh_long, 256 tokens, 3 runs), Ultra 15.65-15.90 ms in the same period (bd4a879); 18.38-18.41 vs 15.97-15.99 ms after the prefill and batch work (1872cf5). The GGUF path is 14-16 % (bd4a879) and 17 % (1872cf5) above its byte floor; the gap to Ultra comes from the file: Q8_0 experts (34 B per 32 values) and BF16 HC carry more bytes than Ultra's mixed quantization. The design estimate before any code was ≈ 67 tok/s for the GGUF against ≈ 81 tok/s for Ultra without MTP.
 - Kernel time summed over 128 steps (nsys, eager, inflated by the tracing; only the ratios matter), GGUF vs Ultra (1872cf5): dense 1567 vs 1517 ms, routed MoE 686 vs 551 ms, HC 624 vs 320 ms, lm_head 284 vs 284 ms.
-- Per kernel, nb 1 (ncu, cache flushed, 1872cf5): lm_head 2291 µs (byte floor 2265 µs, 99 %); routed experts gate+up 101.2 µs + down 46.8 µs (`kq_sxmoe_bench`: gate+up ≈ 96 % of its floor, the remaining gap is in down + combine); HC 24.0 + 24.0 µs per HC (81 per token).
+- Per kernel, nb 1 (ncu, cache flushed, 1872cf5): lm_head 2291 µs (byte floor 2265 µs at 238.5 GB/s, 99 %); routed experts gate+up 101.2 µs + down 46.8 µs (`kq_sxmoe_bench`: gate+up ≈ 96 % of its floor, the remaining gap is in down + combine); HC 24.0 + 24.0 µs per HC (81 per token).
 - HC is the part with room left: the BF16 HC is latency-bound, not bandwidth-bound (ncu: occupancy 33 %, L2 hit 99.9 %, stalls on shared-memory stores / loads and weight loads; every block does only 4 rounds). Variants tried and not kept (cp.async pipeline, 3 blocks/SM, broadcast layout, 4 tokens per thread group): all within noise or slower. An FP32 CUDA-core HC has an instruction floor of ≈ 40-47 µs at nb 72; a large further cut needs tensor cores (BF16 hi/lo), which changes the numbers and would have to change nb 1 too.
 - MTP: one draft step 1.1175 ms (byte floor 1.004 ms, 90 %); a K = 4 round 4.44 ms (c890e69). Verify rounds cost 1.20 / 1.42 / 1.56 × a plain step for 1 / 2 / 3 drafts, the same ratios the speculative-depth policy was tuned with for Ultra (1.22 / 1.44 / 1.56), so the policy constants were not retuned.
 
@@ -130,6 +130,21 @@ The prefill and TTFT figures belong to the build at 1872cf5: the GGUF prefill nu
 |---|---:|---:|---:|---:|---:|---:|---:|
 | GGUF (ms) | 18.09 | 23.26 | 32.88 | 48.26 | 74.05 | 113.20 | 166.66 |
 | Ultra (ms) | 15.90 | 20.07 | 28.37 | 41.79 | 63.03 | 96.15 | - |
+
+### Refitting the concurrent MTP cost model
+
+`par_cost` / `par_plain` (`src/cuda/eng_spec.c`) decide how many drafts a concurrent round verifies and when it does not speculate at all. The coefficients are picked by model; `PAR_GGUF` still holds the Ultra values, which are too low for this file (`par_plain(64)` ≈ 150 ms, measured 166.7 ms above). To refit it, with the GPU otherwise idle and `P=$(MODEL=models/ou-gguf tests/par_prompts.sh /tmp/pp $B)` (B different prompts):
+
+1. Speculating rounds. For B = 2, 4, 8, 16, 24, 32, 48, 64 and d = 0, 1, 2, 3:
+   `SALMON_MODEL=models/ou-gguf SALMON_SLOTS=64 SALMON_PAR=$P SALMON_PARM=1 SALMON_PAR_NOREF=1 SALMON_PAR_PROF=1 SALMON_PAR_FIX=$d build/run @/tmp/pp/p00.ids 128`.
+   `SALMON_PAR_FIX` verifies d drafts per conversation, up to `SALMON_PAR_ROWS` rows, and never skips a round. On exit stderr has one `[cost] B … R … n … ms … min …` line per (conversations, rows). Use `min` for n ≥ 5. Finished conversations leave the round, so one run also gives points at smaller B.
+2. Plain steps: the same without `SALMON_PARM`, `SALMON_PAR_FIX`; one GPU time per B.
+3. Least squares for `c0 + cb·B + ce·U(B + rx·(R − B)) + cr·R` with U(x) = E·(1 − (1 − 16/E)^x), E = the number of experts (`E_E`), scanning rx over 0.3 … 1.0; and `p0 + pb·B + pe·U(B)` for the plain steps. Weight by 1/ms (relative error).
+4. Accept only if the fit is within about 2 % on average **and** `SALMON_PARM` without `SALMON_PAR_FIX` is not slower at any B: for Ultra, a refit that matched the data better lost 1.7 % at B = 64.
+
+Fit with the switches that will be used in production (`SALMON_GRAPH_MIX`, `SALMON_GRAPH_MTP`): they change the constant term.
+
+Rows per round: `make BMAX=128 BUILD=build-b128` builds the kernels and buffers for up to 128 rows; `SALMON_PAR_ROWS` (default 72) sets how many a round uses. Neither has been measured yet.
 
 ### Prefill and TTFT (`src/core/run.c`, GPU only)
 

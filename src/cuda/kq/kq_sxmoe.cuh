@@ -52,7 +52,7 @@ __device__ __align__(16) int8_t g_sx_q[SX_NSL * SX_QCAP];
 __device__ __align__(16) float g_sx_xs[SX_QCAP / 64];
 // 一個 warp 一段 128 個值
 __global__ void __launch_bounds__(256) k_sx_fq(const float *__restrict__ A, int ncell, unsigned pdl) {
-    if (pdl) pdl_wait();
+    if (pdl) pdl_wait_go(pdl);
     constexpr int CPR = SX_I / 128;
     const int lane = threadIdx.x & 31, wg = blockIdx.x * 8 + (threadIdx.x >> 5);
     if (wg < ncell * CPR) {
@@ -317,7 +317,7 @@ template <bool GU, class Sh> __global__ void __launch_bounds__(32 * Sh::NW) k_sx
     __shared__ uint32_t bm[SX_EMAX / 32];
     __shared__ int wsum[9];
     __shared__ __align__(8) uint64_t bar[Sh::NW * 8];
-    if (a.flags & KQ_PDL) pdl_wait();
+    if (a.flags & KQ_PDL) pdl_wait_go(a.flags);
     int cnt = 0;
     const int e = sx_route<32 * Sh::NW>(a, list_s, cnt, bm, wsum);
     if (e >= 0) {
@@ -354,7 +354,7 @@ template <bool GU, class Sh> __global__ void __launch_bounds__(32 * Sh::NW) k_sx
 // 合併：out[n][row] (+)= Σ_k w_k·ws[n][k][row]（k 由小到大），跳過 id 不合法或 code 不支援的 expert（它的部分結果沒寫）。
 // 先把 topk 筆的 id、權重、部分結果一起讀進來（相依的讀取不串成一長串），加總順序不變
 __global__ void __launch_bounds__(256) k_sx_comb(const __grid_constant__ SxArgs a) {
-    if (a.flags & KQ_PDL) pdl_wait();
+    if (a.flags & KQ_PDL) pdl_wait_go(a.flags);
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < a.nbatch * SX_D) {
         const int n = i / SX_D, row = i - n * SX_D;
@@ -389,7 +389,7 @@ SxArgs sx_args(const kq_sxmoe *m, const int32_t *ids, int NB, unsigned flags) {
     a.base = (const uint8_t *)m->base;
     a.dir = m->dir;
     a.ids = ids;
-    a.E = m->E, a.topk = m->topk, a.nbatch = NB, a.sxd = m->sxd ? 1 : 0, a.flags = flags;
+    a.E = m->E, a.topk = m->topk, a.nbatch = NB, a.sxd = m->sxd ? 1 : 0, a.flags = pdl_e(flags, PDLE_MOE);
     return a;
 }
 
@@ -429,7 +429,9 @@ template <bool GU, int BUD> struct SxQP {
 __host__ __device__ constexpr int sxq_gm(bool gu, int cm) { return (gu ? 2 * 65 : 4 * 17) * cm * 8; }
 template <class Sh> constexpr size_t sxq_smem(bool gu, int NB) { return (size_t)Sh::NW * (Sh::BUD + Sh::JI * sxq_gm(gu, std::min(NB, Sh::CM))); }
 
-template <bool GU, class Sh> __device__ __forceinline__ void sxq_body(const SxArgs &a, const uint8_t *w, const int *list, int cnt, uint8_t *sm, uint64_t *bar) {
+// 這個 warp 做第 it0 … it0 + nl − 1 項。EW：在這裡等前一個 kernel（PDL），第一輪的 mbarrier 初始化與頭幾項權重的 bulk copy 排在 wait 之前
+template <bool GU, class Sh, bool EW = false>
+__device__ __forceinline__ void sxq_body(const SxArgs &a, const uint8_t *w, const int *list, int cnt, uint8_t *sm, uint64_t *bar, int it0, int nl) {
     constexpr int NW = Sh::NW, IPW = Sh::IPW, BUD = Sh::BUD, CM = Sh::CM;
     using P = SxQP<GU, BUD>;
     constexpr int K = P::K, RB = P::RB, SLOT = P::SLOT, NS = P::NS;
@@ -437,7 +439,6 @@ template <bool GU, class Sh> __device__ __forceinline__ void sxq_body(const SxAr
     constexpr int JI = Sh::JI, NRI = GU ? 2 : 4;
     static_assert(NS >= JI && NS * P::STG <= BUD && IPW % JI == 0 && (!GU || CM * JI <= 16), "stage");
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, cm = min(a.nbatch, CM);
-    const int nit = GU ? SX_I : SX_D / 4, it0 = (blockIdx.x * NW + warp) * IPW, nl = min(IPW, nit - it0);
     uint8_t *buf = sm + warp * BUD;
     float2 *gm = (float2 *)(sm + NW * BUD + warp * JI * sxq_gm(GU, cm));
     uint64_t *mb = bar + warp * 8;
@@ -480,6 +481,8 @@ template <bool GU, class Sh> __device__ __forceinline__ void sxq_body(const SxAr
     for (int c0 = 0, gi = 0; c0 < cnt; c0 += CM, gi += max(nl, 0)) {
         const int cc = min(CM, cnt - c0);
         for (int q = 0; q < NS - JI && q < nl; q++) issue(q, gi + q);
+        if constexpr (EW)
+            if (c0 == 0 && (a.flags & KQ_PDL)) pdl_wait_go(a.flags);
         if (cc == 1) load_g(list[c0]);
         for (int i = 0; i < nl; i += JI) {
 #pragma unroll
@@ -559,21 +562,27 @@ template <bool GU, class Sh> __global__ void __launch_bounds__(32 * Sh::NW) k_sx
     __shared__ uint32_t bm[SX_EMAX / 32];
     __shared__ int wsum[9];
     __shared__ __align__(8) uint64_t bar[Sh::NW * 8];
-    if (a.flags & KQ_PDL) pdl_wait();
+    if (a.flags & KQ_PDL) pdl_wait_go(a.flags);
     int cnt = 0;
     const int e = sx_route<32 * Sh::NW>(a, list_s, cnt, bm, wsum);
     if (e >= 0) {
         const kq_sx_ent *de = a.dir + e;
         if (de->gu_code == KQ_SX_Q8_0 && (GU || de->dn_code == KQ_SX_Q8_0)) {
             const uint8_t *slab = a.base + de->body_offset;
-            sxq_body<GU, Sh>(a, GU ? slab : slab + de->dn_offset, list_s, cnt, sm, bar);
+            const int nit = GU ? SX_I : SX_D / 4, it0 = (blockIdx.x * Sh::NW + (threadIdx.x >> 5)) * Sh::IPW;
+            sxq_body<GU, Sh>(a, GU ? slab : slab + de->dn_offset, list_s, cnt, sm, bar, it0, min(Sh::IPW, nit - it0));
         }
     }
     if (a.flags & KQ_PDL) pdl_trigger();
 }
-// down 的 activation：A 直接量化（不做 FWHT），排列同 k_sx_fq
+// down 的 activation：A 直接量化（不做 FWHT），排列同 k_sx_fq。
+// 放行（提早或尾端）都在 wait 之後，前面加 release fence：k_sxq_dc 在自己的 wait 之前讀 ids（見那裡）
 __global__ void __launch_bounds__(256) k_sxq_q(const float *__restrict__ A, int ncell, unsigned pdl) {
-    if (pdl) pdl_wait();
+    if (pdl) {
+        pdl_wait();
+        __threadfence();
+        if (pdl & KQ_PDL_E) pdl_trigger();
+    }
     constexpr int CPR = SX_I / 128;
     const int lane = threadIdx.x & 31, wg = blockIdx.x * 8 + (threadIdx.x >> 5);
     if (wg < ncell * CPR) {
@@ -584,31 +593,74 @@ __global__ void __launch_bounds__(256) k_sxq_q(const float *__restrict__ A, int 
     }
     if (pdl) pdl_trigger();
 }
-// 合併：同 k_sx_comb，有效的格子 = id 合法且 gate_up / down 的 code 都是 KQ_SX_Q8_0
+// 合併 token n 的第 row 列：同 k_sx_comb，有效的格子 = id 合法且 gate_up / down 的 code 都是 KQ_SX_Q8_0，k 由小到大 fmaf。
+// CG：部分結果是同一個 kernel 的其他 block 寫的，從 L2 讀（不讀 L1 的舊值）
+template <bool CG> __device__ __forceinline__ void sxq_comb_row(const SxArgs &a, int n, int row) {
+    int e[SX_TOPK] = {};
+    float w[SX_TOPK] = {}, p[SX_TOPK] = {};
+#pragma unroll
+    for (int k = 0; k < SX_TOPK; k++)
+        if (k < a.topk) {
+            e[k] = a.ids[n * a.topk + k];
+            w[k] = a.wts[n * a.topk + k];
+            const float *pp = a.ws + ((size_t)n * a.topk + k) * SX_D + row;
+            p[k] = CG ? __ldcg(pp) : *pp;
+        }
+    bool ok[SX_TOPK];
+#pragma unroll
+    for (int k = 0; k < SX_TOPK; k++)
+        ok[k] = k < a.topk && e[k] >= 0 && e[k] < a.E && a.dir[e[k]].gu_code == KQ_SX_Q8_0 && a.dir[e[k]].dn_code == KQ_SX_Q8_0;
+    float v = 0.f;
+#pragma unroll
+    for (int k = 0; k < SX_TOPK; k++)
+        if (ok[k]) v = fmaf(w[k], p[k], v);
+    float *op = a.out + (size_t)n * a.ldo + row;
+    *op = (a.flags & KQ_ACC) ? *op + v : v;
+}
 __global__ void __launch_bounds__(256) k_sxq_comb(const __grid_constant__ SxArgs a) {
-    if (a.flags & KQ_PDL) pdl_wait();
+    if (a.flags & KQ_PDL) pdl_wait_go(a.flags);
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < a.nbatch * SX_D) {
-        const int n = i / SX_D, row = i - n * SX_D;
-        int e[SX_TOPK] = {};
-        float w[SX_TOPK] = {}, p[SX_TOPK] = {};
-#pragma unroll
-        for (int k = 0; k < SX_TOPK; k++)
-            if (k < a.topk) {
-                e[k] = a.ids[n * a.topk + k];
-                w[k] = a.wts[n * a.topk + k];
-                p[k] = a.ws[((size_t)n * a.topk + k) * SX_D + row];
-            }
-        bool ok[SX_TOPK];
-#pragma unroll
-        for (int k = 0; k < SX_TOPK; k++)
-            ok[k] = k < a.topk && e[k] >= 0 && e[k] < a.E && a.dir[e[k]].gu_code == KQ_SX_Q8_0 && a.dir[e[k]].dn_code == KQ_SX_Q8_0;
-        float v = 0.f;
-#pragma unroll
-        for (int k = 0; k < SX_TOPK; k++)
-            if (ok[k]) v = fmaf(w[k], p[k], v);
-        float *op = a.out + (size_t)n * a.ldo + row;
-        *op = (a.flags & KQ_ACC) ? *op + v : v;
+        const int n = i / SX_D;
+        sxq_comb_row<false>(a, n, i - n * SX_D);
+    }
+    if (a.flags & KQ_PDL) pdl_trigger();
+}
+// down + 合併一個 kernel（預設關，SALMON_DOWN_MERGE=1 開）：grid (GX, 這批用到的第 y 個 expert)。
+//   - 512 項（一項 4 列）平均分給 GX 個 block 的 warp（每個 warp 連續的一段，長度差最多 1 個 JI）；各 expert 用同一個分法
+//   - 每個 block（沒有 expert 的也算）做完就把第 x 段的計數加 1，最後到的那個合併第 x 段的列（sxq_comb_row，式子與 k 的順序同
+//     k_sxq_comb，讀的部分結果也相同 → 逐位元相同），計數歸 0
+//   - PDL：路由、mbarrier 初始化、頭幾項權重的 bulk copy 排在 wait 之前。路由讀 ids，不是權重：前一個 kernel 一定是 k_sxq_q，它放行時
+//     已經過了自己的 wait（router、gate_up 與更早的都做完、寫的值看得到），而且放行之前有 release fence，所以 ids 這時已經是最終值。
+//     g_sx_q / g_sx_xs、wts、out 都在 wait 之後才碰
+//   - GX：NB ≤ 5 用 12。每個 block 約 46 KB shared，GB10 每個 SM 放 2 個，48 個 SM 常駐 96 個 = 12 × 8 個 expert（NB 1 剛好一波，
+//     原本 32 × 8 = 256 是 2.67 波）；NB ≥ 6 沿用 32（block 數遠多於常駐數，尾波的影響小）
+__device__ unsigned g_sxq_cnt[32];
+template <class Sh, int GX> __global__ void __launch_bounds__(32 * Sh::NW) k_sxq_dc(const __grid_constant__ SxArgs a) {
+    extern __shared__ __align__(128) uint8_t sm[];
+    __shared__ int list_s[SX_RMAX];
+    __shared__ uint32_t bm[SX_EMAX / 32];
+    __shared__ int wsum[9];
+    __shared__ __align__(8) uint64_t bar[Sh::NW * 8];
+    constexpr int NTH = 32 * Sh::NW, NU = SX_D / 4 / Sh::JI, NWT = GX * Sh::NW; // NU 個單位（JI 項）分給 NWT 個 warp
+    static_assert(GX <= 32 && NU >= NWT, "GX");
+    const int bx = blockIdx.x, tid = threadIdx.x, wi = bx * Sh::NW + (tid >> 5);
+    int cnt = 0;
+    const int e = sx_route<NTH>(a, list_s, cnt, bm, wsum);
+    const kq_sx_ent *de = e >= 0 ? a.dir + e : nullptr;
+    if (de && de->gu_code == KQ_SX_Q8_0 && de->dn_code == KQ_SX_Q8_0) {
+        const int it0 = wi * NU / NWT * Sh::JI, it1 = (wi + 1) * NU / NWT * Sh::JI;
+        sxq_body<false, Sh, true>(a, a.base + de->body_offset + de->dn_offset, list_s, cnt, sm, bar, it0, it1 - it0);
+    } else if (a.flags & KQ_PDL) pdl_wait_go(a.flags);
+    __threadfence(); // 部分結果先於計數
+    __syncthreads();
+    if (tid == 0) wsum[0] = atomicAdd(&g_sxq_cnt[bx], 1u) == gridDim.y - 1;
+    __syncthreads();
+    if (wsum[0]) {
+        __threadfence();
+        const int r0 = bx * Sh::NW * NU / NWT * Sh::JI * 4, nr = (bx + 1) * Sh::NW * NU / NWT * Sh::JI * 4 - r0;
+        for (int i = tid; i < nr * a.nbatch; i += NTH) sxq_comb_row<true>(a, i / nr, r0 + i % nr);
+        if (tid == 0) g_sxq_cnt[bx] = 0;
     }
     if (a.flags & KQ_PDL) pdl_trigger();
 }
@@ -629,4 +681,20 @@ template <bool GU> int sxq_run(kq_stream s, const SxArgs &a) {
     using Small = SxShape<4, 4, 10240, 8, 1>;
     if constexpr (GU) return a.nbatch <= 8 ? sxq_go<GU, Small>(s, a) : sxq_go<GU, SxShape<2, 8, 9216, 4, 2>>(s, a);
     else return a.nbatch <= 5 ? sxq_go<GU, Small>(s, a) : sxq_go<GU, SxShape<2, 8, 10240, 8, 2>>(s, a);
+}
+bool sxq_merge() {
+    static const bool v = getenv("SALMON_DOWN_MERGE") && atoi(getenv("SALMON_DOWN_MERGE"));
+    return v;
+}
+template <class Sh, int GX> int sxq_dc_go(kq_stream s, const SxArgs &a) {
+    static bool done = false;
+    if (!done) {
+        cudaFuncSetAttribute(k_sxq_dc<Sh, GX>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)sxq_smem<Sh>(false, KQ_SXMOE_NB_MAX));
+        cudaFuncSetAttribute(k_sxq_dc<Sh, GX>, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);
+        done = true;
+    }
+    return launch(k_sxq_dc<Sh, GX>, dim3(GX, std::min(a.E, a.nbatch * a.topk)), dim3(32 * Sh::NW), sxq_smem<Sh>(false, a.nbatch), s, a.flags & KQ_PDL, a);
+}
+int sxq_dc_run(kq_stream s, const SxArgs &a) { // 形狀同 sxq_run<false>
+    return a.nbatch <= 5 ? sxq_dc_go<SxShape<4, 4, 10240, 8, 1>, 12>(s, a) : sxq_dc_go<SxShape<2, 8, 10240, 8, 2>, 32>(s, a);
 }

@@ -315,9 +315,14 @@ int sm_engine_par_solo(sm_engine *e, int sid, const int32_t *prompt, int np, con
 }
 
 // ---------------------------------------------------------------- 記憶體
+// 20%：實測 level 14 時 swap 已經 27 GB、Metal buffer 有 42.7 GB 被 swap 出去；24 GB：16 GB 時實測 swap 用滿
+const sm_mem_tune sm_engine_mem = {.level_min = 20, .level_pad = 2, .reserve_gb = 24, .grow = 0, .stop_s = 0};
+size_t sm_engine_par_slot_mem(sm_engine *e, int sid) {
+    return e && sid >= 0 && sid < e->nslots && e->slots[sid]->live ? sm_mslot_used(e->slots[sid]) : 0;
+}
 size_t sm_engine_par_mem(sm_engine *e) {
     size_t b = 0;
-    for (int i = 0; e && i < e->nslots; i++) if (e->slots[i]->live) b += sm_mslot_used(e->slots[i]);
+    for (int i = 0; e && i < e->nslots; i++) b += sm_engine_par_slot_mem(e, i);
     return b;
 }
 size_t sm_engine_par_need(sm_engine *e, int ntok, int nlive) {

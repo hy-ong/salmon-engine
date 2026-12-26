@@ -35,8 +35,8 @@ int rope_split(cudaStream_t s, const float *qkv, int gh, int gw, uint16_t *qh, u
 int rope_split_rows(cudaStream_t s, const float *qkv, int gh, int gw, int m0, int mn, uint16_t *qh, uint16_t *ql, unsigned flags);
 // 非因果 attention：q / k / v 的 hi / lo [16][Np][72] → O 的 hi / lo [Np][1152]（head h 在欄 h·72 …）
 int attention(cudaStream_t s, const uint16_t *qkvh, const uint16_t *qkvl, int Np, uint16_t *oh, uint16_t *ol);
-// 同上，只算 query 塊 [qt0, qt0 + nqt)（一塊 = ATTN_QT 個 query，key 仍是全部；每個 query 的結果與一次算完逐位元相同）
-enum { ATTN_QT = 128 };
+// 同上，只算 query 塊 [qt0, qt0 + nqt)（一塊 = attn_qt() 個 query，key 仍是全部；每個 query 的結果與一次算完逐位元相同）
+int attn_qt(); // 192（KVIS_ATTN_NW=8 時 128）
 int attention_rows(cudaStream_t s, const uint16_t *qkvh, const uint16_t *qkvl, int Np, int qt0, int nqt, uint16_t *oh, uint16_t *ol);
 int attention_wave_qt(); // 剛好填滿整數個 wave 的最少 query 塊數（分段送出的單位）
 

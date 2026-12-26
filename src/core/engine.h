@@ -112,9 +112,21 @@ void sm_engine_par_finish(sm_engine *e, int sid, const int32_t *gen, int ngen); 
 int sm_engine_par_solo(sm_engine *e, int sid, const int32_t *prompt, int np, const sm_gen *g, sm_tok_cb cb, void *ctx,
                        sm_gen_stats *st); // 只有一個請求：在 slot sid 走一般生成（推測解碼）；cb 回傳 false 中途停下
 double sm_engine_par_cost(sm_engine *e, int B); // B 個對話一起 decode 一步的預估牆鐘 ms（最佳分組；0 = 還沒量過）
-size_t sm_engine_par_mem(sm_engine *e); // 各 slot 佔的記憶體合計（位元組）
+size_t sm_engine_par_mem(sm_engine *e); // 各 slot 佔的記憶體合計（位元組）；已經放掉、只等背景寫進 SSD 的不算（CUDA，見 sm_engine_ssd_held）
+size_t sm_engine_par_slot_mem(sm_engine *e, int sid); // slot sid 佔的（par_mem 裡它的那一份；沒載入 = 0）
 size_t sm_engine_par_need(sm_engine *e, int ntok, int nlive); // nlive 個 slot 同時在用時，一個 slot 放 ntok 個 token 最多佔多少（KV 照 chunk 取整 + 狀態、快照（snap_cap）、待重放緩衝區；位元組）
 int sm_engine_par_trim(sm_engine *e, unsigned long long busy, size_t budget, bool one); // 超過 budget 就釋放閒置 slot（重算成本 × 近期度最小的先放；one：只放一組）；回傳放了幾組
+// serve 的 slot 記憶體調校值：各後端一份（engine_cuda.c、eng_metal_par.c），照那台機器量的，不做通用折衷
+typedef struct {
+    int level_min;     // 系統可用記憶體低於這個 % 就每秒放一組閒置的 slot（SALMON_MEM_LEVEL_MIN 可改）
+    int level_pad;     // slot 用滿預算時，系統可用記憶體要在 level_min + level_pad % 之上
+    double reserve_gb; // 沒設 SALMON_SLOT_MEM_GB 時：預算 = 實體記憶體 − 權重檔 − 這麼多
+    // 0：預算只在啟動時算一次；進場時每個對話預留到 prompt + max_tokens。
+    // > 0：預算隨系統實際可用記憶體重算；每個對話只先預留往後這麼多個 token，載入與長大之前先放掉閒置的 slot（serve.c 的 mem_plan）
+    int grow;
+    double stop_s;     // SIGTERM / SIGINT：最多花幾秒把各 slot 的狀態寫到 SSD 再結束（0 = 不寫，直接結束）
+} sm_mem_tune;
+extern const sm_mem_tune sm_engine_mem;
 // 縮小閒置的 slot（busy 位元 = 正在用，不動）：KV 容量縮到 max(kvlen, pos) + 餘量、對齊 4096；快照只留最長的 SALMON_IDLE_SNAPS 份（預設 2）。
 // 要在 GPU 閒置時呼叫（引擎執行緒、兩步之間）。回傳省下的位元組。par_trim 在超過 budget / one 模式時會先呼叫它，
 // 平常也會縮閒置超過 SALMON_SHRINK_IDLE 秒（預設 60）的；serve 一般不必自己叫
@@ -151,12 +163,17 @@ enum {
     SM_DC_READ_BYTES,    // 讀回的位元組
     SM_DC_READ_FAILED,   // 找到檔但讀回失敗
     SM_DC_READ_MISSES,   // 查了 SSD、沒有可用的檔
-    SM_DC_NOT_READ,      // SSD 有更長的檔，但已有的前綴 ≥ prompt 的一半，沒查 SSD
+    SM_DC_NOT_READ,      // SSD 有更長的檔，但沒讀（CUDA：讀檔比重算慢；Metal：已有的前綴 ≥ prompt 的一半）
     SM_DC_DELETED,       // 超過 SALMON_CACHE_GB 刪掉的檔
     SM_DC_TAKEOVER_LOST, // slot 換 prompt 時丟掉、SSD 也沒有的狀態（≥ SALMON_EVICT_PERSIST_MIN 個 token）
     SM_DC_NSTAT
 };
 void sm_engine_dc_stats(sm_engine *e, long long out[SM_DC_NSTAT]);
+// 等到排進背景的 SSD 寫入全部寫完（成功或失敗都算；成功的都已改名成正式的檔）。結束程序之前要呼叫，不然還沒寫完的狀態就丟了；
+// 哪個執行緒都可以呼叫，但等的時候引擎執行緒不能再排新的。Metal 的寫入是同步的：立刻回來
+void sm_engine_ssd_wait(sm_engine *e);
+// slot 已經放掉、只等背景寫檔的記憶體（位元組；不在 par_mem 裡，寫完就放掉）。只能在引擎執行緒呼叫。Metal：0
+size_t sm_engine_ssd_held(sm_engine *e);
 // 連續批次（W45）：多個 prompt 的 prefill 分段與一起 decode 交錯。先 sm_engine_par_pf_begin（還原快取的前綴、規劃檢查點；
 // persist / snapat 照呼叫前的設定），之後每步 decode（par_step）之外，另一次 forward 用 sm_engine_par_pfstep 把幾個 prompt 的
 // 下一段合成一段算（多序列 kpf，合計 ≤ budget 個 token；段停在檢查點與 64 的倍數）

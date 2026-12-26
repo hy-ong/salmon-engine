@@ -4,7 +4,7 @@
 #   tests/kpf/*.py     numpy 參考；KPF_PY 要有 numpy 與 gguf（Spark 上是 ~/salmon-engine-pf/venv/bin/python）
 KPF_NVX ?=
 KPF_CU  := $(wildcard src/cuda/kpf/*.cu)
-KPF_HDR := $(wildcard src/cuda/kpf/*.h) $(wildcard src/cuda/kpf/*.cuh) src/cuda/kops/kops.h
+KPF_HDR := $(wildcard src/cuda/kpf/*.h) $(wildcard src/cuda/kpf/*.cuh) src/cuda/kops/kops.h $(wildcard src/cuda/kops/*.cuh) # pfms.cu 用 kops 的查表與 prep 本體
 KPF_OBJ := $(patsubst src/cuda/kpf/%.cu,$(BUILD)/obj/kpf/%.o,$(KPF_CU))
 KPF_LIB := $(BUILD)/libkpf.a
 KPF_TST := $(patsubst tests/kpf/%.cu,$(BUILD)/kpf_%,$(wildcard tests/kpf/*.cu))

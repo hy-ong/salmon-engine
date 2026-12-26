@@ -1,6 +1,6 @@
 // kpf_gdn.h：Gated DeltaNet prefill（Qwen4：30 層，32 個 value head、16 個 key head），一段 T 個 token = kops_gdn_in + kops_gdn_step 逐 token 的語意（src/cuda/kops/gdn.cu）。
 // chunked WY 表示法，chunk 64（從這段的第 0 個 token 起算），FP16 mma.sync / FP32 累加；狀態留在暫存器裡，整段一個 kernel。
-// 一個 value head 一個 block（每個序列 32 個 block × 256 執行緒），依序跑完所有 chunk；另一個小 kernel 更新 conv 狀態。
+// 一個 value head 一個 block（每個序列 32 個 block × 256 執行緒），依序跑完所有 chunk；另一個小 kernel 更新 conv 狀態。分段版見 kpf_gdn_sp。
 // 多個序列（各自的狀態、各自從第 0 個 token 起）同一次 launch（grid = 32 × 序列數），每個序列的結果跟分開 launch 逐位元相同。
 //
 // 每個 chunk（γ_i = Π_{j≤i} e^{la_j}、塊內前綴和 G）：
@@ -47,9 +47,19 @@ typedef struct {
     void *gy;
     kpf_gdn_snap sn;
     kpf_gdn_qout qo;
+    int32_t *nf; // 不是 NULL：這段之後的 S、conv_st 有 NaN / inf 時 *nf = 1（沒有就不寫；檢查點不看），省掉另外掃一次狀態。只在整批都有 qo、
+                 // 沒有 KPF_GDN_IN16 時可用（否則 KPF_EARG）
 } kpf_gdn_seq;
 int kpf_gdn(kpf_stream s, int n, const kpf_gdn_seq *q, int ldab, kops_w conv_w, const float *A_neg, kops_w dt_bias, kops_w norm_w, int flags);
 size_t kpf_gdn_ws_bytes(int T);
+// 分段版（gdn.cu 的 k_gdn_sp）：結果與 kpf_gdn 逐位元相同。與 S 無關的部分（conv、KKᵀ / QKᵀ、三角求逆）拆成獨立的 block，跟遞迴同時在不同 SM 上做
+// （kpf_gdn 單序列只有 32 個 block，48 個 SM 閒 16 個）。每 B 個 chunk 一次 launch，共 ⌈chunk 數 / B⌉ + 1 次（兩個序列平分 B）＋ conv 狀態一次。
+// 1 ≤ nq ≤ 2、nq ≤ B ≤ KPF_GDN_SP_BMAX，每個序列都要有 qo，flags 只能是 0 或 KPF_GDN_QNR。
+// ws：kpf_gdn_sp_bytes(B)（128 位元組對齊；兩批中間結果，一個 chunk 約 2.3 MB：B ≤ 4 才留得住 GB10 的 24 MiB L2）
+enum { KPF_GDN_SP_BMAX = 8 };
+size_t kpf_gdn_sp_bytes(int B);
+int kpf_gdn_sp(kpf_stream s, int nq, const kpf_gdn_seq *q, int ldab, kops_w conv_w, const float *A_neg, kops_w dt_bias, kops_w norm_w, int flags,
+               void *ws, int B);
 
 // 量測用：只跑主 kernel 的一部分（mask：1 conv-in、2 chunk 內（KKᵀ / QKᵀ / 三角求逆 / XR / AΔ）、4 chunk 間（Sᵀ Kᵀ、Sᵀ Qᵀ、S 更新）、
 // 8 out（gated RMSNorm + z + 寫出）；可用 1、3、7、15，flags ≠ 0 時只有 15）。結果只在 mask = 15 時正確；conv 狀態不更新。

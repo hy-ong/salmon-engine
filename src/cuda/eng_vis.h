@@ -3,8 +3,11 @@
 // 執行模型：
 //   - CPU（sm_vis_probe / sm_vis_prep）：vis_pre.c（解碼、EXIF、smart_resize、resize、SHA-256），任何執行緒。
 //   - GPU：一條自己的 stream（non-blocking），encoder 用 kvis_job 分段送出：sm_engine_vis_poll 每次最多讓 2 段在 GPU 上排著，
-//     一段估計 SALMON_VIS_SLICE_MS（預設見 eng_vis.c）。同一時間只編一張圖（一份 ws）；其他的依 submit 的順序排隊。
-//     所以別的 stream（decode / prefill）在 GPU 上碰到的 encoder 工作最多兩段，引擎自己的 cudaFree（會等整個裝置）也只等這麼多。
+//     一段估計 SALMON_VIS_SLICE_MS（預設見 eng_vis.c）。圖依 submit 的順序一張接一張送（共用一份 ws）。
+//     所以 decode 在 GPU 上碰到的 encoder 工作最多兩段，引擎自己的 cudaFree（會等整個裝置）也只等這麼多。
+//     例外是 prefill：一段是一次 forward，host 送出後等它做完（6144 個 token 約 1.6 秒），中間沒有人 poll，只排兩段的話 encoder 很快就停住。
+//     所以 engine 送 prefill 之前用 eng_vis_ahead 先排大約等於那段 prefill 時間的段數（每段大小不變）：兩邊一起跑，
+//     那段 prefill 最多慢 encoder 排進去的時間（≤ 約 2 倍）；prefill 先做完時，剩下的段會跟接著的 decode 一起跑。
 //     實測（GB10，Ultra，4096 token 的圖，8 ms）：編碼期間 decode 每步約 +17 ms（B=1 61→30 tok/s、B=8 297→180、B=32 542→413），
 //     encoder 約拿到一半的 GPU（B=1 時 3.5 s，單獨 1.75 s）；不分段時 decode 一次卡 0.64–1.8 s（16384 token：3.2–17 s）。
 //     attention 的段以「剛好填滿整數個 wave」的 query 塊數為單位（attention_wave_qt），分段與一次送完逐位元相同、時間差 < 1%。
@@ -20,6 +23,7 @@ eng_vis *eng_vis_new(eng *E); // E->m->vis 不是 NULL 時；只建 stream，不
 void eng_vis_free(eng_vis *V);
 int eng_vis_submit(eng_vis *V, sm_vis_img *p);
 int eng_vis_poll(eng_vis *V, int h);
+void eng_vis_ahead(eng_vis *V, double ms); // 接下來 host 約有 ms 不會 poll：先排好估計這麼久的段（含還排著的）。V = NULL 或沒有圖在等時不做事
 int eng_vis_wait(eng_vis *V, int h); // poll 到不是 0 為止（等 GPU，不空轉）
 bool eng_vis_get(eng_vis *V, int h, int r0, sm_img *out);
 void eng_vis_release(eng_vis *V, int h);

@@ -10,6 +10,7 @@
 // 遮罩（第 z 個 token、key 位置 k、所在區塊 b = k / 4）：k ≤ p0 + z，而且（dense_z、或 k ≥ ⌊(p0 + z + 1) / 4⌋·4、或 b 在 sel_z 裡）。
 #include "select.cuh"
 #include "kv.cuh"
+#include <stdio.h>
 #include <stdlib.h>
 
 namespace kops {
@@ -359,6 +360,26 @@ __global__ void __launch_bounds__(HD) k_attn_merge_ms_q(const kops_seq *sq, cons
     attn_merge_body<true>(part + r * NCH * QH * PST, qg + r * 2 * QH * HD, y + r * QH * HD, nch, 0, 0, qx_row(yq, r, QH * HD));
 }
 
+// shared memory 的 carveout 開到最大（KOPS_ATT_CARVEOUT=1；預設不設。同 kq.cu 的 launch：不設時 driver 可能只給一個 block 的量，實際同時
+// 駐留的 block 比段數少）。只是給 driver 的提示，不改 kernel 的算式；段數 nch 會改加總順序，所以一律用設定之前算好的值（tc_nch 先算 nch 才
+// 呼叫這裡），開不開 nch 都一樣。開著時印出設定前後 occupancy API 的值
+static bool tc_carve_on() {
+    static int v = -1;
+    if (v < 0) {
+        const char *ev = getenv("KOPS_ATT_CARVEOUT");
+        v = ev && atoi(ev);
+    }
+    return v;
+}
+static cudaError_t tc_carve(const void *k, const char *name, int MT, int nch) {
+    if (!tc_carve_on()) return cudaSuccess;
+    int o0 = 0, o1 = 0;
+    cudaError_t e = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&o0, k, MT * 128, tc_smem(MT));
+    if (e == cudaSuccess) e = cudaFuncSetAttribute(k, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);
+    if (e == cudaSuccess) e = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&o1, k, MT * 128, tc_smem(MT));
+    if (e == cudaSuccess) fprintf(stderr, "[kops] %s MT=%d：carveout 最大，occupancy %d → %d，段數 %d（不變）\n", name, MT, o0, o1, nch);
+    return e;
+}
 // 段數：同時能駐留的 block 數（一波做完；多出來的段要第二波，短 context 時整體變慢）
 template <int MT> static int tc_nch(int *nch_out) {
     static int nch = 0;
@@ -374,6 +395,8 @@ template <int MT> static int tc_nch(int *nch_out) {
         nch = ev ? atoi(ev) : occ * sms / KVH;
         if (nch < 1) nch = 1;
         if (nch > NCH) nch = NCH;
+        e = tc_carve((const void *)k_attn_tc<MT>, "k_attn_tc", MT, nch); // 一定在 nch 算好之後
+        if (e != cudaSuccess) { nch = 0; return (int)e; }
     }
     *nch_out = nch;
     return 0;
@@ -421,19 +444,20 @@ extern "C" size_t kops_attn_ms_ws_stride(int cap_max) { return (kops_attn_ws_byt
 extern "C" int kops_attn_ms(kops_stream s, int ns, const kops_seq *sq, int ai, int cap_max, const float *q, const uint32_t *sel, int dense_only,
                             const float *qg, float *part, void *wsv, float *y, int rot, const kops_qx *yq) {
     if (ns < 1 || ns > 65535 || ai < 0 || ai >= KOPS_NATT) return (int)cudaErrorInvalidValue;
+    int nch = 0, e = tc_nch<1>(&nch);
+    if (e) return e;
     static bool init = false;
     if (!init) {
         cudaError_t ce = cudaFuncSetAttribute(k_attn_tc_ms, cudaFuncAttributeMaxDynamicSharedMemorySize, tc_smem(1));
+        if (ce == cudaSuccess) ce = tc_carve((const void *)k_attn_tc_ms, "k_attn_tc_ms", 1, nch);
         if (ce != cudaSuccess) return (int)ce;
         init = true;
     }
     uint32_t *ws = (uint32_t *)wsv;
     const size_t wsst = kops_attn_ms_ws_stride(cap_max) / 4;
     const int bmw = (cap_max / CR + 8 + 31) / 32;
-    int e = launch(s, dim3(ns), dim3(PL_T), (size_t)bmw * 4, k_attn_plan_ms, sq, ai, sel, dense_only, ws, wsst);
+    e = launch(s, dim3(ns), dim3(PL_T), (size_t)bmw * 4, k_attn_plan_ms, sq, ai, sel, dense_only, ws, wsst);
     if (e) return e;
-    int nch = 0;
-    if ((e = tc_nch<1>(&nch))) return e;
     e = launch(s, dim3(nch, KVH, ns), dim3(128), tc_smem(1), k_attn_tc_ms, sq, ai, q, (const uint32_t *)ws, wsst, dense_only, part, nch);
     if (e) return e;
     if (yq && !rot) return launch(s, dim3(QH, ns), dim3(HD), 0, k_attn_merge_ms_q, sq, (const float *)part, qg, y, nch, qx_arg(yq));

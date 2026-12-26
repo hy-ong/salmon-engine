@@ -24,21 +24,22 @@ size_t eng_mtp4_bytes(const eng_mtp4 *M);
 bool eng_mtp4_feed(void *M, eng *E, const eng_mseq *q, int nq, const float *h, const float *out, const float *inj);
 // slot sid 的狀態從別處換進來了：留著的最後一列作廢
 void eng_mtp4_reset(eng_mtp4 *M, int sid);
-// slot sid 的 MTP KV：佔的裝置記憶體 / 放掉（slot 釋放時；之後用到再從 0 配置）。eng_mtp4_kv_bytes：ntok 個 token 要的 MTP KV
+// slot sid 的 MTP KV：佔的裝置記憶體 / 放掉（slot 釋放時；之後用到再從 0 配置）。eng_mtp4_kv_bytes：ntok 個 token 的對話的 MTP KV 最多多大
 size_t eng_mtp4_slot_bytes(const eng_mtp4 *M, int sid);
 void eng_mtp4_slot_free(eng_mtp4 *M, int sid);
-size_t eng_mtp4_kv_bytes(int ntok);
+size_t eng_mtp4_kv_bytes(const eng_mtp4 *M, int ntok);
 // 單一對話的第一輪：位置 np − 1 的列（hook 留著的；token = first）猜 + 連續猜（結果在 rep[0]）。送出就回傳。
 // 沒有留著位置 np − 1 的列時回傳 false 且 *ok = true（呼叫端改從沒有猜測的一輪開始）
 bool eng_mtp4_start(eng_mtp4 *M, eng *E, eng_slot *S, int32_t first, int np, bool *ok);
 // 接受判定的結果 [E_BMAX][2]（裝置；slot i 的 kops_spec_accept 寫 jn + 2i）
 int32_t *eng_mtp4_jn(eng_mtp4 *M);
 // 驗證（一次 eng_fwd_async，各 slot 的列 rows[i] 在 E->h；hook 寫過 KV）與接受判定之後：每個 slot 從第 j 列猜下一輪（結果 rep[i]）。
-// sv[i]->pos 是這輪第 0 列的位置（驗證不動 host 的 pos）。送出就回傳。B = 1 時用 CUDA Graph（依 slot）
+// sv[i]->pos 是這輪第 0 列的位置（驗證不動 host 的 pos）。送出就回傳。B = 1 時用 CUDA Graph（依 slot）；B ≥ 2 直接送 kernel，SALMON_GRAPH_MTP=1 時每個 B 一個 graph
 bool eng_mtp4_round(eng_mtp4 *M, eng *E, int B, eng_slot *const *sv, const mtp4_row *rows);
 // 把 rep[0 … B) 讀回 pinned（送出就回傳；eng_sync 之後 eng_mtp4_rep 可讀）
 bool eng_mtp4_report(eng_mtp4 *M, eng *E, int B);
 const mtp4_rep *eng_mtp4_rep(const eng_mtp4 *M);
+void eng_mtp4_prof(const eng_mtp4 *M); // B ≥ 2 的 graph 的累計印到 stderr（SALMON_PAR_PROF）
 int eng_mtp4_k(const eng_mtp4 *M); // 每輪連續猜幾個（SALMON_MTP_K，1…MTP4_KMAX）
 // 單一對話依機率截短的門檻（eng_spec.c 的 SALMON_MTP_CONF；> 0 時一輪的 graph 只猜會被驗證的：前 k 個的機率累乘 ≥ conf 才猜第 k + 1 個）
 void eng_mtp4_conf(eng_mtp4 *M, float conf);
