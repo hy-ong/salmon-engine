@@ -17,6 +17,11 @@ The project is now **salmon-engine**: qwental (Metal, this repository up to 1.8.
 - Up to 12 requests run at once by default (before, 16); more wait in the queue. `--parallel` is no longer in `--help`, the README or the systemd templates; `SALMON_PARALLEL` is gone from `salmon-serve.service` and `salmon-serve.env.example`, update both files together.
 - Dashboard and `/status` (`slots_last`): only the running and the 16 most recently used slots are listed.
 
+### Spark deployment 0.2.2 — 2026-12-27
+
+- The number of conversations kept is limited by memory only, 12 requests run at once, and a new conversation does not replace an older one while a slot is unused (see above).
+- `salmon-serve.service` and `salmon-serve.env` change together: `--parallel` and `SALMON_PARALLEL` are gone.
+
 ### Spark deployment 0.2.1 — 2026-12-26
 
 - Concurrent MTP verifies up to 128 rows per round instead of 72 (`SM_BMAX`, `SALMON_PAR_ROWS`): total throughput +15 % at 48 conversations, +9–11 % at 64, unchanged up to 32. Replies are identical.
