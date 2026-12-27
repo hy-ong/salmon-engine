@@ -193,7 +193,7 @@ html,body{margin:0;background:var(--st-bg);color:var(--st-ink);font-family:var(-
 .par-queue:empty{display:none}
 .par-queue span{padding:2px 8px;border-radius:var(--st-r-pill);background:var(--st-warn-tint);color:var(--st-warn-text);font-variant-numeric:tabular-nums}
 .slots{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:6px}
-@media (min-width:1280px){.slots{grid-template-columns:repeat(8,minmax(0,1fr))}} /* 64 slots = 8 x 8 */
+@media (min-width:1280px){.slots{grid-template-columns:repeat(8,minmax(0,1fr))}}
 .slot{display:flex;flex-direction:column;gap:3px;padding:6px 8px;border:1px solid var(--st-line-soft);border-radius:10px;background:var(--st-bg);
       font-size:11px;line-height:1.35;font-variant-numeric:tabular-nums;cursor:pointer;min-width:0;text-align:left;color:inherit;font-family:inherit}
 .slot:hover{border-color:var(--st-line)}
@@ -260,7 +260,7 @@ html,body{margin:0;background:var(--st-bg);color:var(--st-ink);font-family:var(-
       <div class="par-sum" id="par-sum"></div>
       <div class="par-queue" id="par-queue"></div>
       <div class="slots" id="slots"></div>
-      <p class="muted small par-note">One cell per KV slot. A running request shows its live progress; a free slot shows the last request it served.
+      <p class="muted small par-note">Running and recently used KV slots. A running request shows its live progress; a free slot shows the last request it served.
         Click a cell to show it in Context fill.</p>
     </div>
 
@@ -730,15 +730,16 @@ function renderParallel(s, L) {
   if (par <= 1) return;
   const bySlot = new Map(L.act.filter((a) => a.slot >= 0).map((a) => [a.slot, a]));
   const lastBySlot = new Map((s.slots_last || []).map((r) => [r.slot, r]));
-  $("slots").innerHTML = Array.from({length: par}, (_, k) => slotCell(k, bySlot.get(k), lastBySlot.get(k))).join("");
+  const shown = [...new Set([...bySlot.keys(), ...lastBySlot.keys()])].sort((a, b) => a - b); // there can be thousands of slots: only running and recently used ones
+  $("slots").innerHTML = shown.map((k) => slotCell(k, bySlot.get(k), lastBySlot.get(k))).join("");
   const spec = L.dec.filter((a) => a.rounds > 0);
   const sr = spec.reduce((n, a) => n + a.rounds, 0), sa = spec.reduce((n, a) => n + a.accepted, 0);
   const rd = s.round || {};
   const cell = (k, v, u, tip) => `<div title="${esc(tip || "")}"><span class="k">${esc(k)}</span><span class="v">${esc(v)}${u ? `<small>${esc(u)}</small>` : ""}</span></div>`;
-  const reason = s.queue_reason === "limit" ? "all slots busy" : s.queue_reason === "memory" ? "waiting for memory" : s.queue_reason === "busy" ? "engine busy" : "";
+  const reason = s.queue_reason === "limit" ? "at the limit" : s.queue_reason === "memory" ? "waiting for memory" : s.queue_reason === "busy" ? "engine busy" : "";
   $("par-sum").innerHTML = [
-    cell("Running", `${L.act.length} / ${par}`, "", "Requests that have a KV slot now, of the --parallel limit."),
-    cell("Queued", fmt(L.queued), reason, "Requests waiting for a slot. 'all slots busy': --parallel requests are running; 'waiting for memory': the slot memory budget is taken by running requests; 'engine busy': the engine takes it at its next step."),
+    cell("Running", `${L.act.length} / ${par}`, "", "Requests running now, of the most that run at once."),
+    cell("Queued", fmt(L.queued), reason, "Requests waiting for a slot. 'at the limit': the most that run at once are running; 'waiting for memory': the slot memory budget is taken by running requests; 'engine busy': the engine takes it at its next step."),
     cell("Longest wait", L.queued ? secs(s.queue_wait_max_s) : "–"),
     cell("Throughput", fmt(liveRate || 0, 1), "tok/s", "Answer tokens all requests together wrote per second, between the last two polls (about 1 s): Δ(answer tokens of finished + running requests) ÷ Δt. Not a sum of per-request speeds."),
     cell("This round", L.act.length && rd.rows != null ? `${rd.rows} rows` : "–", L.act.length && rd.mode ? MODE[rd.mode] || rd.mode : "",
@@ -754,7 +755,7 @@ function renderParallel(s, L) {
   const q = s.queue || [];
   $("par-queue").innerHTML = q.slice(0, 24).map((x) => `<span title="request #${x.id}">#${x.id} · ${kfmt(x.prompt)} tok · ${secs(x.wait_s)}</span>`).join("") +
                             (q.length > 24 ? `<span>+${q.length - 24} more</span>` : "");
-  $("par-sub").textContent = `--parallel ${par}`;
+  $("par-sub").textContent = `up to ${par} at once`;
 }
 $("slots").addEventListener("click", (e) => {
   const b = e.target.closest(".slot");
