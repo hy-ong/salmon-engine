@@ -114,33 +114,34 @@ int sm_slot_pick(const sm_host *h, const int *c, int np) {
     for (int i = 1; i < h->nslots; i++) if (h->sv[i]->used < h->sv[o]->used) o = i;
     return o;
 }
-int sm_par_pick(sm_host *h, const int *c, int np, unsigned long long busy, double now, double age, bool recip) {
+static bool in_use(const bool *busy, int i) { return busy && busy[i]; }
+int sm_par_pick(sm_host *h, const int *c, int np, const bool *busy, double now, double age, bool recip) {
     int best = -1, bc = -1, bloss = 0;
     for (int i = 0; i < h->nslots; i++) {
         sm_slot_meta *S = h->sv[i];
-        if (busy >> i & 1) { S->last = now; continue; }
+        if (in_use(busy, i)) { S->last = now; continue; }
         if (!S->live) continue;
         const int k = c[i], keep = sm_snap_keep_pos(S, S->kvlen), loss = keep > k ? keep - sm_snap_keep_pos(S, k < np - 1 ? k : np - 1) : 0;
         if ((k >= 1024 || k >= np / 2) && loss <= (16384 > k ? 16384 : k) && (k > bc || (k == bc && loss < bloss))) { best = i; bc = k; bloss = loss; }
     }
     if (best >= 0) return best;
-    for (int i = 0; i < h->nslots; i++) if (!(busy >> i & 1) && !h->sv[i]->live) return i;
+    for (int i = 0; i < h->nslots; i++) if (!in_use(busy, i) && !h->sv[i]->live) return i;
     double bs = 1e300;
     for (int i = 0; i < h->nslots; i++) {
         const sm_slot_meta *S = h->sv[i];
-        if (busy >> i & 1) continue;
+        if (in_use(busy, i)) continue;
         const int keep = sm_snap_keep_pos(S, S->kvlen);
         const double loss = keep > c[i] ? keep : 0, t = 1.0 + (now - S->last) / age, sc = recip ? loss * (1.0 / t) : loss / t;
         if (sc < bs || (sc == bs && best >= 0 && S->used < h->sv[best]->used)) { bs = sc; best = i; }
     }
     return best;
 }
-int sm_slot_victim(const sm_host *h, unsigned long long busy, int keep, double now, double age) {
+int sm_slot_victim(const sm_host *h, const bool *busy, int keep, double now, double age) {
     int v = -1;
     double vs = 1e300;
     for (int i = 0; i < h->nslots; i++) {
         const sm_slot_meta *S = h->sv[i];
-        if ((busy >> i & 1) || !S->live || i == keep) continue;
+        if (in_use(busy, i) || !S->live || i == keep) continue;
         const double sc = sm_snap_keep_pos(S, S->kvlen) / (1.0 + (now - S->last) / age);
         if (sc < vs) { vs = sc; v = i; }
     }

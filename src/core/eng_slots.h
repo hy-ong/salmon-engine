@@ -23,6 +23,7 @@ typedef struct sm_snap_meta {
     int kvlen;               /* 前綴快取用：token 歷史的前 kvlen 個已確定（prompt + 確定餵進去的生成） */ \
     int exact;               /* 狀態到這個位置為止全由 prefill 從 0 算出（−1 = 不是） */                \
     int tag;                 /* 請求 id（−1 = 無） */                                                   \
+    bool nf_bad;             /* 因 NaN / inf 丟掉過，之後還沒有新的 prefill（slot 清空、釋放時不變） */ \
     int nsnap;                                                                                          \
     unsigned long long used; /* 最近一次開始 prompt 的順序 */                                           \
     double last;             /* 最近一次用到（秒） */                                                   \
@@ -32,11 +33,10 @@ typedef struct sm_slot_meta { SM_SLOT_META_FIELDS } sm_slot_meta;
 
 // sm_engine 裡兩個後端相同的 host 端狀態，嵌法同上（SM_HOST）
 #define SM_HOST_FIELDS                                                                                  \
-    sm_slot_meta *sv[SM_PAR_MAX]; /* 各 slot 的 metadata（指進後端的 slot，開引擎時填好） */            \
+    sm_slot_meta **sv;            /* [nslots] 各 slot 的 metadata（指進後端的 slot，開引擎時配置、填好） */ \
     int nslots;                                                                                         \
     int cur;                      /* 單一對話模式的 slot */                                             \
     unsigned long long clk;       /* used、快照的 age 用的計數 */                                       \
-    unsigned long long nf_bad;    /* 位元 = slot 因 NaN / inf 丟掉過 */                                 \
     int persist[8], npersist;     /* 接下來的 prompt 要寫 SSD 的位置 */                                 \
     int snapat[SM_PAR_SNAPAT_MAX], npin_at; /* 同上，只存快照的位置 */                                  \
     int xs_n;                     /* 上一次還原從別的 slot 複製了幾個 token */
@@ -67,12 +67,12 @@ int sm_slots_live(const sm_host *h); // 在用的 slot 數
 int sm_xs_find(const sm_host *h, const sm_slot_meta *S, const int *c, int np, int have, int *bs, int *bk);
 // 單一對話：共同前綴最長的；太短就用沒配置過的 / 最久沒用的
 int sm_slot_pick(const sm_host *h, const int *c, int np);
-// 並發：選沒在用的 slot（busy 位元 = 正在用），−1 = 沒有。共同前綴夠長、不會為它丟掉太多別的狀態的優先；再來是沒配置過的；最後是
+// 並發：選沒在用的 slot（busy[i] = slot i 正在用；NULL = 都沒有），−1 = 沒有。共同前綴夠長、不會為它丟掉太多別的狀態的優先；再來是沒配置過的；最後是
 // 會丟掉的狀態 × 近期度最小的（age 秒為單位，同分取最久沒用的）。正在用的 slot 順便把 last 記成 now。
 // recip：近期度先取倒數再乘（CUDA）；否則直接除（Metal）。兩種只差最後一位的捨入，各自照原本的
-int sm_par_pick(sm_host *h, const int *c, int np, unsigned long long busy, double now, double age, bool recip);
+int sm_par_pick(sm_host *h, const int *c, int np, const bool *busy, double now, double age, bool recip);
 // 記憶體超過預算時先放哪個 slot：重算成本（最長的跨請求快照）× 近期度最小的，−1 = 沒有。正在用的（busy）與 keep（−1 = 沒有）不放
-int sm_slot_victim(const sm_host *h, unsigned long long busy, int keep, double now, double age);
+int sm_slot_victim(const sm_host *h, const bool *busy, int keep, double now, double age);
 
 // ---------------------------------------------------------------- 後端提供給 eng_par.c 的（SM_HOST 必須是 struct sm_engine 的第一個成員）
 sm_slot_meta *sm_host_slot(sm_engine *e, int sid); // 進並發模式；NULL = 沒有這個 slot

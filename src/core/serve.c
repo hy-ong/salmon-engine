@@ -1,6 +1,7 @@
 // from v1.8.0 (tools/serve.c, tag v1.8.0 = 7ca8eec).
 // HTTP server（源自 v1.8.0；engine 在連結時選後端）：Anthropic Messages API（/v1/messages，含串流）與 OpenAI Chat Completions（/v1/chat/completions）
-// 預設最多 16 個請求同時進行（--parallel N 改上限，最多 64；--parallel 1 = 一次一個）。
+// 最多 PAR_DEF 個請求同時進行，多的排隊；做完的對話留在 slot 裡等下次接續，組數只受記憶體限制（sm_mem_tune 的 slot_min）。
+// --parallel N 改同時進行的上限（1 … 64，1 = 一次一個）。
 // 照當下的請求數與實測速度自動選推測解碼（輪流，≤ 3 個對話時才考慮；SALMON_PAR_SLICE_MAX）或一起 decode（超過 8 個時分組），
 // 一起 decode 的 greedy 輸出與單獨跑逐位元相同（推測解碼的驗證只差捨入，near-tie 處可能分岔）。
 // 串流時每 10 秒沒有輸出就送 keepalive（ping）；用戶端斷線就取消請求（GPU 停下、slot 放出來）。思考太長時收尾、留空間給回答
@@ -9,7 +10,7 @@
 // 一段約 SALMON_PAR_CHUNK_MS（預設 200）、兩段之間生成至少 max(一段的時間, SALMON_PAR_DECODE_MS（預設 200）)；系統可用記憶體低於
 // SALMON_MEM_LEVEL_MIN %（預設：Metal 20、CUDA 10）時逐一釋放閒置的 slot。同時在 prefill、共用至少 SALMON_COAL_MIN（預設 2048，0 = 關）個 token 前綴的 prompt
 // 只算一次共用的部分，其他的從那個 slot 複製（coal_plan）。
-// 用法：build/salmon-serve [--model models/qwen4-ultra] [--port 8080] [--ctx 131072] [--host 127.0.0.1] [--slots 3] [--cache-dir cache] [--stats-file PATH] [--parallel [N]] [--version]
+// 用法：build/salmon-serve [--model models/qwen4-ultra] [--port 8080] [--ctx 131072] [--host 127.0.0.1] [--slots N] [--cache-dir cache] [--stats-file PATH] [--version]
 // --model：模型目錄（預設 models/qwen4-ultra），src/core/model.c 依目錄內容分辨兩種：
 //   官方：Strata 官方 Qwen4-35B-A3B 的 *Ultra.strata、*MTP.strata、*PLE-Q8_0.gguf（tokenizer 用 tokenizer/tokenizer.json；+ 可選的 *Vision.strata：圖片輸入）；
 //   GGUF：qwen4exp 的 GGUF 主檔（例如 OpenUncensored 的 Qwen4-35B-A3B-Uncensored-Q8_0.gguf）+ 可選的 mtp-*.gguf（+ 可選的 mmproj：圖片輸入），
@@ -1374,7 +1375,8 @@ static void handle_chat(conn *c, const char *body, size_t blen, bool openai) {
 // ---------------------------------------------------------------- --parallel N：多個請求一起 decode
 // 連線執行緒：讀請求、解析（chat_begin）→ 排進佇列 → 等 engine 執行緒做完 → 收尾（chat_end）
 // engine 執行緒：新請求逐一 prefill（期間其他對話暫停），之後每步一起 decode（sm_engine_par_step），token 經 on_token 串流給各自的連線
-static int PAR = -1; // 同時最多幾個請求；-1 = 自動（16）
+enum { PAR_DEF = 16 };
+static int PAR = PAR_DEF; // 同時最多幾個請求
 static pthread_mutex_t q_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t q_cv = PTHREAD_COND_INITIALIZER;
 static job *q_head, *q_tail;
@@ -2298,9 +2300,17 @@ static size_t mem_plan(job **act, int na) {
     for (int i = 0; i < na; i++) grow += r[i].use - mem[i];
     return grow < SLOT_BUDGET ? SLOT_BUDGET - grow : 0;
 }
+// 進行中的對話用的 slot（engine.h 的 busy）。引擎執行緒專用；下一次呼叫之前有效
+static const bool *busy_slots(job **act, int na) {
+    static bool *b;
+    const size_t n = (size_t)sm_engine_par_slots(E);
+    if (!b && !(b = malloc(n))) { fprintf(stderr, "❌ 記憶體不夠（slot 表）\n"); exit(1); }
+    memset(b, 0, n);
+    for (int i = 0; i < na; i++) b[act[i]->sid] = true;
+    return b;
+}
 static void mem_guard(job **act, int na) {
-    unsigned long long busy = 0;
-    for (int i = 0; i < na; i++) busy |= 1ull << act[i]->sid;
+    const bool *busy = busy_slots(act, na);
     const size_t lim = sm_engine_mem.grow ? mem_plan(act, na) : SLOT_BUDGET;
     if (sm_engine_par_mem(E) > lim) { // 先縮閒置 slot 的 KV 容量（不丟快取的內容），還是超過才整組釋放
         const size_t f = sm_engine_par_shrink(E, busy);
@@ -2711,21 +2721,20 @@ static void lt_start(void) {
     plat_sigwait_start(sigs, 2, lt_on_signal, NULL);
 }
 // ---- dashboard 的最近請求（同 Strata /metrics 的 requests：保留最近 RQ_KEEP 個，/status 預設送最新的 12 個，?requests=all 全部）
-// 與每個 KV slot 最後完成的請求（並發監看的每路狀態）。chat_end 每個請求寫一次（連線執行緒，rq_mu）
+// 與最近用過的 SLOT_SHOW 個 KV slot 各自最後完成的請求（並發監看的每路狀態）。chat_end 每個請求寫一次（連線執行緒，rq_mu）
 typedef struct {
     int id, slot, np, cached, gen, rounds, acc;
     char fin;                    // 's' 停止、'l' max_tokens、'c' context 滿、'd' 用戶端斷線、'e' 錯誤
     double t, dur, ttft, pf_ms, dec_ms; // t = 結束的 unix 時間；dur = 收到 → 結束；ttft < 0 = prompt 沒算完
     double queue; // 排隊（收到 → engine 收進來；沒收進來就結束的 = dur）
 } rq_rec;
-enum { RQ_KEEP = 500, RQ_SHOW = 12 };
-static rq_rec rq_ring[RQ_KEEP], rq_slot[SM_PAR_MAX];
+enum { RQ_KEEP = 500, RQ_SHOW = 12, SLOT_SHOW = 16 };
+static rq_rec rq_ring[RQ_KEEP];
 static int rq_n, rq_pos;               // 保留幾筆、下一筆寫在哪
-static unsigned long long rq_slot_has; // 哪些 slot 有完成過的請求
 static pthread_mutex_t rq_mu = PTHREAD_MUTEX_INITIALIZER;
 static void rq_add(const job *j, bool dead) {
     const sm_gen_stats *st = &j->st;
-    rq_rec r = {.id = j->id, .slot = PAR > 1 && j->sid >= 0 && j->sid < SM_PAR_MAX ? j->sid : -1, .np = j->np, .cached = st->cached,
+    rq_rec r = {.id = j->id, .slot = PAR > 1 && j->sid >= 0 ? j->sid : -1, .np = j->np, .cached = st->cached,
                 .gen = st->gen, .rounds = st->rounds + j->brounds, .acc = st->accepted + j->bacc,
                 .fin = dead ? 'd' : j->fin == SM_FIN_ERROR ? 'e' : j->fin == SM_FIN_LENGTH ? 'l' : j->fin == SM_FIN_CTX ? 'c' : 's',
                 .t = wall_now(), .dur = sm_now() - j->tc, .ttft = st->prompt ? (j->t0 > 0 ? j->t0 - j->tc : 0) + st->prefill_ms / 1e3 : -1,
@@ -2736,7 +2745,6 @@ static void rq_add(const job *j, bool dead) {
     rq_ring[rq_pos] = r;
     rq_pos = (rq_pos + 1) % RQ_KEEP;
     if (rq_n < RQ_KEEP) rq_n++;
-    if (r.slot >= 0) { rq_slot[r.slot] = r; rq_slot_has |= 1ull << r.slot; }
     pthread_mutex_unlock(&rq_mu);
 }
 static void rq_json(sbuf *o, const rq_rec *r, bool slot) { // 一筆（slot：並發監看用的精簡版）
@@ -2873,14 +2881,17 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
         for (const job *q = q_head; q && nq < SM_PAR_MAX; q = q->next, nq++)
             sb_printf(&o, "%s{\"id\":%d,\"prompt\":%d,\"wait_s\":%.1f}", nq ? "," : "", q->id, q->np, now - q->tc);
         pthread_mutex_unlock(&q_mu);
-        sb_puts(&o, "],\"slots_last\":["); // 每個 KV slot 最後完成的請求
+        sb_puts(&o, "],\"slots_last\":["); // 最近用過的 slot 各自最後完成的請求（新的在前）：slot 可能上千個，只送 SLOT_SHOW 個
         pthread_mutex_lock(&rq_mu);
-        bool first = true;
-        for (int k = 0; k < PAR && k < SM_PAR_MAX; k++) {
-            if (!(rq_slot_has >> k & 1)) continue;
-            if (!first) sb_puts(&o, ",");
-            first = false;
-            rq_json(&o, &rq_slot[k], true);
+        int shown[SLOT_SHOW], ns = 0;
+        for (int k = 0; k < rq_n && ns < SLOT_SHOW; k++) {
+            const rq_rec *r = &rq_ring[(rq_pos - 1 - k + RQ_KEEP) % RQ_KEEP];
+            bool dup = r->slot < 0;
+            for (int i = 0; i < ns; i++) dup |= shown[i] == r->slot;
+            if (dup) continue;
+            if (ns) sb_puts(&o, ",");
+            shown[ns++] = r->slot;
+            rq_json(&o, r, true);
         }
         pthread_mutex_unlock(&rq_mu);
         const int rm = __atomic_load_n(&st_rnd_mode, __ATOMIC_RELAXED);
@@ -2913,27 +2924,33 @@ static void stop_save(job **act, int na) {
     sm_engine_ssd_wait(E); // 之前排進背景的先寫完：下面量到的才是這一組自己的時間
     double rate = 1e9; // 位元組 / 秒；還沒量過時保守一點（實測約 2.5 GB/s）
     int saved = 0, left = 0;
-    unsigned long long seen = 0;
+    bool *seen = calloc((size_t)ns, 1), *keep = malloc((size_t)ns); // 處理過的；par_trim 這次不能放的
+    if (!seen || !keep) { free(seen); free(keep); return; }
+    memset(keep, true, (size_t)ns);
     long long d0[SM_DC_NSTAT], d1[SM_DC_NSTAT];
     for (;;) {
         int s = -1;
         size_t b = 0;
         for (int i = 0; i < ns; i++) {
-            const size_t m = seen >> i & 1 ? 0 : sm_engine_par_slot_mem(E, i);
+            const size_t m = seen[i] ? 0 : sm_engine_par_slot_mem(E, i);
             if (m > b) { b = m; s = i; }
         }
         if (s < 0) break;
-        seen |= 1ull << s;
+        seen[s] = true;
         const double t = sm_now();
         if ((double)b / rate > stop_t + sm_engine_mem.stop_s - t) { left++; continue; }
         sm_engine_dc_stats(E, d0);
-        sm_engine_par_trim(E, ~(1ull << s), 0, false); // 只放這一組（CUDA 只是排進背景寫檔）
+        keep[s] = false;
+        sm_engine_par_trim(E, keep, 0, false); // 只放這一組（CUDA 只是排進背景寫檔）
+        keep[s] = true;
         sm_engine_ssd_wait(E);                         // 寫完才算：量得到速度，程序結束時也沒有寫到一半的
         sm_engine_dc_stats(E, d1);
         saved++;
         const double w = (double)(d1[SM_DC_WRITE_BYTES] - d0[SM_DC_WRITE_BYTES]);
         if (w > 256e6) rate = w / (sm_now() - t);
     }
+    free(seen);
+    free(keep);
     fprintf(stderr, "[stop] slot 的狀態寫到 SSD：處理 %d 組、來不及 %d 組，從收到 signal 起 %.1f 秒\n", saved, left, sm_now() - stop_t);
 }
 static void *par_loop(void *arg) {
@@ -3052,12 +3069,10 @@ static void *par_loop(void *arg) {
                     break;
                 }
             }
-            unsigned long long busy = 0;
-            for (int i = 0; i < na; i++) busy |= 1ull << act[i]->sid;
             j->t0 = j->tg0 = sm_now();
             j->rng = j->gp.seed ? j->gp.seed : 0x1234567ull;
             if (conn_dead(j->c)) { par_done(j, SM_FIN_CALLBACK); continue; } // 排隊時就斷線了
-            j->sid = sm_engine_par_pick(E, j->ids, j->np, busy);
+            j->sid = sm_engine_par_pick(E, j->ids, j->np, busy_slots(act, na));
             if (j->sid < 0) { par_fail(j, 529, "overloaded: no free KV slot"); continue; }
             sm_engine_par_tag(E, j->sid, j->id);
             if (j->gp.max_tokens <= 0) { par_done(j, SM_FIN_LENGTH); continue; }
@@ -3432,7 +3447,6 @@ static void *conn_main(void *arg) {
 
 int main(int argc, char **argv) {
     int port = 8080, ctx = 131072;
-    setenv("SALMON_SLOTS", "3", 0); // --parallel 1 時 3 組 KV slot（主對話、權限判斷等不同前綴的請求各自快取）；並發時至少跟並發數一樣多（下面）
     const char *host = "127.0.0.1", *cache_dir = "cache"; // 持久化前綴快取（SSD），"" = 不用
     const char *stats_file = NULL; // 累計數字的檔案：NULL = cache_dir/stats.json（cache_dir 是 "" 時不保留），"" = 不保留
     for (int i = 1; i < argc; i++)
@@ -3449,15 +3463,15 @@ int main(int argc, char **argv) {
                    "                  Metal: a qwen4exp GGUF only; MTP files are not used and images get HTTP 400\n"
                    "  --cache-dir D   SSD prefix cache (\"\" = off); also holds stats.json (lifetime totals)\n"
                    "  --stats-file F  lifetime totals + per-day usage (default D/stats.json, \"\" = off); saved every 30 s and on SIGTERM/SIGINT\n"
-                   "  --parallel N    concurrent requests (default 16, 1 = one at a time)\n"
-                   "  --slots N       KV slots, each caches one conversation (default and minimum: the --parallel number; 3 with --parallel 1)\n"
+                   "  --parallel N    concurrent requests (default %d, 1 = one at a time)\n"
+                   "  --slots N       KV slots, each caches one conversation (default: CUDA as many as memory allows, Metal %d)\n"
                    "  --anthropic-thinking M  Anthropic requests that do not ask for thinking: on_request (default, no thinking) or always\n"
                    "  --image-max-tokens N  tokens per image (64..16384, default %d); larger images are resized down like HF smart_resize\n"
                    "  --image-max-mb N      bytes per image after base64 decoding (default 20)\n"
                    "  --image-max-pixels N  source pixels per image, width x height (default 89478485)\n"
                    "  --max-body-mb N       request body size, inline images included (default 256)\n\n"
                    "endpoints: POST /v1/messages, /v1/messages/count_tokens, /v1/chat/completions; GET /v1/models, /health, /status[?days=N], /dashboard\n",
-                   SM_VERSION, IMG_MAX_TOKENS_DEF);
+                   SM_VERSION, PAR_DEF, PAR_DEF, IMG_MAX_TOKENS_DEF);
             return 0;
         }
     for (int i = 1; i < argc; i++) {
@@ -3467,7 +3481,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "⚠️  %s 沒有作用（v1.8.0 的選項，CUDA engine 沒有實作），忽略\n", argv[i]);
             continue;
         }
-        if (!strcmp(argv[i], "--parallel") && (i + 1 >= argc || argv[i + 1][0] < '0' || argv[i + 1][0] > '9')) { PAR = 16; continue; } // 不給數字：上限 16，實際幾路照當下請求數（要更多就給數字，最多 SM_PAR_MAX）
+        if (!strcmp(argv[i], "--parallel") && (i + 1 >= argc || argv[i + 1][0] < '0' || argv[i + 1][0] > '9')) { PAR = PAR_DEF; continue; } // 不給數字：預設的上限
         if (i + 1 >= argc) break;
         if (!strcmp(argv[i], "--gguf")) { MODEL_DIR = argv[i + 1]; fprintf(stderr, "⚠️  --gguf 是舊選項，等同 --model %s\n", argv[i + 1]); }
         else if (!strcmp(argv[i], "--port")) port = atoi(argv[i + 1]);
@@ -3498,10 +3512,15 @@ int main(int argc, char **argv) {
         }
         i++;
     }
-    // 預設：自動並發（上限 16）。≤ 8 個對話一起 decode 與單獨跑逐位元相同（README 的 Correctness）
-    if (PAR < 0) PAR = 16;
+    // ≤ 8 個對話一起 decode 與單獨跑逐位元相同（README 的 Correctness）
     if (PAR > SM_PAR_MAX) PAR = SM_PAR_MAX;
-    if (PAR > 1 && atoi(getenv("SALMON_SLOTS")) < PAR) { char v[8]; snprintf(v, sizeof v, "%d", PAR); setenv("SALMON_SLOTS", v, 1); } // 每個並發的對話一個 slot
+    if (PAR > 1) { // slot 數：沒指定時只受記憶體限制（slot_min），至少每個並發的對話一個。--parallel 1 沒有 mem_guard：照 env_slots 的 3 組
+        const char *v = getenv("SALMON_SLOTS");
+        long long n = v && *v ? atoll(v) : sm_engine_mem.slot_min ? (long long)(plat_mem_total() / sm_engine_mem.slot_min) : 0;
+        char s[24];
+        snprintf(s, sizeof s, "%lld", n < PAR ? PAR : n);
+        setenv("SALMON_SLOTS", s, 1);
+    }
     signal(SIGPIPE, SIG_IGN);
     diag_install(60); // diag：遺言 handler + atexit + 每 60 秒的記憶體紀錄（要在 lt_start 之前：它接手 SIGTERM / SIGINT）
     { // 累計數字（跨重啟）：--stats-file，或 cache_dir/stats.json
@@ -3617,8 +3636,8 @@ int main(int argc, char **argv) {
             for (int k = 1; k <= WB; k++)
                 if (sm_engine_par_decode(E, sids, t, k, gv, rv, nx, NULL)) { ok = false; break; }
         if (!ok) { fprintf(stderr, "❌ 並發預熱失敗\n"); return 1; }
-        fprintf(stderr, "並發最多 %d 個（自動選推測解碼或一起 decode）：kernel 預熱 %.1f 秒；一步 B=1 %.1f ms、B=%d %.1f ms；slot 記憶體上限 %.0f GB\n", PAR,
-                sm_now() - tw, sm_engine_par_cost(E, 1), WB, sm_engine_par_cost(E, WB), SLOT_BUDGET / 1e9);
+        fprintf(stderr, "並發最多 %d 個（自動選推測解碼或一起 decode）：kernel 預熱 %.1f 秒；一步 B=1 %.1f ms、B=%d %.1f ms；slot %d 組、記憶體上限 %.0f GB\n", PAR,
+                sm_now() - tw, sm_engine_par_cost(E, 1), WB, sm_engine_par_cost(E, WB), sm_engine_par_slots(E), SLOT_BUDGET / 1e9);
     }
     // slot 預算與 MEM_LEVEL_MIN 要一致：slot 用滿預算時，系統可用記憶體還要在 MEM_LEVEL_MIN + level_pad %（餘量給 host 端隨 slot 長的小東西）之上。
     // 否則 slot 還沒到預算、可用記憶體就先低於門檻，mem_guard 每秒放掉一組閒置的 slot，預算形同虛設。預熱的 slot 還在，算回可用的

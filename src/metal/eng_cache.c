@@ -13,10 +13,10 @@
 #include <unistd.h>
 #include <utime.h>
 
-void sm_mc_commons(const sm_engine *e, const int32_t *prompt, int np, unsigned long long skip, int *c) {
+void sm_mc_commons(const sm_engine *e, const int32_t *prompt, int np, const bool *busy, int self, int *c) {
     for (int i = 0; i < e->nslots; i++) {
         const sm_mslot *S = e->slots[i];
-        c[i] = !S->live || (skip >> i & 1) ? 0 : sm_mc_lcp(sm_mslot_toks(S), S->kvlen, prompt, np);
+        c[i] = !S->live || i == self || (busy && busy[i]) ? 0 : sm_mc_lcp(sm_mslot_toks(S), S->kvlen, prompt, np);
     }
 }
 
@@ -53,11 +53,11 @@ static void snap_put(sm_engine *e, sm_mslot *S, sm_buf *own, int pos, bool exact
 }
 void sm_mc_snap(sm_engine *e, sm_mslot *S) { snap_put(e, S, NULL, S->pos, S->exact == S->pos); }
 static int snap_best(const sm_mslot *S, int np, int tag) { return sm_snap_best(&S->meta, INT_MAX, np, tag); }
-void sm_mc_poison(sm_engine *e, sm_mslot *S) {
+void sm_mc_poison(sm_mslot *S) {
     sm_mc_drop_after(S, 0);
     sm_mslot_reset(S);
     S->kvlen = 0;
-    if (S->id >= 0 && S->id < 64) e->nf_bad |= 1ull << S->id;
+    S->nf_bad = true;
     fprintf(stderr, "[engine] slot %d：logits 有 NaN / inf 或 GPU 執行失敗，狀態與快照丟掉\n", S->id);
 }
 
@@ -198,7 +198,7 @@ static int dc_load(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int
 // 別的 slot 裡能用的最長快照（位置 > have）
 static int xs_find(const sm_engine *e, const sm_mslot *S, const int32_t *prompt, int np, int have, int *bs, int *bk) {
     int c[SM_PAR_MAX];
-    sm_mc_commons(e, prompt, np, 1ull << S->id, c);
+    sm_mc_commons(e, prompt, np, NULL, S->id, c);
     return sm_xs_find(&e->host, &S->meta, c, np, have, bs, bk);
 }
 static bool no_reuse(void) { return getenv("SALMON_NO_REUSE") || getenv("SALMON_NO_CACHE"); }
@@ -305,7 +305,7 @@ bool sm_mc_prefill(sm_engine *e, sm_mslot *S, const int32_t *prompt, int end, co
         if (ok && gpu_ms) *gpu_ms += E->last_ms;
         if (!ok || S->bad) {
             for (int k = 0; k < q.nmid; k++) sm_buf_free(&mb[k]);
-            if (S->bad) sm_mc_poison(e, S);
+            if (S->bad) sm_mc_poison(S);
             return ok ? sm_mfail("prefill 的結果有 NaN / inf") : false;
         }
         for (int k = 0; k < q.nmid; k++) sm_mc_ck(e, S, &mb[k], p0 + q.mid[k], ex);

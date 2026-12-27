@@ -444,14 +444,15 @@ int run_vis_main(sm_engine *e, int N) {
             if (!(mode ? HAS("batch") : HAS("seq"))) continue;
             vc_free_all(e);
             int sid[VC_MAX];
-            unsigned long long busy = 0;
+            bool *busy = calloc((size_t)sm_engine_par_slots(e), sizeof *busy);
             int32_t tok[VC_MAX];
             const sm_gen gg = {.temperature = 0, .max_tokens = N};
             unsigned long long rng[VC_MAX];
             sm_pfseg pf[VC_MAX];
             for (int c = 0; c < nc; c++) {
                 sid[c] = sm_engine_par_pick(e, cs[c].ids, cs[c].n, busy);
-                busy |= 1ull << sid[c];
+                if (sid[c] < 0) { fprintf(stderr, "沒有空的 slot（SALMON_SLOTS）\n"); return 1; }
+                busy[sid[c]] = true;
                 if (cs[c].ni && !sm_engine_set_images(e, sid[c], cs[c].im, cs[c].ni)) return 1;
                 rng[c] = 1;
                 if (!mode) {
@@ -465,6 +466,7 @@ int run_vis_main(sm_engine *e, int N) {
                     pf[c] = (sm_pfseg){sid[c], cs[c].ids, cs[c].n, done, &gg, &rng[c], 0};
                 }
             }
+            free(busy);
             if (mode) {
                 const int bud = getenv("SALMON_VIS_BUDGET") ? atoi(getenv("SALMON_VIS_BUDGET")) : sm_engine_par_pf_max(e);
                 for (;;) {
@@ -503,12 +505,14 @@ int run_vis_main(sm_engine *e, int N) {
                 vc_free_all(e);
                 int sid[VC_MAX], cnt[VC_MAX], bad[VC_MAX];
                 int32_t last[VC_MAX], got[VC_MAX][512];
-                unsigned long long busy = 0, rs[VC_MAX];
+                bool *busy = calloc((size_t)sm_engine_par_slots(e), sizeof *busy);
+                unsigned long long rs[VC_MAX];
                 const sm_gen gg = {.temperature = 0, .max_tokens = N};
                 for (int c = c0; c < c1; c++) {
                     const int i = c - c0;
                     sid[i] = sm_engine_par_pick(e, cs[c].ids, cs[c].n, busy);
-                    busy |= 1ull << sid[i];
+                    if (sid[i] < 0) { fprintf(stderr, "沒有空的 slot（SALMON_SLOTS）\n"); return 1; }
+                    busy[sid[i]] = true;
                     if (cs[c].ni && !sm_engine_set_images(e, sid[i], cs[c].im, cs[c].ni)) return 1;
                     const float *l = sm_engine_par_prefill(e, sid[i], cs[c].ids, cs[c].n, NULL);
                     if (!l) { fprintf(stderr, "prefill 失敗：%s\n", eng_err()); return 1; }
@@ -517,6 +521,7 @@ int run_vis_main(sm_engine *e, int N) {
                     bad[i] = par_hash(l) != ra[c].h[0] ? 0 : -1;
                     rs[i] = 1;
                 }
+                free(busy);
                 const int NN = N < 512 ? N : 512;
                 for (;;) {
                     int s2[VC_MAX], as[VC_MAX], na = 0, no[VC_MAX];
@@ -782,18 +787,21 @@ int run_vis_main(sm_engine *e, int N) {
                     eng_vis_set_slice(V, sl);
                     int sid[SM_PAR_MAX];
                     int32_t tok[SM_PAR_MAX];
-                    unsigned long long busy = 0, rng[SM_PAR_MAX];
+                    bool *busy = calloc((size_t)sm_engine_par_slots(e), sizeof *busy);
+                    unsigned long long rng[SM_PAR_MAX];
                     const sm_gen gg = {.temperature = 0};
                     const sm_gen *gp[SM_PAR_MAX];
                     unsigned long long *rp[SM_PAR_MAX];
                     for (int i = 0; i < B; i++) {
                         sid[i] = sm_engine_par_pick(e, cs[0].txt, np, busy);
-                        busy |= 1ull << sid[i];
+                        if (sid[i] < 0) { fprintf(stderr, "沒有空的 slot（SALMON_SLOTS）\n"); return 1; }
+                        busy[sid[i]] = true;
                         const float *l = sm_engine_par_prefill(e, sid[i], cs[0].txt, np, NULL);
                         if (!l) return 1;
                         tok[i] = vc_argmax(l);
                         rng[i] = 1, gp[i] = &gg, rp[i] = &rng[i];
                     }
+                    free(busy);
                     enum { KB = 40, KMAX = 20000 };
                     static double ts[KMAX];
                     int nb = 0, nd = 0;

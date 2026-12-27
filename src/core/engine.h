@@ -82,10 +82,11 @@ const void *sm_engine_trace_vb(sm_engine *e, const int32_t *toks, int k);
 const void *sm_engine_trace_buf(sm_engine *e, int tok); // 最近一次記的 trace（版面由後端定義；CUDA：eng_core.h 的 eng_trace）
 size_t sm_engine_trace_bytes(void);                     // 一份 trace 的位元組
 
-// ---- 並發（--parallel N）：每個對話一個 slot（SALMON_SLOTS ≥ 並發數）。GGUF 與單獨跑逐位元相同；MLX 只在 SALMON_EXACT_SPEC 時相同（否則捨入略有不同）
+// ---- 並發：每個對話一個 slot（SALMON_SLOTS ≥ 並發數；做完的對話留在 slot 裡，下次接續）。GGUF 與單獨跑逐位元相同；MLX 只在 SALMON_EXACT_SPEC 時相同（否則捨入略有不同）
 int sm_engine_par_slots(sm_engine *e);
-enum { SM_PAR_MAX = 64 }; // 最多幾個對話同時進行（每步超過 8 個時分組算）
-int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, unsigned long long busy); // 選沒在用的 slot（busy 位元 = 正在用；不為了共用前綴蓋掉長對話），-1 = 沒有
+enum { SM_PAR_MAX = 64 }; // 最多幾個對話同時進行（每步超過 8 個時分組算）；slot 數不受它限制
+// busy（以下幾個函式）：[sm_engine_par_slots]，busy[i] = slot i 正在用；NULL = 都沒有
+int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, const bool *busy); // 選沒在用的 slot（不為了共用前綴蓋掉長對話），-1 = 沒有
 const float *sm_engine_par_prefill(sm_engine *e, int sid, const int32_t *prompt, int np, int *cached); // 回傳最後位置的 logits
 const float *sm_engine_par_prefill_to(sm_engine *e, int sid, const int32_t *prompt, int np, int chunk, int *done, int *cached); // 分段：一次最多 chunk 個，*done = 算到哪（> 0 從那裡接著算）
 // 同 sm_engine_par_prefill_to（chunk = 0：一次算完），但 logits 不拿回 host：prompt 算完時（*done = np）第一個 token 在裝置上取樣
@@ -115,7 +116,7 @@ double sm_engine_par_cost(sm_engine *e, int B); // B 個對話一起 decode 一�
 size_t sm_engine_par_mem(sm_engine *e); // 各 slot 佔的記憶體合計（位元組）；已經放掉、只等背景寫進 SSD 的不算（CUDA，見 sm_engine_ssd_held）
 size_t sm_engine_par_slot_mem(sm_engine *e, int sid); // slot sid 佔的（par_mem 裡它的那一份；沒載入 = 0）
 size_t sm_engine_par_need(sm_engine *e, int ntok, int nlive); // nlive 個 slot 同時在用時，一個 slot 放 ntok 個 token 最多佔多少（KV 照 chunk 取整 + 狀態、快照（snap_cap）、待重放緩衝區；位元組）
-int sm_engine_par_trim(sm_engine *e, unsigned long long busy, size_t budget, bool one); // 超過 budget 就釋放閒置 slot（重算成本 × 近期度最小的先放；one：只放一組）；回傳放了幾組
+int sm_engine_par_trim(sm_engine *e, const bool *busy, size_t budget, bool one); // 超過 budget 就釋放閒置 slot（重算成本 × 近期度最小的先放；one：只放一組）；回傳放了幾組
 // serve 的 slot 記憶體調校值：各後端一份（engine_cuda.c、eng_metal_par.c），照那台機器量的，不做通用折衷
 typedef struct {
     int level_min;     // 系統可用記憶體低於這個 % 就每秒放一組閒置的 slot（SALMON_MEM_LEVEL_MIN 可改）
@@ -124,13 +125,16 @@ typedef struct {
     // 0：預算只在啟動時算一次；進場時每個對話預留到 prompt + max_tokens。
     // > 0：預算隨系統實際可用記憶體重算；每個對話只先預留往後這麼多個 token，載入與長大之前先放掉閒置的 slot（serve.c 的 mem_plan）
     int grow;
+    // serve 並發、沒設 SALMON_SLOTS / --slots 時的 slot 數 = 實體記憶體 ÷ 這麼多（一組對話最少佔的：遞迴狀態），一次配好、只受記憶體限制：
+    // 沒用到的 slot 不佔裝置記憶體，實際留幾組由 slot 預算決定（par_trim）。0：slot 數 = 並發數
+    size_t slot_min;
     double stop_s;     // SIGTERM / SIGINT：最多花幾秒把各 slot 的狀態寫到 SSD 再結束（0 = 不寫，直接結束）
 } sm_mem_tune;
 extern const sm_mem_tune sm_engine_mem;
-// 縮小閒置的 slot（busy 位元 = 正在用，不動）：KV 容量縮到 max(kvlen, pos) + 餘量、對齊 4096；快照只留最長的 SALMON_IDLE_SNAPS 份（預設 2）。
+// 縮小閒置的 slot（busy 的不動）：KV 容量縮到 max(kvlen, pos) + 餘量、對齊 4096；快照只留最長的 SALMON_IDLE_SNAPS 份（預設 2）。
 // 要在 GPU 閒置時呼叫（引擎執行緒、兩步之間）。回傳省下的位元組。par_trim 在超過 budget / one 模式時會先呼叫它，
 // 平常也會縮閒置超過 SALMON_SHRINK_IDLE 秒（預設 60）的；serve 一般不必自己叫
-size_t sm_engine_par_shrink(sm_engine *e, unsigned long long busy);
+size_t sm_engine_par_shrink(sm_engine *e, const bool *busy);
 // 分段 prefill（par_prefill_to）中途停下時（客戶端取消、逾時）呼叫：slot sid 停在段尾（pos == kvlen）就把狀態記成快照，
 // 同一個 prompt 重送時 par_pick 會選回這組、par_prefill_to（*done = 0）從這裡接續，結果與一次算完逐位元相同。
 // 沒載入的 slot 也可以。回傳 true = 這組現在有長度 kvlen 的快照；false = 不在段界（例如已在生成，改用 par_finish）或 sid 無效

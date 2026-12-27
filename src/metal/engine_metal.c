@@ -15,8 +15,9 @@ sm_engine *sm_engine_open(const char *model_dir, int max_ctx, char *err, size_t 
     if (!e || !(e->E = calloc(1, sizeof *e->E))) { free(e); snprintf(err, errlen, "記憶體不夠"); return NULL; }
     if (!sm_meng_open(e->E, model_dir, max_ctx, err, errlen)) { free(e->E); free(e); return NULL; }
     e->max_ctx = max_ctx;
-    const int n = env_slots();
-    for (; e->nslots < n; e->nslots++) { // 記憶體用到才配
+    const int want = env_slots(), n = want < SM_PAR_MAX ? want : SM_PAR_MAX;
+    e->sv = calloc((size_t)n, sizeof *e->sv);
+    for (; e->sv && e->nslots < n; e->nslots++) { // 記憶體用到才配
         sm_mslot *S = e->slots[e->nslots] = calloc(1, sizeof *S);
         if (!S) break;
         S->id = e->nslots;
@@ -37,6 +38,7 @@ void sm_engine_close(sm_engine *e) {
     for (int i = 0; i < e->nslots; i++) sm_mslot_free(e->slots[i]);
     sm_meng_close(e->E);
     free(e->E);
+    free(e->sv);
     free(e);
 }
 const sm_model *sm_engine_model(const sm_engine *e) { return e->E->m; }
@@ -73,7 +75,7 @@ const float *sm_engine_step(sm_engine *e, int32_t token, float *dump_layers) {
     sm_mslot *S = cur_at(e);
     const sm_mseq q = {.s = S, .tok = &token, .n = 1};
     if (!S || !sm_meng_fwd(e->E, &q, 1, SM_MF_LAST)) { note("step"); return NULL; }
-    if (S->bad) { sm_mc_poison(e, S); return NULL; }
+    if (S->bad) { sm_mc_poison(S); return NULL; }
     S->kvlen = S->pos;
     return sm_meng_logits(e->E, 0);
 }
@@ -87,7 +89,7 @@ const float *sm_engine_prefill(sm_engine *e, const int32_t *ids, int n, float *d
         const int m = n - i < e->E->tmax ? n - i : e->E->tmax;
         const sm_mseq q = {.s = S, .tok = ids + i, .n = m};
         if (!sm_meng_fwd(e->E, &q, 1, SM_MF_PF | (i + m == n ? SM_MF_LAST : 0))) { note("prefill"); return NULL; }
-        if (S->bad) { sm_mc_poison(e, S); return NULL; }
+        if (S->bad) { sm_mc_poison(S); return NULL; }
         t += e->E->last_ms;
         i += m;
     }
@@ -146,7 +148,7 @@ int sm_engine_generate(sm_engine *e, int n, int32_t *out, double *gpu_ms) {
         cur_at(e);
         if (!sm_mslot_reserve(e->E, S, S->pos + n) || decode_loop(e, S, out[0], &g, NULL, NULL, out, &got, &rng, &ms) == SM_FIN_ERROR) {
             note("generate");
-            if (S->bad) sm_mc_poison(e, S);
+            if (S->bad) sm_mc_poison(S);
             return got;
         }
         S->kvlen = S->pos;
@@ -166,7 +168,7 @@ int sm_mgen_run(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, const 
     memset(st, 0, sizeof *st);
     st->prompt = np;
     const double t0 = sm_now();
-    if (S->id >= 0 && S->id < 64) e->nf_bad &= ~(1ull << S->id);
+    S->nf_bad = false;
     if (np <= 0 || np + 2 >= E->max_ctx) return SM_FIN_CTX;
     if (g->max_tokens <= 0) return SM_FIN_LENGTH;
     unsigned long long rng = g->seed ? g->seed : 0x1234567ull;
@@ -188,7 +190,7 @@ int sm_mgen_run(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, const 
         while (S->pos < np) {
             const sm_mseq q = {.s = S, .tok = prompt + S->pos, .n = 1};
             const bool ok = sm_meng_fwd(E, &q, 1, SM_MF_LAST);
-            if (S->bad) sm_mc_poison(e, S);
+            if (S->bad) sm_mc_poison(S);
             if (!ok || !S->live || S->pos == 0) { note("prefill"); return SM_FIN_ERROR; }
         }
     } else {
@@ -221,7 +223,7 @@ int sm_mgen_run(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, const 
     }
     if (fin == SM_FIN_ERROR) {
         note("decode");
-        if (S->bad) sm_mc_poison(e, S);
+        if (S->bad) sm_mc_poison(S);
     } else if (S->pos > np) { // 生成確定餵進去的 token 也算前綴
         S->kvlen = S->pos;
         sm_mc_snap(e, S);
@@ -233,7 +235,7 @@ int sm_mgen_run(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, const 
 int sm_engine_generate_ex(sm_engine *e, const int32_t *prompt, int np, const sm_gen *g, sm_tok_cb cb, void *ctx, sm_gen_stats *st) {
     if (!e->par_on) {
         int c[SM_PAR_MAX];
-        sm_mc_commons(e, prompt, np, 0, c);
+        sm_mc_commons(e, prompt, np, NULL, -1, c);
         e->cur = sm_slot_pick(&e->host, c, np);
     }
     return sm_mgen_run(e, e->slots[e->cur], prompt, np, g, cb, ctx, st);

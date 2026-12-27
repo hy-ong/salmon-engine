@@ -117,10 +117,11 @@ static void test_shrink(void) {
 
 // ---------------------------------------------------------------- slot
 static sm_slot_meta sl[4];
+static sm_slot_meta *svp[4];
 static sm_host H;
 static void slots(int n) {
     memset(sl, 0, sizeof sl);
-    H = (sm_host){.nslots = n};
+    H = (sm_host){.nslots = n, .sv = svp};
     for (int i = 0; i < n; i++) sl[i].id = i, H.sv[i] = &sl[i];
 }
 static void test_xs(void) {
@@ -157,25 +158,25 @@ static void test_slot_pick(void) {
 static void test_par_pick(void) {
     for (int r = 0; r < 2; r++) {
         slots(3);
-        CHECK(sm_par_pick(&H, (int[4]){0}, 100, 0, 1000, 900, r) == 0);
-        CHECK(sm_par_pick(&H, (int[4]){0}, 100, 7, 1000, 900, r) == -1 && sl[2].last == 1000); // 都在用
+        CHECK(sm_par_pick(&H, (int[4]){0}, 100, NULL, 1000, 900, r) == 0);
+        CHECK(sm_par_pick(&H, (int[4]){0}, 100, (bool[4]){true, true, true}, 1000, 900, r) == -1 && sl[2].last == 1000); // 都在用
         for (int i = 0; i < 2; i++) sl[i].live = true, sl[i].kvlen = sl[i].pos = 40000;
-        CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, 0, 1000, 900, r) == 1);
-        CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, 2, 1000, 900, r) == 0);
+        CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, NULL, 1000, 900, r) == 1);
+        CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, (bool[4]){false, true}, 1000, 900, r) == 0);
         add(&sl[1], 32000, true, false, 1); // 接 700 個會丟掉 32000 個：不選它
-        CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, 0, 1000, 900, r) == 0);
+        CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, NULL, 1000, 900, r) == 0);
         add(&sl[1], 640, true, false, 1);
-        CHECK(sm_par_pick(&H, (int[4]){0, 700}, 1200, 0, 1000, 900, r) == 2); // 沒配置過的
+        CHECK(sm_par_pick(&H, (int[4]){0, 700}, 1200, NULL, 1000, 900, r) == 2); // 沒配置過的
         sl[2].live = true;
         sl[2].kvlen = 40000;
         add(&sl[2], 16000, true, false, 1);
         add(&sl[0], 19200, true, false, 1);
         sl[0].last = sl[1].last = sl[2].last = 1000;
-        CHECK(sm_par_pick(&H, (int[4]){0}, 1200, 0, 1000, 900, r) == 2); // 丟掉的最少
+        CHECK(sm_par_pick(&H, (int[4]){0}, 1200, NULL, 1000, 900, r) == 2); // 丟掉的最少
         sl[1].last = -2000;
-        CHECK(sm_par_pick(&H, (int[4]){0}, 1200, 0, 1000, 900, r) == 1); // 很久沒用的
+        CHECK(sm_par_pick(&H, (int[4]){0}, 1200, NULL, 1000, 900, r) == 1); // 很久沒用的
         for (int i = 0; i < 3; i++) sl[i].nsnap = 0, sl[i].used = 9 - (unsigned)i;
-        CHECK(sm_par_pick(&H, (int[4]){0}, 1200, 0, 1000, 900, r) == 2); // 都沒有可丟的：最久沒用的
+        CHECK(sm_par_pick(&H, (int[4]){0}, 1200, NULL, 1000, 900, r) == 2); // 都沒有可丟的：最久沒用的
     }
 }
 static void test_victim(void) {
@@ -184,12 +185,12 @@ static void test_victim(void) {
     add(&sl[0], 6400, true, false, 1);
     add(&sl[1], 3200, true, false, 1);
     add(&sl[2], 1280, true, false, 1);
-    CHECK(sm_slot_victim(&H, 0, -1, 1000, 900) == 2);
-    CHECK(sm_slot_victim(&H, 4, -1, 1000, 900) == 1); // 正在用的不放
-    CHECK(sm_slot_victim(&H, 0, 2, 1000, 900) == 1);  // 單一對話目前的不放
-    CHECK(sm_slot_victim(&H, 7, -1, 1000, 900) == -1);
+    CHECK(sm_slot_victim(&H, NULL, -1, 1000, 900) == 2);
+    CHECK(sm_slot_victim(&H, (bool[4]){false, false, true}, -1, 1000, 900) == 1); // 正在用的不放
+    CHECK(sm_slot_victim(&H, NULL, 2, 1000, 900) == 1);  // 單一對話目前的不放
+    CHECK(sm_slot_victim(&H, (bool[4]){true, true, true}, -1, 1000, 900) == -1);
     sl[0].last = -8000; // 很久沒用：6400 / 11 < 1280
-    CHECK(sm_slot_victim(&H, 0, -1, 1000, 900) == 0);
+    CHECK(sm_slot_victim(&H, NULL, -1, 1000, 900) == 0);
 }
 
 int main(void) {

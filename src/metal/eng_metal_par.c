@@ -13,7 +13,7 @@
 
 enum { P_MARGIN = 24 }; // KV 在 prompt 之後的餘量（token）
 _Static_assert((int)SM_PAR_MAX <= (int)SM_M_DECMAX, "一起 decode 是一次 forward");
-_Static_assert((int)SM_PAR_MAX <= 64, "busy、nf_bad 是 64 位元的遮罩");
+_Static_assert((int)SM_PAR_MAX <= 64, "seen 是 64 位元的遮罩（Metal 的 slot 最多 SM_PAR_MAX 個）");
 
 typedef struct { // 一個 prompt 的規劃（連續批次：幾個 prompt 交錯算，sm_mc_prefill 看的 persist / pin 要是自己的）
     int ck[24], nck;
@@ -48,11 +48,11 @@ void sm_host_snap(sm_engine *e, int sid) { sm_mc_snap(e, e->slots[sid]); }
 
 // ---------------------------------------------------------------- 選 slot 與設定
 int sm_engine_par_slots(sm_engine *e) { return e ? e->nslots : 0; }
-int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, unsigned long long busy) {
+int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, const bool *busy) {
     if (!par_slot(e, 0)) return -1;
     const double now = sm_now(), age = env_f("SALMON_SLOT_AGE", 900);
     int c[SM_PAR_MAX];
-    sm_mc_commons(e, prompt, np, busy, c);
+    sm_mc_commons(e, prompt, np, busy, -1, c);
     return sm_par_pick(&e->host, c, np, busy, now, age, false);
 }
 int sm_engine_par_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
@@ -65,7 +65,7 @@ static void drop(sm_mslot *S) { // forward 失敗（不是 NaN）：遞迴狀態
     sm_mslot_reset(S);
     S->kvlen = 0;
 }
-// 各 slot 餵 1 個 token，logits 在第 i 列。false = 失敗（這些 slot 都已作廢）；有 NaN 的 slot 已作廢、nf_bad 有記，其他的照常
+// 各 slot 餵 1 個 token，logits 在第 i 列。false = 失敗（這些 slot 都已作廢）；有 NaN 的 slot 已作廢、記在 nf_bad，其他的照常
 static bool decode(sm_engine *e, sm_mslot *const *sv, const int32_t *t, int B) {
     sm_mseq q[SM_PAR_MAX];
     int kvlen[SM_PAR_MAX];
@@ -82,12 +82,11 @@ static bool decode(sm_engine *e, sm_mslot *const *sv, const int32_t *t, int B) {
     }
     for (int i = 0; i < B; i++) {
         sv[i]->last = sm_now();
-        if (sv[i]->bad) sm_mc_poison(e, sv[i]);
+        if (sv[i]->bad) sm_mc_poison(sv[i]);
         else sv[i]->kvlen = kvlen[i]; // 生成的 token 到 par_finish 才算進前綴
     }
     return true;
 }
-static bool is_bad(const sm_engine *e, const sm_mslot *S) { return e->nf_bad >> S->id & 1; }
 // 開始一個 prompt：檢查、還原前綴。回傳起點，−1 = 失敗
 static int begin(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int tag, bool *cont) {
     for (int i = 0; i < np; i++)
@@ -106,7 +105,7 @@ static int begin(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int t
     return start;
 }
 static void enter(sm_engine *e, sm_mslot *S) {
-    e->nf_bad &= ~(1ull << S->id);
+    S->nf_bad = false;
     S->used = ++e->clk;
     S->last = sm_now();
 }
@@ -116,13 +115,13 @@ static void prompt_done(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np
     eng_vr_capture(S->id, S->tag, prompt, np, sm_meng_logits(e->E, row));
 }
 static bool cont_feed(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np) { // 同一個請求的續接：剩下的（通常 1 個）走 decode
-    while (S->pos < np) if (!decode(e, &S, prompt + S->pos, 1) || is_bad(e, S)) return false;
+    while (S->pos < np) if (!decode(e, &S, prompt + S->pos, 1) || S->nf_bad) return false;
     prompt_done(e, S, prompt, np, 0);
     return true;
 }
 static bool prefill(sm_engine *e, sm_mslot *S, const int32_t *prompt, int end, const int *ck, int nck, bool lg, double *ms) {
     if (!sm_mc_prefill(e, S, prompt, end, ck, nck, lg, ms)) {
-        if (!is_bad(e, S)) { perr("prefill 失敗"); drop(S); }
+        if (!S->nf_bad) { perr("prefill 失敗"); drop(S); }
         return false;
     }
     S->kvlen = end;
@@ -248,7 +247,7 @@ int sm_engine_par_pfstep(sm_engine *e, sm_pfseg *pf, int P, int budget, double *
         const par_plan *p = &e->par->plan[g->sid];
         if (!ok || S->bad) { // NaN 只丟那個對話；forward 失敗全部作廢
             for (int k = 0; k < q[j].nmid; k++) sm_buf_free(&mb[j][k]);
-            if (S->bad) sm_mc_poison(e, S);
+            if (S->bad) sm_mc_poison(S);
             else drop(S);
             g->done = -1;
             continue;
@@ -293,13 +292,13 @@ static bool step(sm_engine *e, const int *sids, const int32_t *toks, int B, doub
 }
 const float *sm_engine_par_step(sm_engine *e, const int *sids, const int32_t *toks, int B, double *gpu_ms) {
     if (!step(e, sids, toks, B, gpu_ms)) return NULL;
-    for (int i = 0; i < B; i++) if (e->nf_bad >> sids[i] & 1) memset(sm_meng_logits(e->E, i), 0, sizeof(float) * SM_VOCAB);
+    for (int i = 0; i < B; i++) if (e->slots[sids[i]]->nf_bad) memset(sm_meng_logits(e->E, i), 0, sizeof(float) * SM_VOCAB);
     return sm_meng_logits(e->E, 0);
 }
 int sm_engine_par_decode(sm_engine *e, const int *sids, const int32_t *toks, int B, const sm_gen *const *g, unsigned long long *const *rng, int32_t *out,
                          double *gpu_ms) {
     if (!step(e, sids, toks, B, gpu_ms)) return -1;
-    for (int i = 0; i < B; i++) out[i] = e->nf_bad >> sids[i] & 1 ? 0 : sm_engine_sample(sm_meng_logits(e->E, i), g[i], rng[i]);
+    for (int i = 0; i < B; i++) out[i] = e->slots[sids[i]]->nf_bad ? 0 : sm_engine_sample(sm_meng_logits(e->E, i), g[i], rng[i]);
     return 0;
 }
 double sm_engine_par_cost(sm_engine *e, int B) { // 沒量過的對話數：線性內插 / 照比例外插
@@ -316,7 +315,7 @@ int sm_engine_par_solo(sm_engine *e, int sid, const int32_t *prompt, int np, con
 
 // ---------------------------------------------------------------- 記憶體
 // 20%：實測 level 14 時 swap 已經 27 GB、Metal buffer 有 42.7 GB 被 swap 出去；24 GB：16 GB 時實測 swap 用滿
-const sm_mem_tune sm_engine_mem = {.level_min = 20, .level_pad = 2, .reserve_gb = 24, .grow = 0, .stop_s = 0};
+const sm_mem_tune sm_engine_mem = {.level_min = 20, .level_pad = 2, .reserve_gb = 24, .grow = 0, .slot_min = 0, .stop_s = 0};
 size_t sm_engine_par_slot_mem(sm_engine *e, int sid) {
     return e && sid >= 0 && sid < e->nslots && e->slots[sid]->live ? sm_mslot_used(e->slots[sid]) : 0;
 }
@@ -344,19 +343,19 @@ static size_t shrink1(sm_engine *e, sm_mslot *S) { // 快照只留最長的幾�
     const size_t b1 = sm_mslot_used(S);
     return b0 > b1 ? b0 - b1 : 0;
 }
-size_t sm_engine_par_shrink(sm_engine *e, unsigned long long busy) {
+size_t sm_engine_par_shrink(sm_engine *e, const bool *busy) {
     size_t f = 0;
-    for (int i = 0; e && i < e->nslots; i++) if (!(busy >> i & 1)) f += shrink1(e, e->slots[i]);
+    for (int i = 0; e && i < e->nslots; i++) if (!busy || !busy[i]) f += shrink1(e, e->slots[i]);
     return f;
 }
-int sm_engine_par_trim(sm_engine *e, unsigned long long busy, size_t budget, bool one) {
+int sm_engine_par_trim(sm_engine *e, const bool *busy, size_t budget, bool one) {
     if (!e) return 0;
     const double now = sm_now(), idle = env_f("SALMON_SHRINK_IDLE", 60), age = env_f("SALMON_SLOT_AGE", 900);
     if (one || sm_engine_par_mem(e) > budget) {
         const size_t f = sm_engine_par_shrink(e, busy);
         if (one && f >= 256u << 20) return 0;
     } else
-        for (int i = 0; i < e->nslots; i++) if (!(busy >> i & 1) && now - e->slots[i]->last > idle) shrink1(e, e->slots[i]);
+        for (int i = 0; i < e->nslots; i++) if (!(busy && busy[i]) && now - e->slots[i]->last > idle) shrink1(e, e->slots[i]);
     int freed = 0;
     while (one ? freed < 1 : sm_engine_par_mem(e) > budget) { // 重算成本 × 近期度最小的先放
         const int i = sm_slot_victim(&e->host, busy, e->par_on ? -1 : e->cur, now, age);

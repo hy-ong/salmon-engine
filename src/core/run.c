@@ -235,13 +235,15 @@ int main(int argc, char **argv) {
         const int TB = atoi(getenv("SALMON_PAR_TR")) > 1 ? atoi(getenv("SALMON_PAR_TR")) : 1; // SALMON_PAR_TR=k：同一個 prompt k 份一起，各欄都與 decode 比
         int sidv[8];
         int32_t tkv[8];
-        unsigned long long busy = 0;
+        bool *busy = calloc((size_t)sm_engine_par_slots(e), sizeof *busy);
         for (int q = 0; q < TB; q++) {
             sidv[q] = sm_engine_par_pick(e, ids, n - 1, busy);
-            busy |= 1ull << sidv[q];
+            if (sidv[q] < 0) { fprintf(stderr, "沒有空的 slot（SALMON_SLOTS）\n"); return 1; }
+            busy[sidv[q]] = true;
             if (!sm_engine_par_prefill(e, sidv[q], ids, n - 1, NULL)) return 1;
             tkv[q] = ids[n - 1];
         }
+        free(busy);
         const float *plg = sm_engine_par_step(e, sidv, tkv, TB, NULL);
         if (!plg) return 1;
         for (int q = 0; q < TB; q++) printf("第 %d 欄 logits：%s\n", q, memcmp(plg + (size_t)q * 248320, dlc, 248320 * 4) ? "不同" : "相同");
@@ -437,14 +439,15 @@ int main(int argc, char **argv) {
         if (pdump) { sm_engine_close(e); return 0; }
         int lgbad[PM], lgn[PM] = {0}; // lgn：SALMON_PARM + SALMON_PAR_KL 時比過雜湊的列數（token 到上一步都與單獨相同的列）
         for (int i = 0; i < PM; i++) lgbad[i] = -1;
-        int sid[PM]; int32_t last[PM]; unsigned long long busy = 0;
+        int sid[PM]; int32_t last[PM];
+        bool *busy = calloc((size_t)sm_engine_par_slots(e), sizeof *busy);
         // SALMON_PARM：drafter 在並發 prefill 之前載入（prefill 順便餵各 slot 的 MTP KV）
         if (getenv("SALMON_PARM") && sm_engine_par_mtp(e, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL)) { fprintf(stderr, "沒有 MTP（SALMON_NO_MTP？）\n"); return 1; }
         double tp = sm_now();
         for (int i = 0; i < B; i++) {
             sid[i] = sm_engine_par_pick(e, pid[i], pn[i], busy);
             if (sid[i] < 0) { fprintf(stderr, "沒有空的 slot（SALMON_SLOTS）\n"); return 1; }
-            busy |= 1ull << sid[i];
+            busy[sid[i]] = true;
             const float *pl = sm_engine_par_prefill(e, sid[i], pid[i], pn[i], NULL);
             if (!pl) { fprintf(stderr, "prefill 失敗\n"); return 1; }
             int bst = 0;
@@ -454,6 +457,7 @@ int main(int argc, char **argv) {
             lgn[i] = !skip_ref;
             KL_ROW(i, 0, pl);
         }
+        free(busy);
         tp = sm_now() - tp;
         if (getenv("SALMON_PARM")) { // 一起 MTP 推測解碼（sm_engine_par_mtp，greedy）：各對話生成到 N 個（超過的用 par_mtp_keep 截掉；做完的退出，B 跟著變小），
                                  // token 與單獨跑比（≤ 8 個對話應逐位元相同；更多時印第一個不同的步與那步單獨的 top-2 差）

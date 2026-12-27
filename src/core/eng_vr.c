@@ -13,8 +13,9 @@
 enum { VR_QMAX = 32 };
 static eng_vr_ev vr_q[VR_QMAX];
 static int vr_nq, vr_cnt, vr_stat[4]; // vr_stat：OK、TIE（argmax 不同但分佈幾乎一樣）、MISMATCH、跳過
-static char vr_how[SM_PAR_MAX + 1][512]; // 多一組給重算用的 slot（編號 = slot 數，可能是 SM_PAR_MAX）
-static int vr_reused[SM_PAR_MAX + 1];
+typedef struct { char how[512]; int reused; } vr_slot;
+static vr_slot *vr_sl; // [vr_nsl] 各 slot 的紀錄（用到的 slot 才長）
+static int vr_nsl;
 static bool vr_run;
 
 int eng_vr_on(void) {
@@ -23,25 +24,39 @@ int eng_vr_on(void) {
     return v > 0 ? v : 0;
 }
 void eng_vr_running(bool on) { vr_run = on; }
+static vr_slot *vr_of(int sid) { // NULL = 沒開、重算期間、sid 無效
+    if (!eng_vr_on() || vr_run || sid < 0) return NULL;
+    if (sid >= vr_nsl) {
+        vr_slot *p = realloc(vr_sl, sizeof *p * (size_t)(sid + 1));
+        if (!p) return NULL;
+        memset(p + vr_nsl, 0, sizeof *p * (size_t)(sid + 1 - vr_nsl));
+        vr_sl = p;
+        vr_nsl = sid + 1;
+    }
+    return &vr_sl[sid];
+}
 void eng_vr_mark(int sid) {
-    if (sid >= 0 && sid <= SM_PAR_MAX && !vr_run) vr_reused[sid] = 1;
+    vr_slot *s = vr_of(sid);
+    if (s) s->reused = 1;
 }
 void eng_vr_note(int sid, const char *fmt, ...) {
-    if (!eng_vr_on() || sid < 0 || sid > SM_PAR_MAX || vr_run) return;
-    char *h = vr_how[sid];
+    vr_slot *s = vr_of(sid);
+    if (!s) return;
+    char *h = s->how;
     const size_t l = strlen(h);
-    if (l + 1 >= sizeof vr_how[sid]) return;
+    if (l + 1 >= sizeof s->how) return;
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(h + l, sizeof vr_how[sid] - l, fmt, ap);
+    vsnprintf(h + l, sizeof s->how - l, fmt, ap);
     va_end(ap);
 }
 void eng_vr_capture(int sid, int tag, const int32_t *ids, int n, const float *lg) {
-    if (!eng_vr_on() || vr_run || sid < 0 || sid > SM_PAR_MAX) return;
+    vr_slot *s = vr_of(sid);
+    if (!s) return;
     static int vmax = -1, all = -1;
     if (vmax < 0) { vmax = getenv("SALMON_VERIFY_MAXTOK") ? atoi(getenv("SALMON_VERIFY_MAXTOK")) : 65536; all = getenv("SALMON_VERIFY_ALL") != NULL; }
-    fprintf(stderr, "[reuse] #%d slot %d prompt %d%s：%s\n", tag, sid, n, vr_reused[sid] ? "" : "（沒有重用）", vr_how[sid][0] ? vr_how[sid] : "-");
-    const bool use = (vr_reused[sid] || all) && n <= vmax && vr_cnt++ % eng_vr_on() == 0;
+    fprintf(stderr, "[reuse] #%d slot %d prompt %d%s：%s\n", tag, sid, n, s->reused ? "" : "（沒有重用）", s->how[0] ? s->how : "-");
+    const bool use = (s->reused || all) && n <= vmax && vr_cnt++ % eng_vr_on() == 0;
     if (use && vr_nq < VR_QMAX) {
         eng_vr_ev *v = &vr_q[vr_nq];
         v->ids = malloc(sizeof(int32_t) * (size_t)n);
@@ -52,12 +67,12 @@ void eng_vr_capture(int sid, int tag, const int32_t *ids, int n, const float *lg
             v->tag = tag;
             v->sid = sid;
             v->n = n;
-            snprintf(v->how, sizeof v->how, "%s", vr_how[sid][0] ? vr_how[sid] : "(none) ");
+            snprintf(v->how, sizeof v->how, "%s", s->how[0] ? s->how : "(none) ");
             vr_nq++;
         } else { free(v->ids); free(v->lg); v->ids = NULL; v->lg = NULL; }
     } else if (use) vr_stat[3]++;
-    vr_how[sid][0] = 0; // 下一個 prompt（例如同一個請求收尾後重新加入）重新記
-    vr_reused[sid] = 0;
+    s->how[0] = 0; // 下一個 prompt（例如同一個請求收尾後重新加入）重新記
+    s->reused = 0;
 }
 int eng_vr_pending(void) { return vr_nq; }
 void eng_vr_stats(int out[5]) {

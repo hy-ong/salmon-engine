@@ -164,10 +164,10 @@ void sm_me_attn(sm_menc *c, const sm_mlayer *L, int nq, const sm_buf *const *kv,
 // 沒有逐層 trace 結構（CUDA 的 eng_trace）：trace_buf / trace_bytes 維持 NULL / 0
 struct sm_mpar; // 並發層的私有狀態（並發層自己配置、定義 sm_mpar_free）
 struct sm_engine {
-    SM_HOST;                         // slot 的表、nslots、cur、clk、nf_bad、persist、snapat、xs_n（eng_slots.h）
+    SM_HOST;                         // slot 的表、nslots、cur、clk、persist、snapat、xs_n（eng_slots.h）
     sm_meng *E;
     int max_ctx;
-    sm_mslot *slots[SM_PAR_MAX];     // open 時全部建好（沒配置記憶體的 live = false，用到才 sm_mslot_alloc）
+    sm_mslot *slots[SM_PAR_MAX];     // [nslots]，最多 SM_PAR_MAX 個；open 時全部建好（沒配置記憶體的 live = false，用到才 sm_mslot_alloc）
     bool par_on;                     // 用過 par_* API（並發層設）
     int persist_a[8], pin[16], npin; // persist 對齊後的位置；pin = persist 與 snapat 的
     char cache_dir[1024], fp_model[96];
@@ -180,7 +180,7 @@ void sm_mpar_free(struct sm_mpar *p); // sm_engine_close 在 par 不是 NULL 時
 // ---------------------------------------------------------------- eng_cache.c（規則同 CUDA：engine_cuda.c 的 snap_* / dc_* / xs_copy / restore / pf_plan）
 enum { SM_M_CK = SM_CK };
 #define sm_mc_lcp lcp // eng_util.h
-void sm_mc_commons(const sm_engine *e, const int32_t *prompt, int np, unsigned long long skip, int *c); // 各 slot 的 token 與 prompt 的共同前綴（沒配置的、skip 裡的填 0）
+void sm_mc_commons(const sm_engine *e, const int32_t *prompt, int np, const bool *busy, int self, int *c); // 各 slot 的 token 與 prompt 的共同前綴（沒配置的、busy 的、第 self 個填 0；self = −1：沒有）
 void sm_mc_snap(sm_engine *e, sm_mslot *S);                           // 目前狀態存快照
 void sm_mc_drop_after(sm_mslot *S, int common);                       // 丟掉比 common 長的快照
 int sm_mc_restore(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int tag, bool *cont); // 還原到最好的狀態；回傳起點、−1 = 失敗
@@ -190,7 +190,7 @@ int sm_mc_plan(sm_engine *e, int start, int np, int *out);            // 檢查�
 bool sm_mc_prefill(sm_engine *e, sm_mslot *S, const int32_t *prompt, int end, const int *ck, int nck, bool last_lg, double *gpu_ms);
 // 檢查點：狀態（own = 段中檢查點的 buffer，取得所有權；NULL = 目前狀態）存成位置 pos 的快照，persist 點寫 SSD。多段 prefill（sm_meng_fwd）自己呼叫
 void sm_mc_ck(sm_engine *e, sm_mslot *S, sm_buf *own, int pos, bool exact);
-void sm_mc_poison(sm_engine *e, sm_mslot *S);                         // NaN / inf：狀態與快照作廢
+void sm_mc_poison(sm_mslot *S);                         // NaN / inf：狀態與快照作廢
 bool sm_mc_evict(sm_engine *e, sm_mslot *S);                          // slot 釋放前：夠長就寫 SSD。true = SSD 有這份狀態
 bool sm_mc_open(sm_engine *e, char *err, size_t errlen);              // 模型身分（SSD 指紋）
 

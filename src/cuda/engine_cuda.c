@@ -33,7 +33,7 @@ enum { DC_LOST_N = 256 };
 typedef struct { int pin[16], npin, persist[8], npersist; } pf_pins;
 
 struct sm_engine {
-    SM_HOST;            // slot 的表、cur、clk、nf_bad、persist、snapat、xs_n（eng_slots.h）
+    SM_HOST;            // slot 的表、cur、clk、persist、snapat、xs_n（eng_slots.h）
     eng E;
     char cache_dir[1024];
     bool trace;         // SALMON_TRACE：sm_engine_step 時記 trace
@@ -41,7 +41,8 @@ struct sm_engine {
     // 前綴快取 / 並發
     bool par;           // 用過 par_* API（並發模式：存續接用的非 cross 快照）
     pf_pins pp;         // 正在算的 prompt 的
-    int pf0[SM_PAR_MAX];
+    int *cmn;           // [nslots] 各 slot 與 prompt 的共同前綴（commons 的暫存；引擎執行緒專用，下一次 commons 之前有效）
+    int *pf0;           // [nslots]
     float *par_lg;      // [SM_PAR_MAX][V]
     double cost[E_BMAX + 1];
     int cost_n[E_BMAX + 1];
@@ -61,15 +62,15 @@ struct sm_engine {
     int smn;             // pf_smq 排了幾個、還沒 pf_smw（0 = 沒有）
     int smr[E_BMAX];     // 各自的 logits 列（借用的位置）
     // 連續批次（sm_engine_par_pf_begin / sm_engine_par_pfstep）：各 slot 這次 prompt 的檢查點
-    int cbck[SM_PAR_MAX][24], cbnck[SM_PAR_MAX];
-    pf_pins cbpp[SM_PAR_MAX]; // 同上的 pp：幾個 prompt 交錯算，pfstep 存檢查點前換成那個 prompt 的
+    int (*cbck)[24], *cbnck; // [nslots]
+    pf_pins *cbpp;      // [nslots] 同上的 pp：幾個 prompt 交錯算，pfstep 存檢查點前換成那個 prompt 的
     eng_slot vslot; // SALMON_VERIFY_REUSE（eng_vr.c）：從頭重算用的 slot（編號 = slot 數，不與並發的 slot 共用）
     char fp_model[96]; // SSD 快取指紋的模型身分（GGUF：「|pf=<q8tc5|dec>|gguf=<主檔大小>-<檔頭雜湊>」；Ultra：空字串，指紋與以前相同）
     bool pf_dec;       // GGUF 且 SALMON_GGUF_PF_DEC：prompt 逐 token 走 decode（測試用的參考路徑；指紋另記 pf=dec）
-    // vision：sm_engine_set_images 給的表，下一次以那個 slot 的 prompt 為輸入的呼叫（restore）取走。第 SM_PAR_MAX 格 = 單一對話模式（sid < 0）
-    sm_img *pim[SM_PAR_MAX + 1];
-    int pn[SM_PAR_MAX + 1];
-    bool pset[SM_PAR_MAX + 1];
+    // vision：sm_engine_set_images 給的表，下一次以那個 slot 的 prompt 為輸入的呼叫（restore）取走。第 nslots 格 = 單一對話模式（sid < 0）
+    sm_img **pim; // [nslots + 1]
+    int *pn;
+    bool *pset;
     eng_vis *vis; // 圖片 → embedding（eng_vis.c；第一次用到 sm_engine_vis_* 時建立）
 };
 _Static_assert(offsetof(struct sm_engine, host) == 0, "eng_par.c 把 sm_engine * 當成 sm_host *");
@@ -101,6 +102,27 @@ static bool fp_model_gguf(sm_engine *e, char *err, size_t errlen) {
 static bool dc_reap(sm_engine *e); // 下面的 SSD 快取
 static bool dc_reclaim(void *ctx);
 
+static void slot_tabs_free(sm_engine *e) {
+    for (int i = 0; e->pim && i <= e->nslots; i++) free(e->pim[i]);
+    free(e->sv); free(e->cmn); free(e->pf0); free(e->cbck); free(e->cbnck); free(e->cbpp); free(e->pim); free(e->pn); free(e->pset);
+}
+static bool slot_tabs_new(sm_engine *e) { // host 端每個 slot 一格的表（E.slots 開好之後）
+    const size_t n = (size_t)e->E.nslots;
+    e->nslots = e->E.nslots;
+    e->sv = calloc(n, sizeof *e->sv);
+    e->cmn = calloc(n, sizeof *e->cmn);
+    e->pf0 = calloc(n, sizeof *e->pf0);
+    e->cbck = calloc(n, sizeof *e->cbck);
+    e->cbnck = calloc(n, sizeof *e->cbnck);
+    e->cbpp = calloc(n, sizeof *e->cbpp);
+    e->pim = calloc(n + 1, sizeof *e->pim);
+    e->pn = calloc(n + 1, sizeof *e->pn);
+    e->pset = calloc(n + 1, sizeof *e->pset);
+    if (!e->sv || !e->cmn || !e->pf0 || !e->cbck || !e->cbnck || !e->cbpp || !e->pim || !e->pn || !e->pset) return false;
+    for (int i = 0; i < e->nslots; i++) e->sv[i] = &e->E.slots[i].meta;
+    return true;
+}
+
 sm_engine *sm_engine_open(const char *model_dir, int max_ctx, char *err, size_t errlen) {
     sm_engine *e = calloc(1, sizeof *e);
     pthread_mutex_init(&e->dc_dir, NULL);
@@ -110,17 +132,25 @@ sm_engine *sm_engine_open(const char *model_dir, int max_ctx, char *err, size_t 
         free(e);
         return NULL;
     }
-    for (e->nslots = 0; e->nslots < e->E.nslots; e->nslots++) e->sv[e->nslots] = &e->E.slots[e->nslots].meta;
+    if (!slot_tabs_new(e)) {
+        snprintf(err, errlen, "%d 個 slot 的表：記憶體不夠", e->nslots);
+        slot_tabs_free(e);
+        eng_close(&e->E);
+        free(e);
+        return NULL;
+    }
     e->trace = getenv("SALMON_TRACE") != NULL;
     e->pf_dec = e->E.gguf && getenv("SALMON_GGUF_PF_DEC");
     if (e->pf_dec) fprintf(stderr, "[engine] SALMON_GGUF_PF_DEC：prompt 逐 token 走 decode（測試用）\n");
     if (e->E.gguf && !fp_model_gguf(e, err, errlen)) {
+        slot_tabs_free(e);
         eng_close(&e->E);
         free(e);
         return NULL;
     }
     if (!eng_slot_alloc(&e->E, &e->E.slots[0])) {
         snprintf(err, errlen, "%s", eng_err());
+        slot_tabs_free(e);
         eng_close(&e->E);
         free(e);
         return NULL;
@@ -145,7 +175,7 @@ void sm_engine_close(sm_engine *e) {
     pthread_mutex_destroy(&e->dc_dir);
     pthread_mutex_destroy(&e->dc_lmu);
     if (e->smev) cudaEventDestroy(e->smev);
-    for (int i = 0; i <= SM_PAR_MAX; i++) free(e->pim[i]);
+    slot_tabs_free(e);
     free(e);
 }
 
@@ -295,11 +325,11 @@ const float *sm_engine_prefill(sm_engine *e, const int32_t *ids, int n, float *d
     (void)dump;
     eng_slot *S = cur(e);
     // vision：從 0 起的 prompt 換上 set_images（sid < 0）給的表（沒給 = 純文字）；接著算的（pos > 0）照舊用目前的表
-    if (e->pset[SM_PAR_MAX] || (S->pos == 0 && S->nimg)) {
+    if (e->pset[e->nslots] || (S->pos == 0 && S->nimg)) {
         const sm_img *im;
         int ni;
-        if (S->pos) { e->pset[SM_PAR_MAX] = false; eng_fail("圖片表只能給從頭算的 prompt"); note("prefill"); return NULL; }
-        if (!img_take(e, SM_PAR_MAX, ids, n, &im, &ni) || !eng_pf_mtp_flush(&e->E) || !eng_img_set(&e->E, S, im, ni)) { note("prefill"); return NULL; }
+        if (S->pos) { e->pset[e->nslots] = false; eng_fail("圖片表只能給從頭算的 prompt"); note("prefill"); return NULL; }
+        if (!img_take(e, e->nslots, ids, n, &im, &ni) || !eng_pf_mtp_flush(&e->E) || !eng_img_set(&e->E, S, im, ni)) { note("prefill"); return NULL; }
     }
     const int cap = pf_cap(e);
     double t = 0;
@@ -380,12 +410,14 @@ static bool sn_cont(const sm_snap_meta *n, int np, int tag) { return sm_snap_con
 static int toks_n(const eng_slot *S) { return S->kvlen; }
 static const int32_t *toks(const eng_slot *S) { return S->hist + 2; }
 
-// 各 slot 的 token 與 prompt 的共同前綴（沒配置的、skip 裡的填 0）
-static void commons(const sm_engine *e, const int32_t *prompt, int np, unsigned long long skip, int *c) {
+// 各 slot 的 token 與 prompt 的共同前綴（沒配置的、busy 的、第 self 個填 0；self = −1：沒有）。回傳 e->cmn
+static int *commons(const sm_engine *e, const int32_t *prompt, int np, const bool *busy, int self) {
+    int *c = e->cmn;
     for (int i = 0; i < e->E.nslots; i++) {
         const eng_slot *S = &e->E.slots[i];
-        c[i] = !S->live || (skip >> i & 1) ? 0 : lcp(toks(S), toks_n(S), prompt, np);
+        c[i] = !S->live || i == self || (busy && busy[i]) ? 0 : lcp(toks(S), toks_n(S), prompt, np);
     }
+    return c;
 }
 // 狀態 src（位置 pos；src = NULL 是目前狀態、pos = S->pos）存成快照（policy 同 v1.8.0 snap_save_k）。
 // exact：src 與從 0 開始的 prefill 逐位元相同
@@ -409,7 +441,7 @@ static void poison(sm_engine *e, eng_slot *S) {
     for (int i = S->nsnap - 1; i >= 0; i--) eng_snap_drop(&e->E, S, i);
     eng_slot_reset(&e->E, S);
     S->kvlen = 0;
-    e->nf_bad |= 1ull << S->id;
+    S->nf_bad = true;
     eng_vr_note(S->id, "non-finite logits: state dropped; ");
     fprintf(stderr, "[engine] slot %d：logits 有 NaN / inf，狀態與快照丟掉\n", S->id);
 }
@@ -822,8 +854,7 @@ static int dc_load(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
 
 // ---------------------------------------------------------------- 從別的 slot 複製前綴（xs_copy）
 static int xs_copy(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int have) {
-    int bs, bi, c[SM_PAR_MAX];
-    commons(e, prompt, np, 1ull << S->id, c);
+    int bs, bi, *c = commons(e, prompt, np, NULL, S->id);
     for (int i = 0; i < e->E.nslots; i++) { // vision：S 的表已是這個 prompt 的（restore）
         const eng_slot *o = &e->E.slots[i];
         if (o->nimg || S->nimg) c[i] = img_lcp(o->img, o->nimg, S->img, S->nimg, c[i]);
@@ -928,7 +959,7 @@ static bool img_take(sm_engine *e, int k, const int32_t *prompt, int np, const s
 }
 bool sm_engine_set_images(sm_engine *e, int sid, const sm_img *im, int n) {
     if (!e || sid >= e->E.nslots || n < 0 || n > SM_IMG_MAX || (n && !im)) return false;
-    const int k = sid < 0 ? SM_PAR_MAX : sid;
+    const int k = sid < 0 ? e->nslots : sid;
     for (int i = 0; i < n; i++) // 形狀與順序（對 prompt 的檢查在取走時）
         if (im[i].r0 < 0 || im[i].gh < 1 || im[i].gw < 1 || (long long)im[i].gh * im[i].gw > e->E.max_ctx || im[i].ple < 0 || im[i].ple >= E_V ||
             (i && im[i].r0 < im[i - 1].r0 + im[i - 1].gh * im[i - 1].gw))
@@ -1020,8 +1051,7 @@ int sm_engine_par_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
         const int b = sm_snap_best(&S->meta, lcp(toks(S), toks_n(S), prompt, np), np, S->tag);
         if (b >= 0) have = S->snaps[b].pos;
     }
-    int bs, bk, c[SM_PAR_MAX];
-    commons(e, prompt, np, 1ull << sid, c); // 同 xs_copy
+    int bs, bk, *c = commons(e, prompt, np, NULL, sid); // 同 xs_copy
     for (int i = 0; i < e->E.nslots; i++) if (e->E.slots[i].nimg) c[i] = 0;
     const int x = sm_xs_find(&e->host, &S->meta, c, np, have, &bs, &bk);
     if (x) have = x;
@@ -1042,7 +1072,7 @@ static int gen_run1(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, co
     memset(st, 0, sizeof *st);
     st->prompt = np;
     const double t0 = sm_now();
-    e->nf_bad &= ~(1ull << S->id);
+    S->nf_bad = false;
     if (np <= 0 || np + 2 >= E->max_ctx) return SM_FIN_CTX;
     if (g->max_tokens <= 0) return SM_FIN_LENGTH;
     unsigned long long rng = g->seed ? g->seed : 0x1234567ull;
@@ -1180,18 +1210,14 @@ static int gen_run(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, con
 }
 
 int sm_engine_generate_ex(sm_engine *e, const int32_t *prompt, int np, const sm_gen *g, sm_tok_cb cb, void *ctx, sm_gen_stats *st) {
-    if (!e->par) {
-        int c[SM_PAR_MAX];
-        commons(e, prompt, np, 0, c);
-        e->cur = sm_slot_pick(&e->host, c, np);
-    }
-    if (e->pset[SM_PAR_MAX]) { // vision：單一對話模式的表給選到的 slot
+    if (!e->par) e->cur = sm_slot_pick(&e->host, commons(e, prompt, np, NULL, -1), np);
+    if (e->pset[e->nslots]) { // vision：單一對話模式的表給選到的 slot
         sm_img *t = e->pim[e->cur];
-        e->pim[e->cur] = e->pim[SM_PAR_MAX];
-        e->pim[SM_PAR_MAX] = t;
-        e->pn[e->cur] = e->pn[SM_PAR_MAX];
+        e->pim[e->cur] = e->pim[e->nslots];
+        e->pim[e->nslots] = t;
+        e->pn[e->cur] = e->pn[e->nslots];
         e->pset[e->cur] = true;
-        e->pset[SM_PAR_MAX] = false;
+        e->pset[e->nslots] = false;
     }
     return gen_run(e, cur(e), prompt, np, g, cb, ctx, st);
 }
@@ -1235,12 +1261,10 @@ sm_slot_meta *sm_host_slot(sm_engine *e, int sid) { eng_slot *S = par_slot(e, si
 const int32_t *sm_host_toks(sm_engine *e, int sid) { return toks(&e->E.slots[sid]); }
 void sm_host_snap(sm_engine *e, int sid) { snap_put(e, &e->E.slots[sid]); }
 
-int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, unsigned long long busy) {
+int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, const bool *busy) {
     e->par = true;
     const double now = sm_now(), age = env_f("SALMON_SLOT_AGE", 900);
-    int c[SM_PAR_MAX];
-    commons(e, prompt, np, busy, c);
-    return sm_par_pick(&e->host, c, np, busy, now, age, true);
+    return sm_par_pick(&e->host, commons(e, prompt, np, busy, -1), np, busy, now, age, true);
 }
 
 // g = NULL：每段結尾的 logits 拿回 host（lg_h 第 0 列）；否則 prompt 算完時在裝置上取樣第一個 token（*g、*rng；pf_smp）寫到 *tok
@@ -1266,7 +1290,7 @@ static bool par_prefill_to1(sm_engine *e, int sid, const int32_t *prompt, int np
     if (!S || np <= 0 || np + 2 >= e->E.max_ctx) return false;
     const unsigned lf = !g || eng_vr_on() ? EF_LOGITS | EF_LAST : 0; // SALMON_VERIFY_REUSE 要 host 的 logits
     e->smn = 0;
-    e->nf_bad &= ~(1ull << sid);
+    S->nf_bad = false;
     S->used = ++e->clk;
     S->last = sm_now();
     const int d0 = done ? *done : 0;
@@ -1411,7 +1435,7 @@ int sm_engine_par_pf_begin(sm_engine *e, int sid, const int32_t *prompt, int np,
     eng_slot *S = par_slot(e, sid);
     if (!S || np <= 0 || np + 2 >= e->E.max_ctx) return -1;
     e->smn = 0;
-    e->nf_bad &= ~(1ull << sid);
+    S->nf_bad = false;
     S->used = ++e->clk;
     S->last = sm_now();
     bool cont;
@@ -1589,7 +1613,7 @@ double sm_engine_par_cost(sm_engine *e, int B) {
 //     長大時多配的 25% 算在 sm_engine_par_need 裡（eng_mtp4_kv_bytes），不靠這個餘量
 // reserve_gb：載入後 slot 以外用掉 130.66 − 58.15（可用 + 預熱的 slot）= 72.5 GB，其中權重檔 61.4 GB，加上 14.37 GB → 25.5
 // stop_s：salmon-serve.service 的 TimeoutStopSec 是 60 秒；45 GB 以實測約 2.5 GB/s 寫要 18 秒。背景寫檔的等待也算在 stop_s 裡
-const sm_mem_tune sm_engine_mem = {.level_min = 10, .level_pad = 1, .reserve_gb = 25.5, .grow = 1024, .stop_s = 45};
+const sm_mem_tune sm_engine_mem = {.level_min = 10, .level_pad = 1, .reserve_gb = 25.5, .grow = 1024, .slot_min = E_STATE_BYTES, .stop_s = 45};
 size_t sm_engine_par_slot_mem(sm_engine *e, int sid) {
     if (!e || sid < 0 || sid >= e->E.nslots) return 0;
     // MTP 的 KV（主 KV 的約 1/10；以前沒算進來、slot 釋放時也沒放，各 slot 停在用過的最長位置）
@@ -1623,12 +1647,12 @@ static size_t shrink1(sm_engine *e, eng_slot *S) {
     const size_t b1 = eng_slot_bytes(S);
     return b0 > b1 ? b0 - b1 : 0;
 }
-size_t sm_engine_par_shrink(sm_engine *e, unsigned long long busy) {
+size_t sm_engine_par_shrink(sm_engine *e, const bool *busy) {
     size_t f = 0;
-    for (int i = 0; e && i < e->E.nslots; i++) if (!(busy >> i & 1)) f += shrink1(e, &e->E.slots[i]);
+    for (int i = 0; e && i < e->E.nslots; i++) if (!busy || !busy[i]) f += shrink1(e, &e->E.slots[i]);
     return f;
 }
-int sm_engine_par_trim(sm_engine *e, unsigned long long busy, size_t budget, bool one) {
+int sm_engine_par_trim(sm_engine *e, const bool *busy, size_t budget, bool one) {
     if (!e) return 0;
     const double now = sm_now(), idle = env_f("SALMON_SHRINK_IDLE", 60), age = env_f("SALMON_SLOT_AGE", 900);
     if (one || sm_engine_par_mem(e) > budget) {
@@ -1636,7 +1660,7 @@ int sm_engine_par_trim(sm_engine *e, unsigned long long busy, size_t budget, boo
         if (one && (f >= 256u << 20 || dc_held(e) >= 256u << 20)) return 0; // 上一組還在寫 SSD：寫完就會放掉，先不再放一組
     } else
         for (int i = 0; i < e->E.nslots; i++)
-            if (!(busy >> i & 1) && e->E.slots[i].live && now - e->E.slots[i].last > idle) shrink1(e, &e->E.slots[i]);
+            if (!(busy && busy[i]) && e->E.slots[i].live && now - e->E.slots[i].last > idle) shrink1(e, &e->E.slots[i]);
     int freed = 0;
     while (one ? freed < 1 : sm_engine_par_mem(e) > budget) {
         const int v = sm_slot_victim(&e->host, busy, e->par ? -1 : e->cur, now, age);

@@ -40,11 +40,11 @@ static inline int32_t argmax_cpu(const float *lg) {
 
 // 環境變數（沒設或空字串：d）
 static inline double env_f(const char *k, double d) { const char *v = getenv(k); return v && *v ? atof(v) : d; }
-// slot 數：SALMON_SLOTS（預設 3），1 … SM_PAR_MAX
+// slot 數：SALMON_SLOTS（預設 3），至少 1
 static inline int env_slots(void) {
     const char *v = getenv("SALMON_SLOTS");
     const int n = v ? atoi(v) : 3;
-    return n < 1 ? 1 : n > SM_PAR_MAX ? SM_PAR_MAX : n;
+    return n < 1 ? 1 : n;
 }
 // SSD 快取的目錄（NULL / "" = 不用）：記到 dst，沒有就建
 static inline void cache_dir_set(char *dst, size_t cap, const char *dir) {
