@@ -116,16 +116,17 @@ int sm_slot_pick(const sm_host *h, const int *c, int np) {
 }
 static bool in_use(const bool *busy, int i) { return busy && busy[i]; }
 int sm_par_pick(sm_host *h, const int *c, int np, const bool *busy, double now, double age, bool recip) {
-    int best = -1, bc = -1, bloss = 0;
+    int best = -1, bc = -1, bloss = 0, fr = -1; // fr：第一個沒配置過的
+    for (int i = 0; i < h->nslots && fr < 0; i++) if (!in_use(busy, i) && !h->sv[i]->live) fr = i;
     for (int i = 0; i < h->nslots; i++) {
         sm_slot_meta *S = h->sv[i];
         if (in_use(busy, i)) { S->last = now; continue; }
         if (!S->live) continue;
         const int k = c[i], keep = sm_snap_keep_pos(S, S->kvlen), loss = keep > k ? keep - sm_snap_keep_pos(S, k < np - 1 ? k : np - 1) : 0;
-        if ((k >= 1024 || k >= np / 2) && loss <= (16384 > k ? 16384 : k) && (k > bc || (k == bc && loss < bloss))) { best = i; bc = k; bloss = loss; }
+        if ((k >= 1024 || k >= np / 2) && loss <= (fr >= 0 ? 0 : 16384 > k ? 16384 : k) && (k > bc || (k == bc && loss < bloss))) { best = i; bc = k; bloss = loss; }
     }
     if (best >= 0) return best;
-    for (int i = 0; i < h->nslots; i++) if (!in_use(busy, i) && !h->sv[i]->live) return i;
+    if (fr >= 0) return fr;
     double bs = 1e300;
     for (int i = 0; i < h->nslots; i++) {
         const sm_slot_meta *S = h->sv[i];

@@ -163,6 +163,11 @@ static void test_par_pick(void) {
         for (int i = 0; i < 2; i++) sl[i].live = true, sl[i].kvlen = sl[i].pos = 40000;
         CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, NULL, 1000, 900, r) == 1);
         CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, (bool[4]){false, true}, 1000, 900, r) == 0);
+        add(&sl[0], 640, true, false, 1); // 有沒配置過的：接 600 個會丟掉 slot 0 的 640，不蓋
+        CHECK(sm_par_pick(&H, (int[4]){600}, 1200, NULL, 1000, 900, r) == 2);
+        CHECK(sm_par_pick(&H, (int[4]){700}, 1200, NULL, 1000, 900, r) == 0); // 快照都在前綴裡：接著用
+        CHECK(sm_par_pick(&H, (int[4]){600}, 1200, (bool[4]){false, true, true}, 1000, 900, r) == 0); // 沒有空的：容許丟掉一些
+        sl[0].nsnap = 0;
         add(&sl[1], 32000, true, false, 1); // 接 700 個會丟掉 32000 個：不選它
         CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, NULL, 1000, 900, r) == 0);
         add(&sl[1], 640, true, false, 1);
