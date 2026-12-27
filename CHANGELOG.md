@@ -12,6 +12,9 @@ The project is now **salmon-engine**: qwental (Metal, this repository up to 1.8.
 - Dashboard and `/status`: end-to-end speed (`e2e_tok_s`, `e2e_ms`; queue and prompt included) next to the decode speed, the queue time of each request (`queue_s`) and the longest current wait (`queue_wait_max_s`).
 - SSD cache files keep their format. The CUDA fingerprint string is now `salmon-cuda-1` (0.2.1), so files written before it are not read.
 - CUDA: the SSD cache limit defaults to 300 GB (`SALMON_CACHE_GB`; Metal stays at 20). Files are written in the background, and a cached prefix is read back whenever that is faster than recomputing it (`SALMON_SSD_WORTH=0`: only when less than half of the prompt is in memory, as before).
+- CUDA: the number of conversations kept in memory is no longer fixed (before, the `--parallel` number, at most 64). The server opens as many KV slots as could ever fit in memory, unused ones take no slot memory, and the slot memory budget decides how many stay. `--slots N` still sets a fixed number. More conversations are therefore written to the SSD cache when they are freed or when the server stops. Metal keeps 12.
+- Up to 12 requests run at once by default (before, 16); more wait in the queue. `--parallel` is no longer in `--help`, the README or the systemd templates; `SALMON_PARALLEL` is gone from `salmon-serve.service` and `salmon-serve.env.example`, update both files together.
+- Dashboard and `/status` (`slots_last`): only the running and the 16 most recently used slots are listed.
 
 ### Spark deployment 0.2.1 — 2026-12-26
 

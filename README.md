@@ -3,7 +3,7 @@
 A hand-written C23 engine and Anthropic-compatible server for Qwen4-35B-A3B, with two backends:
 
 - **CUDA** (`src/cuda`): for one NVIDIA DGX Spark (GB10, `sm_121a`, aarch64 Linux). Works; everything below describes it.
-- **Metal** (`src/metal`): for Apple silicon. Works for text: `salmon-serve` runs a qwen4exp GGUF (see [GGUF model](#gguf-model-openuncensored-qwen4-35b-a3b-q8_0)), with concurrent requests (`--parallel`). Strata's Ultra files are not supported, MTP files are not used and images get HTTP 400. Building on macOS needs Homebrew `zstd`, `jpeg-turbo` and `libomp`.
+- **Metal** (`src/metal`): for Apple silicon. Works for text: `salmon-serve` runs a qwen4exp GGUF (see [GGUF model](#gguf-model-openuncensored-qwen4-35b-a3b-q8_0)), with concurrent requests. Strata's Ultra files are not supported, MTP files are not used and images get HTTP 400. Building on macOS needs Homebrew `zstd`, `jpeg-turbo` and `libomp`.
 
 The backend is picked from the operating system (`BACKEND=metal|cuda` overrides it).
 
@@ -66,10 +66,10 @@ make test                 # no model needed: chattest, chat golden files, serve_
 make test-model           # needs MODEL (default models/qwen4-ultra): tokenizer, chattest with the tokenizer, strataload mapping check
 make q4-verify            # against official Strata and batch == alone; Q4_NB="16 32 64" / Q4_NB_MTP="16 32 64" add larger batches
 make load-bench           # load the weights into GPU memory and time it
-build/salmon-serve --model models/qwen4-ultra --port 8080 --parallel 64
+build/salmon-serve --model models/qwen4-ultra --port 8080
 ```
 
-`--parallel` sets the number of concurrent requests (default 16, at most 64). Measure concurrency with `--parallel 64`; the default 16 caps it. `build/salmon-serve --help` lists the other options.
+Up to 12 requests run at once; more wait in the queue. Finished conversations stay in KV slots so the next turn continues from there: on CUDA as many as fit in memory, on Metal 12 (`--slots N`). `build/salmon-serve --help` lists the options.
 
 The model directory (`models/`, gitignored) holds `*Ultra.strata`, `*PLE-Q8_0.gguf`, an optional `*MTP.strata`, an optional `*Vision.strata` (image input), and the `tokenizer/` directory.
 
@@ -82,7 +82,7 @@ models/ou-gguf/
   Qwen4-35B-A3B-Uncensored-Q8_0.gguf        # required (59.4 GB, includes the PLE table)
   mtp-Qwen4-35B-A3B-Uncensored-Q8_0.gguf    # optional: MTP speculative decoding
   mmproj-Qwen4-35B-A3B-Uncensored-BF16.gguf # optional: image input (see Vision)
-build/salmon-serve --model models/ou-gguf --port 8080 --parallel 64
+build/salmon-serve --model models/ou-gguf --port 8080
 ```
 
 - The directory kind is detected from the GGUF metadata; the official directory works exactly as before. Do not put `*Ultra.strata` and the GGUF in the same directory.
@@ -125,7 +125,7 @@ The prefill numbers are from the build at 1872cf5; the GGUF prefill numerics are
 
 ## Claude Code
 
-`salmon-serve` can run as an always-on systemd service and serve Claude Code. Templates are in `deploy/`: `salmon-serve.service` (replace `@USER@` and `@DIR@`), `salmon-serve.env.example` (model, address, port, context, concurrency, cache directory and size, memory limits) and `prestart.sh`, which waits until the listen address exists and enough memory is free before the model loads. Build a committed revision into its own directory (`git archive`), point `@DIR@/current` at it, and restart the service to switch.
+`salmon-serve` can run as an always-on systemd service and serve Claude Code. Templates are in `deploy/`: `salmon-serve.service` (replace `@USER@` and `@DIR@`), `salmon-serve.env.example` (model, address, port, context, cache directory and size, memory limits) and `prestart.sh`, which waits until the listen address exists and enough memory is free before the model loads. Build a committed revision into its own directory (`git archive`), point `@DIR@/current` at it, and restart the service to switch.
 
 Memory on the Spark: while it runs, the service keeps no memory back for other users, only enough not to be killed by earlyoom (the numbers are in `salmon-serve.env.example`). `SALMON_SLOT_MEM_GB` is the upper limit of the KV slots; the actual budget (`/status` `slot_budget_gb`) follows the available memory and recovers without a restart. Idle slots are written to the SSD cache and freed before a new conversation is loaded. A request is admitted when every running conversation can still finish, not only when all of them fit at `prompt + max_tokens` at once; if they do grow that far, some pause until another finishes. Otherwise it waits (`queue_reason` `memory`), gets `529` when the current budget is too small even with nothing else running, and `400` only when it is over `SALMON_SLOT_MEM_GB`.
 

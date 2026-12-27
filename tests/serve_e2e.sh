@@ -17,7 +17,7 @@
 #   SALMON_GPU_LOCK       GPU 鎖檔（預設 $HOME/salmon-engine-gpu.lock）
 #   SALMON_LOAD_TIMEOUT   等 server 起來的秒數（含等鎖；預設 900）
 #   SALMON_E2E_LONG=0     跳過約 60K token 的長 prompt 項目（5 keepalive、6 取消）
-#   SALMON_E2E_CONC=N     第 9 項同時送幾個（預設 20，> --parallel 的 16）
+#   SALMON_E2E_CONC=N     第 9 項同時送幾個（預設 20，> 同時進行的上限 12）
 #   SALMON_E2E_VISION=0   跳過第 11 項（圖片；細項在 tests/serve_vis/e2e.py）
 # 每一項印 ok / FAIL / skip；最後印 FAIL 數，有 FAIL 時 exit 1。
 set -u

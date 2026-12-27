@@ -1,7 +1,7 @@
 // from v1.8.0 (tools/serve.c, tag v1.8.0 = 7ca8eec).
 // HTTP server（源自 v1.8.0；engine 在連結時選後端）：Anthropic Messages API（/v1/messages，含串流）與 OpenAI Chat Completions（/v1/chat/completions）
 // 最多 PAR_DEF 個請求同時進行，多的排隊；做完的對話留在 slot 裡等下次接續，組數只受記憶體限制（sm_mem_tune 的 slot_min）。
-// --parallel N 改同時進行的上限（1 … 64，1 = 一次一個）。
+// --parallel N（1 … 64，1 = 一次一個）改同時進行的上限：測試與量測用，不寫進 --help。
 // 照當下的請求數與實測速度自動選推測解碼（輪流，≤ 3 個對話時才考慮；SALMON_PAR_SLICE_MAX）或一起 decode（超過 8 個時分組），
 // 一起 decode 的 greedy 輸出與單獨跑逐位元相同（推測解碼的驗證只差捨入，near-tie 處可能分岔）。
 // 串流時每 10 秒沒有輸出就送 keepalive（ping）；用戶端斷線就取消請求（GPU 停下、slot 放出來）。思考太長時收尾、留空間給回答
@@ -1375,7 +1375,7 @@ static void handle_chat(conn *c, const char *body, size_t blen, bool openai) {
 // ---------------------------------------------------------------- --parallel N：多個請求一起 decode
 // 連線執行緒：讀請求、解析（chat_begin）→ 排進佇列 → 等 engine 執行緒做完 → 收尾（chat_end）
 // engine 執行緒：新請求逐一 prefill（期間其他對話暫停），之後每步一起 decode（sm_engine_par_step），token 經 on_token 串流給各自的連線
-enum { PAR_DEF = 16 };
+enum { PAR_DEF = 12 };
 static int PAR = PAR_DEF; // 同時最多幾個請求
 static pthread_mutex_t q_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t q_cv = PTHREAD_COND_INITIALIZER;
@@ -3455,7 +3455,7 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
             printf("salmon-engine %s: Anthropic / OpenAI compatible server for Qwen4-35B-A3B on NVIDIA DGX Spark (CUDA) and Apple silicon (Metal)\n\n"
                    "usage: salmon-serve [--model DIR] [--port 8080] [--host 127.0.0.1] [--ctx 131072]\n"
-                   "                     [--cache-dir cache] [--stats-file PATH] [--parallel [N]] [--slots N] [--anthropic-thinking on_request|always] [--version]\n\n"
+                   "                     [--cache-dir cache] [--stats-file PATH] [--slots N] [--anthropic-thinking on_request|always] [--version]\n\n"
                    "  --model DIR     model directory (default models/qwen4-ultra)\n"
                    "                  CUDA: the official Strata files (Ultra.strata, MTP.strata, PLE-Q8_0.gguf, tokenizer/) or a qwen4exp GGUF\n"
                    "                  (e.g. Qwen4-35B-A3B-Uncensored-Q8_0.gguf, optional mtp-*.gguf); image input needs the vision\n"
@@ -3463,7 +3463,6 @@ int main(int argc, char **argv) {
                    "                  Metal: a qwen4exp GGUF only; MTP files are not used and images get HTTP 400\n"
                    "  --cache-dir D   SSD prefix cache (\"\" = off); also holds stats.json (lifetime totals)\n"
                    "  --stats-file F  lifetime totals + per-day usage (default D/stats.json, \"\" = off); saved every 30 s and on SIGTERM/SIGINT\n"
-                   "  --parallel N    concurrent requests (default %d, 1 = one at a time)\n"
                    "  --slots N       KV slots, each caches one conversation (default: CUDA as many as memory allows, Metal %d)\n"
                    "  --anthropic-thinking M  Anthropic requests that do not ask for thinking: on_request (default, no thinking) or always\n"
                    "  --image-max-tokens N  tokens per image (64..16384, default %d); larger images are resized down like HF smart_resize\n"
@@ -3471,7 +3470,7 @@ int main(int argc, char **argv) {
                    "  --image-max-pixels N  source pixels per image, width x height (default 89478485)\n"
                    "  --max-body-mb N       request body size, inline images included (default 256)\n\n"
                    "endpoints: POST /v1/messages, /v1/messages/count_tokens, /v1/chat/completions; GET /v1/models, /health, /status[?days=N], /dashboard\n",
-                   SM_VERSION, PAR_DEF, PAR_DEF, IMG_MAX_TOKENS_DEF);
+                   SM_VERSION, PAR_DEF, IMG_MAX_TOKENS_DEF);
             return 0;
         }
     for (int i = 1; i < argc; i++) {

@@ -62,7 +62,7 @@ From the development `git log` (the commit ids below are from the pre-0.1.0 hist
 
 ## Measuring
 
-- Serve concurrency is measured with `salmon-serve --parallel 64`. The default `--parallel` is 16, which caps N = 32 / 64.
+- Serve concurrency is measured with `salmon-serve --parallel 64`. The default is 12 requests at once, which caps N = 16 / 32 / 64. `--parallel` is for measurements and tests only and is not in `--help`.
 - Competitors run with their official defaults only. The workload and scripts are the ones described in STRATA_QWEN4.md.
 
 ## Working rules
