@@ -18,6 +18,10 @@ The project is now **salmon-engine**: qwental (Metal, this repository up to 1.8.
 - A short side request sent on top of a conversation (for example Claude Code's progress summary) no longer pushes out the state the conversation continues from. That state is kept when snapshots are evicted and when an idle slot is shrunk (the number of snapshots per slot is unchanged), and it is written to the SSD cache as a second file when a slot is freed. When the server stops, it is written first, for every slot, before the longest states. The file format is unchanged.
 - Dashboard and `/status` (`slots_last`): only the running and the 16 most recently used slots are listed.
 
+### Spark deployment 0.2.3 — 2026-12-28
+
+- A short side request no longer makes the next turn of a long conversation recompute most of its prompt, neither while the server runs nor after a restart (see above).
+
 ### Spark deployment 0.2.2 — 2026-12-27
 
 - The number of conversations kept is limited by memory only, 12 requests run at once, and a new conversation does not replace an older one while a slot is unused (see above).
