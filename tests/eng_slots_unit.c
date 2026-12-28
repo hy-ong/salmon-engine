@@ -129,7 +129,7 @@ static void test_mainline(void) {
     const int pin[2] = {14336, 27520}, a[] = {14336, 27520, 152960, 154496, 154880, 155008, 155059}, b[] = {155392, 155520, 155536};
     sm_slot_base(&S, 0, 0, 155059, false);
     for (int i = 0; i < 7; i++) put(&h, &S, a[i], pin);
-    CHECK(sm_snap_base(&S) == -1);
+    CHECK(sm_snap_base(&S) >= 0 && S.snaps[sm_snap_base(&S)].pos == 152960); // 從 0 開始算：prompt 結尾前的檢查點
     S.tag = 2;
     sm_slot_base(&S, 155059, 155008, 155536, false);                     // 旁支
     for (int i = 0; i < 3; i++) put(&h, &S, b[i], pin);
@@ -171,13 +171,25 @@ static void test_continue(void) {
     S.tag = 3;
     sm_slot_base(&S, 368897, 368640, 369373, false);                     // 再下一個請求：接續點前進
     CHECK(S.base == 368640);
-    S = (sm_slot_meta){.live = true, .tag = 4};                          // 從很前面開始算的請求：留 prompt 結尾前的檢查點
-    put(&h, &S, 27520, pin);
-    sm_slot_base(&S, 27520, 27520, 71261, true);
-    const int d[] = {69184, 70720, 71104, 71232};
-    for (int i = 0; i < 4; i++) put(&h, &S, d[i], pin);
-    sm_slot_base(&S, 95277, 71232, 95277, false);
-    CHECK(S.base == 71104);
+}
+// 從很前面開始算的請求（74624 → 345869）：閒置縮小後，下一個請求在 prompt 結尾前分岔（345830）還接得回結尾前的檢查點，不退回 74624；
+// 中途接續過（cont）也一樣
+static void test_far_start(void) {
+    for (int cont = 0; cont < 2; cont++) {
+        sm_host h = {0};
+        sm_slot_meta S = {.live = true, .tag = 1};
+        const int pin[2] = {14336, 27520}, a[] = {343808, 345344, 345728, 345856}, b[] = {367808, 369344, 369728, 369856};
+        put(&h, &S, 74624, pin);
+        sm_slot_base(&S, 74624, 74624, 345869, true);
+        for (int i = 0; i < 4; i++) put(&h, &S, a[i], pin);
+        if (cont) {
+            sm_slot_base(&S, 369880, 345856, 369885, false);
+            for (int i = 0; i < 4; i++) put(&h, &S, b[i], pin);
+        }
+        for (int i; (i = sm_snap_shrink(&S, 2)) >= 0;) sm_snap_rm(&S, i);
+        CHECK(S.nsnap == 2 && sm_snap_keep_pos(&S, S.kvlen) == (cont ? 369856 : 345856));
+        CHECK(sm_snap_keep_pos(&S, 345830) == 343808);
+    }
 }
 
 // ---------------------------------------------------------------- slot
@@ -274,6 +286,7 @@ int main(void) {
     test_shrink();
     test_mainline();
     test_continue();
+    test_far_start();
     test_xs();
     test_slot_pick();
     test_par_pick();

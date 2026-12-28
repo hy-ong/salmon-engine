@@ -73,16 +73,19 @@ int sm_snap_keep_pos(const sm_slot_meta *S, int lim) {
     return k < 0 ? 0 : S->snaps[k].pos;
 }
 int sm_snap_base(const sm_slot_meta *S) {
-    const int k = S->base > 0 ? sm_snap_keep(S, S->base) : -1;
-    return k >= 0 && S->snaps[k].pos == S->base && S->base < sm_snap_keep_pos(S, S->kvlen) ? k : -1;
+    int k = S->base > 0 ? sm_snap_keep(S, S->base) : -1;
+    if (k >= 0 && S->snaps[k].pos != S->base) k = -1;
+    if (S->np0 - S->base > 16384) { // 起點太遠：prompt 結尾前 2048 的檢查點（sm_pf_plan）
+        const int q = sm_snap_keep(S, S->np0 - 2048);
+        if (q >= 0 && S->snaps[q].pos > S->np0 - 4096) k = q;
+    }
+    return k >= 0 && S->snaps[k].pos < sm_snap_keep_pos(S, S->kvlen) ? k : -1;
 }
 void sm_slot_base(sm_slot_meta *S, int common, int start, int np, bool ext) {
     const int k = !ext && S->base > 0 && S->base <= start ? sm_snap_keep(S, S->base) : -1;
     const bool have = k >= 0 && S->snaps[k].pos == S->base; // 接續點還在，而且在這個 prompt 的前綴裡
     if (S->tag > 0 && S->tag == S->btag) { // 同一個請求接續，不是新的一輪：np0 還是這個請求原本的 prompt
-        const int q = sm_snap_keep_pos(S, S->np0 - 128); // prompt 結尾前的檢查點
-        if ((!have || S->np0 - S->base > 2048) && S->np0 - q <= 2048) S->base = q;
-        else if (!have) S->base = start;
+        if (!have && sm_snap_base(S) < 0) S->base = start;
         return;
     }
     if (!have || (common >= S->np0 / SM_CK * SM_CK && np / SM_CK * SM_CK > start)) S->base = start;

@@ -65,10 +65,11 @@ int sm_snap_keep_pos(const sm_slot_meta *S, int lim);        // 同上，回傳�
 //   新 prompt 接在上一個 prompt 後面（用得到它的最後一個檢查點）→ 上一個是主線，接續點 = 這次還原的位置 start
 //   在上一個 prompt 裡面就分岔 → 上一個是旁支（或同一段 prompt 重來），接續點不變；接續點也在分岔之後時 = start
 //   沒有多出新的檢查點（同一個 prompt 重送）→ 不變
-//   同一個請求（S->tag）從自己生成的地方接續（思考到上限插入收尾、讓出後再跑）→ 不變：下一輪可能在這個請求的 prompt 結尾前就分岔；
-//   沒有接續點、或離 prompt 結尾超過 2048 時，改成結尾前 128 的檢查點（sm_pf_plan）
+//   同一個請求（S->tag）從自己生成的地方接續（思考到上限插入收尾、讓出後再跑）→ 不變：下一輪可能在這個請求的 prompt 結尾前就分岔
 void sm_slot_base(sm_slot_meta *S, int common, int start, int np, bool ext);
-int sm_snap_base(const sm_slot_meta *S);                     // 接續點的快照，−1 = 沒有（沒存，或就是最長的那份）
+// 接續點的快照，−1 = 沒有（沒存，或就是最長的那份）。接續點離 prompt 結尾超過 16384 時（請求從很前面開始算）是結尾前 2048 的檢查點：
+// 下一個請求在結尾前一點點分岔時不必從那麼前面重算
+int sm_snap_base(const sm_slot_meta *S);
 // 閒置 slot 縮小時下一份要丟的（−1 = 不用丟了）：先是不能跨請求的，再來只留 keepn（1 … SM_SNAP_MAX）份：最長的幾份，
 // 其中一份的位置給主線的接續點（沒有時給最長的 pin）
 int sm_snap_shrink(const sm_slot_meta *S, int keepn);
