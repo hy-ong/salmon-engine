@@ -28,16 +28,18 @@ int sm_snap_place(const sm_slot_meta *S, int pos, bool exact, bool par, int cap)
         for (int i = 0; i < S->nsnap; i++) if (!sm_snap_cross(&s[i])) at = i;
     if (at >= 0) return at;
     if (S->nsnap < cap) return S->nsnap;
-    // 滿了：最舊的非 cross；否則最短、不是最長、沒 pin 的 cross（同長取最舊）；再不行就忽略 pin
-    int lon = 0;
+    // 滿了：最舊的非 cross；否則不是最長的 cross 裡最短的（同長取最舊），依序：一般的、主線接續點之前的 pin（多半已在 SSD）、接續點、其他的 pin
+    const int b = sm_snap_base(S);
+    int lon = 0, ar = 4;
     for (int i = 1; i < S->nsnap; i++) if (s[i].pos > s[lon].pos) lon = i;
     for (int i = 0; i < S->nsnap; i++)
         if (!sm_snap_cross(&s[i]) && (at < 0 || s[i].age < s[at].age)) at = i;
-    for (int pass = 0; pass < 2 && at < 0; pass++)
-        for (int i = 0; i < S->nsnap; i++) {
-            if (i == lon || (!pass && s[i].pin)) continue;
-            if (at < 0 || s[i].pos < s[at].pos || (s[i].pos == s[at].pos && s[i].age < s[at].age)) at = i;
-        }
+    if (at >= 0) return at;
+    for (int i = 0; i < S->nsnap; i++) {
+        if (i == lon) continue;
+        const int r = i == b ? 2 : !s[i].pin ? 0 : b >= 0 && s[i].pos < s[b].pos ? 1 : 3;
+        if (r < ar || (r == ar && (s[i].pos < s[at].pos || (s[i].pos == s[at].pos && s[i].age < s[at].age)))) { at = i; ar = r; }
+    }
     return at < 0 ? 0 : at;
 }
 
@@ -70,16 +72,28 @@ int sm_snap_keep_pos(const sm_slot_meta *S, int lim) {
     const int k = sm_snap_keep(S, lim);
     return k < 0 ? 0 : S->snaps[k].pos;
 }
+int sm_snap_base(const sm_slot_meta *S) {
+    const int k = S->base > 0 ? sm_snap_keep(S, S->base) : -1;
+    return k >= 0 && S->snaps[k].pos == S->base && S->base < sm_snap_keep_pos(S, S->kvlen) ? k : -1;
+}
+void sm_slot_base(sm_slot_meta *S, int common, int start, int np, bool ext) {
+    const int k = !ext && S->base > 0 && S->base <= start ? sm_snap_keep(S, S->base) : -1;
+    const bool have = k >= 0 && S->snaps[k].pos == S->base; // 接續點還在，而且在這個 prompt 的前綴裡
+    if (!have || (common >= S->np0 / SM_CK * SM_CK && np / SM_CK * SM_CK > start)) S->base = start;
+    S->np0 = np;
+}
 int sm_snap_shrink(const sm_slot_meta *S, int keepn) {
     const sm_snap_meta *s = S->snaps;
     for (int i = S->nsnap - 1; i >= 0; i--) if (!sm_snap_cross(&s[i]) || s[i].pos > S->kvlen) return i;
     keepn = keepn < 1 ? 1 : keepn > SM_SNAP_MAX ? SM_SNAP_MAX : keepn;
     if (S->nsnap <= keepn) return -1;
-    int lp = -1, lon = 0, sh = -1; // 最長的 pin、最長的、要丟的
+    const int b = sm_snap_base(S);
+    int lp = -1, lon = 0, sh = -1; // 主線的接續點（沒有時：最長的 pin）、最長的、要丟的
     for (int i = 0; i < S->nsnap; i++) {
         if (s[i].pin && (lp < 0 || s[i].pos > s[lp].pos)) lp = i;
         if (s[i].pos > s[lon].pos) lon = i;
     }
+    if (b >= 0) lp = b;
     for (int i = 0; i < S->nsnap; i++) {
         if (i == lp && i != lon && keepn > 1) continue;
         if (sh < 0 || s[i].pos < s[sh].pos) sh = i;

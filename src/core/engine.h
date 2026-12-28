@@ -117,6 +117,8 @@ size_t sm_engine_par_mem(sm_engine *e); // 各 slot 佔的記憶體合計（位�
 size_t sm_engine_par_slot_mem(sm_engine *e, int sid); // slot sid 佔的（par_mem 裡它的那一份；沒載入 = 0）
 size_t sm_engine_par_need(sm_engine *e, int ntok, int nlive); // nlive 個 slot 同時在用時，一個 slot 放 ntok 個 token 最多佔多少（KV 照 chunk 取整 + 狀態、快照（snap_cap）、待重放緩衝區；位元組）
 int sm_engine_par_trim(sm_engine *e, const bool *busy, size_t budget, bool one); // 超過 budget 就釋放閒置 slot（重算成本 × 近期度最小的先放；one：只放一組）；回傳放了幾組
+// slot sid 重啟後最用得到的狀態（主線的接續點，沒有時是最長的可接續狀態）寫到 SSD，不釋放 slot（停服務用）。true = SSD 有這個檔，或已排進背景寫檔
+bool sm_engine_par_save(sm_engine *e, int sid);
 // serve 的 slot 記憶體調校值：各後端一份（engine_cuda.c、eng_metal_par.c），照那台機器量的，不做通用折衷
 typedef struct {
     int level_min;     // 系統可用記憶體低於這個 % 就每秒放一組閒置的 slot（SALMON_MEM_LEVEL_MIN 可改）
@@ -131,7 +133,7 @@ typedef struct {
     double stop_s;     // SIGTERM / SIGINT：最多花幾秒把各 slot 的狀態寫到 SSD 再結束（0 = 不寫，直接結束）
 } sm_mem_tune;
 extern const sm_mem_tune sm_engine_mem;
-// 縮小閒置的 slot（busy 的不動）：KV 容量縮到 max(kvlen, pos) + 餘量、對齊 4096；快照只留最長的 SALMON_IDLE_SNAPS 份（預設 2）。
+// 縮小閒置的 slot（busy 的不動）：KV 容量縮到 max(kvlen, pos) + 餘量、對齊 4096；快照只留 SALMON_IDLE_SNAPS 份（預設 2：最長的與主線的接續點）。
 // 要在 GPU 閒置時呼叫（引擎執行緒、兩步之間）。回傳省下的位元組。par_trim 在超過 budget / one 模式時會先呼叫它，
 // 平常也會縮閒置超過 SALMON_SHRINK_IDLE 秒（預設 60）的；serve 一般不必自己叫
 size_t sm_engine_par_shrink(sm_engine *e, const bool *busy);

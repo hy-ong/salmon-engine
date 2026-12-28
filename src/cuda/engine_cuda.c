@@ -1030,12 +1030,14 @@ static int restore(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
         for (int i = S->snaps[b].pos; *cont && S->nimg && i < np; i++) *cont = prompt[i] >= 0; // 剩下的有圖片位置：走 kpf（逐 token 只有文字）
         if (!eng_snap_restore(E, S, b)) return -1;
         S->kvlen = S->pos;
+        sm_slot_base(&S->meta, common, S->pos, np, ext);
         eng_vr_note(S->id, "restore %d→%d%s (kvcap %d); ", S->pos, np, *cont ? " cont" : "", S->kvcap);
         eng_vr_mark(S->id);
         return S->pos;
     }
     if (!eng_slot_reset(E, S)) return -1;
     S->kvlen = 0;
+    sm_slot_base(&S->meta, common, 0, np, ext);
     eng_vr_note(S->id, "from 0→%d; ", np);
     return 0;
 }
@@ -1636,7 +1638,7 @@ size_t sm_engine_par_need(sm_engine *e, int ntok, int nlive) {
     return pages * eng_kv_page_bytes(&e->E) + eng_df_kv_bytes(e->df, (int)(pages * KOPS_KV_PAGE)) + (size_t)(2 + ns) * E_STATE_BYTES;
 }
 
-// 閒置 slot：快照只留最長的 SALMON_IDLE_SNAPS 份 cross（+ 最長的 pin）；KV 的頁只留到 max(kvlen, pos) + 餘量
+// 閒置 slot：快照只留 SALMON_IDLE_SNAPS 份 cross（sm_snap_shrink：最長的與主線的接續點）；KV 的頁只留到 max(kvlen, pos) + 餘量
 static size_t shrink1(sm_engine *e, eng_slot *S) {
     if (!S->live) return 0;
     const size_t b0 = eng_slot_bytes(S);
@@ -1651,6 +1653,18 @@ size_t sm_engine_par_shrink(sm_engine *e, const bool *busy) {
     size_t f = 0;
     for (int i = 0; e && i < e->E.nslots; i++) if (!busy || !busy[i]) f += shrink1(e, &e->E.slots[i]);
     return f;
+}
+// 主線的接續點值得另外寫一個檔時是第幾份快照，−1 = 不用（就是最長的那份、太短）
+static int base_file(const eng_slot *S) {
+    const int k = sm_snap_base(&S->meta);
+    return k >= 0 && S->snaps[k].pos >= evict_min() ? k : -1;
+}
+bool sm_engine_par_save(sm_engine *e, int sid) {
+    if (!e || sid < 0 || sid >= e->E.nslots || !e->cache_dir[0] || getenv("SALMON_NO_EVICT_PERSIST")) return false;
+    eng_slot *S = &e->E.slots[sid];
+    if (!S->live || S->bad) return false;
+    const int b = base_file(S), k = b >= 0 ? b : sm_snap_keep(&S->meta, S->kvlen);
+    return k >= 0 && S->snaps[k].pos >= evict_min() && dc_write(e, S, k, false);
 }
 int sm_engine_par_trim(sm_engine *e, const bool *busy, size_t budget, bool one) {
     if (!e) return 0;
@@ -1667,11 +1681,14 @@ int sm_engine_par_trim(sm_engine *e, const bool *busy, size_t budget, bool one) 
         if (v < 0) break;
         eng_slot *S = &e->E.slots[v];
         const int keep = snap_keep(S);
-        if (e->cache_dir[0]) { // 最長的可接續狀態寫到 SSD；每次釋放都有一行 [ssd]（寫了、檔已經有了、寫失敗、沒寫的原因）
+        if (e->cache_dir[0]) { // 主線的接續點與最長的可接續狀態寫到 SSD（兩個檔共用 KV 的頁）；
+            // 每次釋放都有一行 [ssd]（寫了、檔已經有了、寫失敗、沒寫的原因）
             const bool off = getenv("SALMON_NO_EVICT_PERSIST"), shrt = keep < evict_min() || keep < 256;
             bool saved = false;
             if (!off && !shrt)
                 for (int k = 0; k < S->nsnap; k++) if (S->snaps[k].pos == keep && sn_cross(&S->snaps[k])) saved |= dc_write(e, S, k, true);
+            const int b = off ? -1 : base_file(S);
+            if (b >= 0) dc_write(e, S, b, true); // 後寫：SSD 快取滿時從最舊的刪，主線的留得比較久
             if (!saved) {
                 dc_add(e, SM_DC_EVICT_UNSAVED, 1);
                 if (keep >= 256) dc_lost_put(e, tok_hash(toks(S), keep), keep, off || shrt ? 'e' : 'f');

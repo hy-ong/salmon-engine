@@ -2906,8 +2906,10 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
     respond(c, 200, "application/json", o.p, o.n);
     sb_free(&o);
 }
-// 停服務（engine 執行緒，兩步之間）：進行中與排隊的請求回 529（用戶端會重試），再把各 slot 最長的可接續狀態寫到 SSD（par_trim 釋放
-// slot 時寫，同平常的淘汰）。大的先寫（重算最貴）；照實測的寫入速度估，期限前寫不完的不開始寫：寫到一半被 systemd 殺掉只會留下暫存檔
+// 停服務（engine 執行緒，兩步之間）：進行中與排隊的請求回 529（用戶端會重試），再把各 slot 的可接續狀態寫到 SSD。分兩輪，
+// 先寫每個 slot 的主線接續點（par_save；沒有就是最長的）：下一輪不論接在旁支前面還是後面都用得到；再寫最長的（par_trim 釋放 slot 時寫，
+// 同平常的淘汰）：只有最後一個請求是主線時才用得到，少了也只要重算一輪。各輪大的先寫（重算最貴）；
+// 照實測的寫入速度估，期限前寫不完的不開始寫：寫到一半被 systemd 殺掉只會留下暫存檔
 static void stop_save(job **act, int na) {
     pthread_mutex_lock(&q_mu);
     job *q = q_head;
@@ -2923,35 +2925,39 @@ static void stop_save(job **act, int na) {
     const int ns = sm_engine_par_slots(E);
     sm_engine_ssd_wait(E); // 之前排進背景的先寫完：下面量到的才是這一組自己的時間
     double rate = 1e9; // 位元組 / 秒；還沒量過時保守一點（實測約 2.5 GB/s）
-    int saved = 0, left = 0;
+    int saved[2] = {0}, left[2] = {0};
     bool *seen = calloc((size_t)ns, 1), *keep = malloc((size_t)ns); // 處理過的；par_trim 這次不能放的
     if (!seen || !keep) { free(seen); free(keep); return; }
     memset(keep, true, (size_t)ns);
     long long d0[SM_DC_NSTAT], d1[SM_DC_NSTAT];
-    for (;;) {
+    for (int pass = 0; pass < 2;) {
         int s = -1;
         size_t b = 0;
         for (int i = 0; i < ns; i++) {
             const size_t m = seen[i] ? 0 : sm_engine_par_slot_mem(E, i);
             if (m > b) { b = m; s = i; }
         }
-        if (s < 0) break;
+        if (s < 0) { pass++; memset(seen, 0, (size_t)ns); continue; }
         seen[s] = true;
         const double t = sm_now();
-        if ((double)b / rate > stop_t + sm_engine_mem.stop_s - t) { left++; continue; }
+        if ((double)b / rate > stop_t + sm_engine_mem.stop_s - t) { left[pass]++; continue; }
         sm_engine_dc_stats(E, d0);
-        keep[s] = false;
-        sm_engine_par_trim(E, keep, 0, false); // 只放這一組（CUDA 只是排進背景寫檔）
-        keep[s] = true;
+        if (!pass) sm_engine_par_save(E, s);
+        else {
+            keep[s] = false;
+            sm_engine_par_trim(E, keep, 0, false); // 只放這一組（CUDA 只是排進背景寫檔）
+            keep[s] = true;
+        }
         sm_engine_ssd_wait(E);                         // 寫完才算：量得到速度，程序結束時也沒有寫到一半的
         sm_engine_dc_stats(E, d1);
-        saved++;
+        saved[pass]++;
         const double w = (double)(d1[SM_DC_WRITE_BYTES] - d0[SM_DC_WRITE_BYTES]);
         if (w > 256e6) rate = w / (sm_now() - t);
     }
     free(seen);
     free(keep);
-    fprintf(stderr, "[stop] slot 的狀態寫到 SSD：處理 %d 組、來不及 %d 組，從收到 signal 起 %.1f 秒\n", saved, left, sm_now() - stop_t);
+    fprintf(stderr, "[stop] slot 的狀態寫到 SSD：主線處理 %d 組、來不及 %d 組；最長的處理 %d 組、來不及 %d 組；從收到 signal 起 %.1f 秒\n",
+            saved[0], left[0], saved[1], left[1], sm_now() - stop_t);
 }
 static void *par_loop(void *arg) {
     (void)arg;

@@ -334,7 +334,7 @@ static void snap_free(sm_mslot *S, int i) { // 丟掉第 i 份並放掉記憶體
     sm_snap_rm(&S->meta, i);
     S->snapb[S->nsnap] = (sm_buf){0};
 }
-static size_t shrink1(sm_engine *e, sm_mslot *S) { // 快照只留最長的幾份跨請求的（+ 最長的 pin），KV 縮到用到的長度
+static size_t shrink1(sm_engine *e, sm_mslot *S) { // 快照只留跨請求的幾份（sm_snap_shrink），KV 縮到用到的長度
     if (!S->live) return 0;
     const size_t b0 = sm_mslot_used(S);
     const int keepn = (int)env_f("SALMON_IDLE_SNAPS", 2);
@@ -347,6 +347,9 @@ size_t sm_engine_par_shrink(sm_engine *e, const bool *busy) {
     size_t f = 0;
     for (int i = 0; e && i < e->nslots; i++) if (!busy || !busy[i]) f += shrink1(e, e->slots[i]);
     return f;
+}
+bool sm_engine_par_save(sm_engine *e, int sid) { // 寫檔是同步的：與釋放前寫的一樣（兩份都寫）。stop_s = 0，serve 停服務時不會呼叫
+    return e && sid >= 0 && sid < e->nslots && sm_mc_evict(e, e->slots[sid]);
 }
 int sm_engine_par_trim(sm_engine *e, const bool *busy, size_t budget, bool one) {
     if (!e) return 0;
@@ -361,7 +364,7 @@ int sm_engine_par_trim(sm_engine *e, const bool *busy, size_t budget, bool one) 
         const int i = sm_slot_victim(&e->host, busy, e->par_on ? -1 : e->cur, now, age);
         if (i < 0) break;
         sm_mslot *v = e->slots[i];
-        sm_mc_evict(e, v); // 最長的可接續狀態寫到 SSD
+        sm_mc_evict(e, v); // 主線的接續點與最長的可接續狀態寫到 SSD
         sm_mslot_release(v);
         v->kvlen = 0;
         eng_vr_note(v->id, "slot evicted; ");

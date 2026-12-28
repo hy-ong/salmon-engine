@@ -139,6 +139,8 @@ static bool dc_write(sm_engine *e, sm_mslot *S, int i, bool ev) {
 bool sm_mc_evict(sm_engine *e, sm_mslot *S) {
     const int k = S->live && !S->bad ? sm_snap_keep(&S->meta, S->kvlen) : -1;
     const bool ok = k >= 0 && S->snaps[k].pos >= evict_min() && dc_write(e, S, k, true);
+    const int b = S->live && !S->bad ? sm_snap_base(&S->meta) : -1; // 主線的接續點：另外寫一個檔
+    if (b >= 0 && S->snaps[b].pos >= evict_min()) dc_write(e, S, b, true);
     if (!ok && e->cache_dir[0] && S->live && S->kvlen > 0) dc_add(e, SM_DC_EVICT_UNSAVED, 1);
     return ok;
 }
@@ -223,6 +225,7 @@ int sm_mc_restore(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int 
     sm_mc_drop_after(S, common);
     const bool nr = no_reuse();
     int b = nr ? -1 : snap_best(S, np, tag), have = b >= 0 ? S->snaps[b].pos : 0;
+    bool ext = false; // 狀態是從別的 slot 或 SSD 來的
     if (!nr && e->par_on) {
         int bs = -1, bk = -1;
         const int x = xs_find(e, S, prompt, np, have, &bs, &bk);
@@ -232,13 +235,14 @@ int sm_mc_restore(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int 
             S->exact = x;
             sm_mc_snap(e, S);
             e->xs_n = x;
+            ext = true;
             b = snap_best(S, np, tag);
             have = x;
         }
     }
     if (!nr && e->cache_dir[0]) {
         if (have < np / 2) {
-            if (dc_load(e, S, prompt, np, have)) have = S->pos;
+            if (dc_load(e, S, prompt, np, have)) { have = S->pos; ext = true; }
             b = snap_best(S, np, tag); // 讀回失敗時快照可能已丟掉
         } else if (have < np - 1 && dc_find(e, prompt, np, have, NULL, 0)) dc_add(e, SM_DC_NOT_READ, 1);
     }
@@ -249,10 +253,12 @@ int sm_mc_restore(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int 
         S->pos = S->kvlen = n->pos;
         S->exact = n->exact ? n->pos : -1;
         S->bad = false;
+        sm_slot_base(&S->meta, common, S->pos, np, ext);
         return S->pos;
     }
     sm_mslot_reset(S);
     S->kvlen = 0;
+    sm_slot_base(&S->meta, common, 0, np, ext);
     return 0;
 }
 int sm_mc_have(sm_engine *e, int sid, const int32_t *prompt, int np) {

@@ -115,6 +115,39 @@ static void test_shrink(void) {
     CHECK(sm_snap_shrink(&S, 0) == 1);        // 至少留 1 份；只留 1 份時不管 pin，留最長的
 }
 
+// 主對話 → 接在後面的旁支請求（分岔在 155392）→ 閒置縮小 → 主對話的下一輪：還接得回旁支開始的地方（Spark 上只剩 pin 27520，重算 13 萬個 token）
+static void put(sm_host *h, sm_slot_meta *S, int pos, const int *pin) {
+    if (S->kvlen < pos) S->kvlen = pos;
+    const int at = sm_snap_place(S, pos, true, true, 4);
+    if (at < 0) return;
+    if (at == S->nsnap) S->nsnap++;
+    sm_snap_set(h, S, at, pos, true, true, pin, 2);
+}
+static void test_mainline(void) {
+    sm_host h = {0};
+    sm_slot_meta S = {.live = true, .tag = 1};
+    const int pin[2] = {14336, 27520}, a[] = {14336, 27520, 152960, 154496, 154880, 155008, 155059}, b[] = {155392, 155520, 155536};
+    sm_slot_base(&S, 0, 0, 155059, false);
+    for (int i = 0; i < 7; i++) put(&h, &S, a[i], pin);
+    CHECK(sm_snap_base(&S) == -1);
+    sm_slot_base(&S, 155059, 155008, 155536, false);                     // 旁支
+    for (int i = 0; i < 3; i++) put(&h, &S, b[i], pin);
+    CHECK(S.base == 155008 && sm_snap_base(&S) >= 0);
+    sm_slot_base(&S, 155536, 155520, 155536, false);                     // 同一個旁支重送：接續點不變
+    CHECK(S.base == 155008);
+    for (int i; (i = sm_snap_shrink(&S, 2)) >= 0;) sm_snap_rm(&S, i);
+    CHECK(S.nsnap == 2 && sm_snap_keep_pos(&S, S.kvlen) == 155520);
+    for (int i; (i = sm_snap_after(&S, 155392)) >= 0;) sm_snap_rm(&S, i); // 主對話的下一輪
+    CHECK(sm_snap_keep_pos(&S, 155392) == 155008);
+    sm_slot_base(&S, 155392, 155008, 156326, false);
+    CHECK(S.base == 155008);
+    put(&h, &S, 156288, pin);
+    sm_slot_base(&S, 156326, 156288, 157085, false);                     // 接在主對話後面：接續點前進
+    CHECK(S.base == 156288);
+    sm_slot_base(&S, 30000, 27520, 40000, false);                        // 換成別的對話
+    CHECK(S.base == 27520);
+}
+
 // ---------------------------------------------------------------- slot
 static sm_slot_meta sl[4];
 static sm_slot_meta *svp[4];
@@ -207,6 +240,7 @@ int main(void) {
     test_invalidate();
     test_best();
     test_shrink();
+    test_mainline();
     test_xs();
     test_slot_pick();
     test_par_pick();
