@@ -20,6 +20,10 @@ The project is now **salmon-engine**: qwental (Metal, this repository up to 1.8.
 - When a request had to be computed from far back (more than 16,384 tokens before the end of its prompt), an idle slot now keeps the checkpoint 2,048 tokens before the end of that prompt instead of the far-back start. A next request that branches off just before the end no longer recomputes all of it.
 - Dashboard and `/status` (`slots_last`): only the running and the 16 most recently used slots are listed.
 
+### Spark deployment 0.2.4 — 2026-12-28
+
+- Compacting a long conversation, or any next request that branches off just before the end of the last prompt, no longer recomputes most of it (see above).
+
 ### Spark deployment 0.2.3 — 2026-12-28
 
 - A short side request no longer makes the next turn of a long conversation recompute most of its prompt, neither while the server runs nor after a restart (see above).
