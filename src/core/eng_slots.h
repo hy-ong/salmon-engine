@@ -24,8 +24,9 @@ typedef struct sm_snap_meta {
     int exact;               /* 狀態到這個位置為止全由 prefill 從 0 算出（−1 = 不是） */                \
     int tag;                 /* 請求 id（−1 = 無） */                                                   \
     bool nf_bad;             /* 因 NaN / inf 丟掉過，之後還沒有新的 prefill（slot 清空、釋放時不變） */ \
-    int np0;                 /* 最近一次 prompt 的長度 */                                               \
+    int np0;                 /* 最近一個請求的 prompt 長度（同一個請求接續時不變） */                   \
     int base;                /* 主線的接續點（sm_slot_base）：旁支請求接在後面時不丟這份快照（0 = 沒有） */ \
+    int btag;                /* 最近一次呼叫 sm_slot_base 的請求 id */                                  \
     int nsnap;                                                                                          \
     unsigned long long used; /* 最近一次開始 prompt 的順序 */                                           \
     double last;             /* 最近一次用到（秒） */                                                   \
@@ -64,6 +65,8 @@ int sm_snap_keep_pos(const sm_slot_meta *S, int lim);        // 同上，回傳�
 //   新 prompt 接在上一個 prompt 後面（用得到它的最後一個檢查點）→ 上一個是主線，接續點 = 這次還原的位置 start
 //   在上一個 prompt 裡面就分岔 → 上一個是旁支（或同一段 prompt 重來），接續點不變；接續點也在分岔之後時 = start
 //   沒有多出新的檢查點（同一個 prompt 重送）→ 不變
+//   同一個請求（S->tag）從自己生成的地方接續（思考到上限插入收尾、讓出後再跑）→ 不變：下一輪可能在這個請求的 prompt 結尾前就分岔；
+//   沒有接續點、或離 prompt 結尾超過 2048 時，改成結尾前 128 的檢查點（sm_pf_plan）
 void sm_slot_base(sm_slot_meta *S, int common, int start, int np, bool ext);
 int sm_snap_base(const sm_slot_meta *S);                     // 接續點的快照，−1 = 沒有（沒存，或就是最長的那份）
 // 閒置 slot 縮小時下一份要丟的（−1 = 不用丟了）：先是不能跨請求的，再來只留 keepn（1 … SM_SNAP_MAX）份：最長的幾份，

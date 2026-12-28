@@ -79,8 +79,15 @@ int sm_snap_base(const sm_slot_meta *S) {
 void sm_slot_base(sm_slot_meta *S, int common, int start, int np, bool ext) {
     const int k = !ext && S->base > 0 && S->base <= start ? sm_snap_keep(S, S->base) : -1;
     const bool have = k >= 0 && S->snaps[k].pos == S->base; // 接續點還在，而且在這個 prompt 的前綴裡
+    if (S->tag > 0 && S->tag == S->btag) { // 同一個請求接續，不是新的一輪：np0 還是這個請求原本的 prompt
+        const int q = sm_snap_keep_pos(S, S->np0 - 128); // prompt 結尾前的檢查點
+        if ((!have || S->np0 - S->base > 2048) && S->np0 - q <= 2048) S->base = q;
+        else if (!have) S->base = start;
+        return;
+    }
     if (!have || (common >= S->np0 / SM_CK * SM_CK && np / SM_CK * SM_CK > start)) S->base = start;
     S->np0 = np;
+    S->btag = S->tag;
 }
 int sm_snap_shrink(const sm_slot_meta *S, int keepn) {
     const sm_snap_meta *s = S->snaps;

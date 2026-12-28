@@ -130,22 +130,54 @@ static void test_mainline(void) {
     sm_slot_base(&S, 0, 0, 155059, false);
     for (int i = 0; i < 7; i++) put(&h, &S, a[i], pin);
     CHECK(sm_snap_base(&S) == -1);
+    S.tag = 2;
     sm_slot_base(&S, 155059, 155008, 155536, false);                     // 旁支
     for (int i = 0; i < 3; i++) put(&h, &S, b[i], pin);
     CHECK(S.base == 155008 && sm_snap_base(&S) >= 0);
+    S.tag = 3;
     sm_slot_base(&S, 155536, 155520, 155536, false);                     // 同一個旁支重送：接續點不變
     CHECK(S.base == 155008);
     for (int i; (i = sm_snap_shrink(&S, 2)) >= 0;) sm_snap_rm(&S, i);
     CHECK(S.nsnap == 2 && sm_snap_keep_pos(&S, S.kvlen) == 155520);
     for (int i; (i = sm_snap_after(&S, 155392)) >= 0;) sm_snap_rm(&S, i); // 主對話的下一輪
     CHECK(sm_snap_keep_pos(&S, 155392) == 155008);
+    S.tag = 4;
     sm_slot_base(&S, 155392, 155008, 156326, false);
     CHECK(S.base == 155008);
     put(&h, &S, 156288, pin);
+    S.tag = 5;
     sm_slot_base(&S, 156326, 156288, 157085, false);                     // 接在主對話後面：接續點前進
     CHECK(S.base == 156288);
+    S.tag = 6;
     sm_slot_base(&S, 30000, 27520, 40000, false);                        // 換成別的對話
     CHECK(S.base == 27520);
+}
+// 請求中途從自己生成的地方接續（思考到上限插入收尾、讓出後再跑）→ 閒置縮小 → 對話壓縮的請求在 prompt 結尾前分岔（344635）：
+// 還接得回這個請求開始的地方（Spark 上接續點變成 344640，差 5 個 token 用不上，退到 SSD 的 74624，重算 27 萬個 token）
+static void test_continue(void) {
+    sm_host h = {0};
+    sm_slot_meta S = {.live = true, .tag = 1};
+    const int pin[2] = {14336, 27520}, a[] = {342080, 343616, 344000, 344128}, b[] = {344512, 344640}, c[] = {366592, 368128, 368512, 368640};
+    sm_slot_base(&S, 0, 0, 344186, false);
+    for (int i = 0; i < 4; i++) put(&h, &S, a[i], pin);
+    S.tag = 2;
+    sm_slot_base(&S, 344365, 344128, 344674, false);                     // 下一個請求
+    for (int i = 0; i < 2; i++) put(&h, &S, b[i], pin);
+    sm_slot_base(&S, 368666, 344640, 368690, false);                     // 同一個請求接續
+    for (int i = 0; i < 4; i++) put(&h, &S, c[i], pin);
+    for (int i; (i = sm_snap_shrink(&S, 2)) >= 0;) sm_snap_rm(&S, i);
+    CHECK(S.nsnap == 2 && sm_snap_keep_pos(&S, S.kvlen) == 368640);
+    CHECK(sm_snap_keep_pos(&S, 344635) == 344128);
+    S.tag = 3;
+    sm_slot_base(&S, 368897, 368640, 369373, false);                     // 再下一個請求：接續點前進
+    CHECK(S.base == 368640);
+    S = (sm_slot_meta){.live = true, .tag = 4};                          // 從很前面開始算的請求：留 prompt 結尾前的檢查點
+    put(&h, &S, 27520, pin);
+    sm_slot_base(&S, 27520, 27520, 71261, true);
+    const int d[] = {69184, 70720, 71104, 71232};
+    for (int i = 0; i < 4; i++) put(&h, &S, d[i], pin);
+    sm_slot_base(&S, 95277, 71232, 95277, false);
+    CHECK(S.base == 71104);
 }
 
 // ---------------------------------------------------------------- slot
@@ -241,6 +273,7 @@ int main(void) {
     test_best();
     test_shrink();
     test_mainline();
+    test_continue();
     test_xs();
     test_slot_pick();
     test_par_pick();

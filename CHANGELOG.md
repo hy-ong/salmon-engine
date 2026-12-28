@@ -16,6 +16,7 @@ The project is now **salmon-engine**: qwental (Metal, this repository up to 1.8.
 - A new conversation no longer replaces an older one that shares its beginning while there is an unused slot: it takes the unused slot and copies the shared prefix, so the older one can still continue. The next turn of a conversation stays in its slot as before.
 - Up to 12 requests run at once by default (before, 16); more wait in the queue. `--parallel` is no longer in `--help`, the README or the systemd templates; `SALMON_PARALLEL` is gone from `salmon-serve.service` and `salmon-serve.env.example`, update both files together.
 - A short side request sent on top of a conversation (for example Claude Code's progress summary) no longer pushes out the state the conversation continues from. That state is kept when snapshots are evicted and when an idle slot is shrunk (the number of snapshots per slot is unchanged), and it is written to the SSD cache as a second file when a slot is freed. When the server stops, it is written first, for every slot, before the longest states. The file format is unchanged.
+- A request that continues from its own output (the thinking limit was reached, or it gave way to another request) no longer moves the state its conversation continues from. Before, compacting such a conversation, which branches off just before the end of the last prompt, could recompute most of it (270,000 tokens, 74 s).
 - Dashboard and `/status` (`slots_last`): only the running and the 16 most recently used slots are listed.
 
 ### Spark deployment 0.2.3 — 2026-12-28
