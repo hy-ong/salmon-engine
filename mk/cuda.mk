@@ -26,7 +26,7 @@ GPU_LOCK ?= $(HOME)/salmon-engine-gpu.lock
 
 .PHONY: all clean test test-model load-bench refcmp q4-verify
 all: $(BUILD)/salmon-serve $(BUILD)/run $(BUILD)/refcmp $(BUILD)/tokcheck $(BUILD)/chatcheck $(BUILD)/chattest $(BUILD)/serve_sched_unit \
-     $(BUILD)/diagcheck $(BUILD)/sysstatcheck $(BUILD)/gpu_smoke $(BUILD)/strataload $(BUILD)/nfcheck $(BUILD)/eng_slots_unit $(BUILD)/spec_policy_unit $(BUILD)/spec_suffix_unit $(BUILD)/sched_calc_unit $(BUILD)/ssd_index_unit
+     $(BUILD)/diagcheck $(BUILD)/sysstatcheck $(BUILD)/gpu_smoke $(BUILD)/strataload $(BUILD)/nfcheck $(BUILD)/eng_slots_unit $(BUILD)/spec_policy_unit $(BUILD)/spec_suffix_unit $(BUILD)/sched_calc_unit $(BUILD)/ssd_index_unit $(BUILD)/think_loop_unit
 
 $(BUILD) $(BUILD)/obj:
 	mkdir -p $@
@@ -71,7 +71,7 @@ include mk/kvis.mk
 ENGINE := $(O)/engine_cuda.o $(O)/eng_core.o $(O)/eng_kv.o $(O)/qwc_io.o $(O)/eng_bench.o $(O)/eng_k.o $(O)/eng_nf.o $(O)/eng_pf.o $(O)/eng_spec.o $(O)/eng_mtp4.o $(O)/eng_mtp4_k.o $(O)/eng_vr.o $(O)/eng_err.o $(O)/eng_stub.o \
           $(O)/eng_vis.o $(O)/vis_dev.o $(O)/vis_img.o $(O)/vis_pre.o \
           $(O)/spec_policy.o $(O)/spec_suffix.o $(O)/kq.o $(O)/kq_gemm_i8.o $(O)/kq_cpu.o $(KPF_LIB) $(KVIS_LIB) $(KOPS_LIB) $(O)/engine_cpu.o $(O)/wload.o $(MODELO) $(TOK) $(CHAT) $(CORE) $(O)/gpu_cuda.o
-ENGINE += $(O)/sched_calc.o $(O)/ssd_index.o
+ENGINE += $(O)/sched_calc.o $(O)/ssd_index.o $(O)/think_loop.o
 
 # dashboard.html → 位元組清單（gcc 13 沒有 #embed；serve.c 在有 #embed 的編譯器上直接 #embed）
 $(BUILD)/dashboard_html.inc: src/core/dashboard.html | $(BUILD)
@@ -131,6 +131,9 @@ $(BUILD)/sched_calc_unit: tests/sched_calc_unit.c $(O)/sched_calc.o $(HDRS)
 # SSD 快取的索引（純 CPU）
 $(BUILD)/ssd_index_unit: tests/ssd_index_unit.c $(O)/ssd_index.o $(HDRS)
 	$(CC) $(CFLAGS) tests/ssd_index_unit.c $(O)/ssd_index.o -o $@ $(LDCPU)
+# 思考的迴圈：偵測、歷史的切點、剪過之後快照還在不在（純 CPU）
+$(BUILD)/think_loop_unit: tests/think_loop_unit.c $(O)/think_loop.o $(O)/eng_slots.o $(O)/sched_calc.o $(HDRS)
+	$(CC) $(CFLAGS) tests/think_loop_unit.c $(O)/think_loop.o $(O)/eng_slots.o $(O)/sched_calc.o -o $@ $(LDCPU)
 
 # vision 前處理對 HF transformers 的檢查（純 CPU；第二個參數給 HF 傾印目錄時另外拆解 JPEG 的誤差，見 tests/vis/README.md）
 $(BUILD)/pre_test: tests/vis/pre_test.c src/core/vis_pre.c src/core/vis_pre.h src/third_party/stb_image.h $(wildcard src/third_party/libjpeg-turbo/*.h) $(CORE) | $(BUILD)
@@ -163,6 +166,7 @@ test: $(BUILD)/pre_test
 	./$(BUILD)/spec_suffix_unit
 	./$(BUILD)/sched_calc_unit
 	./$(BUILD)/ssd_index_unit $(BUILD)
+	./$(BUILD)/think_loop_unit
 	PRE_TEST_NO_TIMING=1 ./$(BUILD)/pre_test tests/vis
 
 # 要模型的：GGUF tokenizer（與 v1.8.0 的 token id 比對）、chattest 的 tokenizer 部分、Strata 模型目錄的對應

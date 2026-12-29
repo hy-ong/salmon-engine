@@ -20,7 +20,7 @@ METAL_O := $(O)/gpu_metal.o $(patsubst src/metal/%.c,$(O)/%.o,$(wildcard src/met
 HDRS    := $(wildcard src/core/*.h) $(wildcard src/metal/*.h) $(wildcard src/plat/*.h) $(wildcard src/plat/macos/*.h)
 
 .PHONY: all core clean ceiling test
-all: core $(METAL_O) $(addprefix $(BUILD)/,salmon-serve run ceiling ceiling2 dispatch mslc q4test stinspect tokcheck chatcheck chattest diagcheck sysstatcheck eng_slots_unit spec_policy_unit spec_suffix_unit sched_calc_unit ssd_index_unit pre_test)
+all: core $(METAL_O) $(addprefix $(BUILD)/,salmon-serve run ceiling ceiling2 dispatch mslc q4test stinspect tokcheck chatcheck chattest diagcheck sysstatcheck eng_slots_unit spec_policy_unit spec_suffix_unit sched_calc_unit ssd_index_unit think_loop_unit pre_test)
 core: $(CORE_O) $(PLAT_O)
 
 $(BUILD) $(O):
@@ -82,6 +82,8 @@ $(BUILD)/sched_calc_unit: tests/sched_calc_unit.c $(O)/sched_calc.o $(HDRS)
 	$(CC) $(CFLAGS) $< $(O)/sched_calc.o -o $@
 $(BUILD)/ssd_index_unit: tests/ssd_index_unit.c $(O)/ssd_index.o $(HDRS)
 	$(CC) $(CFLAGS) $< $(O)/ssd_index.o -o $@
+$(BUILD)/think_loop_unit: tests/think_loop_unit.c $(O)/think_loop.o $(O)/eng_slots.o $(O)/sched_calc.o $(HDRS)
+	$(CC) $(CFLAGS) $< $(O)/think_loop.o $(O)/eng_slots.o $(O)/sched_calc.o -o $@
 # vision 前處理對 HF transformers 的檢查（#include vis_pre.c）
 $(BUILD)/pre_test: tests/vis/pre_test.c src/core/vis_pre.c $(PLAT_O) $(HDRS)
 	$(CC) $(CFLAGS) $< $(PLAT_O) -o $@ $(LDJPEG) $(LDOMP) $(LDPLAT)
@@ -97,6 +99,7 @@ test: all
 	./$(BUILD)/spec_suffix_unit
 	./$(BUILD)/sched_calc_unit
 	./$(BUILD)/ssd_index_unit $(BUILD)
+	./$(BUILD)/think_loop_unit
 	PRE_TEST_NO_TIMING=1 ./$(BUILD)/pre_test tests/vis
 
 clean:

@@ -5,7 +5,7 @@
 // 照當下的請求數與實測速度自動選推測解碼（輪流，≤ 3 個對話時才考慮；SALMON_PAR_SLICE_MAX）或一起 decode（超過 8 個時分組），
 // 一起 decode 的 greedy 輸出與單獨跑逐位元相同（推測解碼的驗證只差捨入，near-tie 處可能分岔）。
 // 串流時每 10 秒沒有輸出就送 keepalive（ping）；用戶端斷線就取消請求（GPU 停下、slot 放出來）。思考太長時收尾、留空間給回答
-// （同 Strata 的 answer_room；SALMON_NO_ANSWER_ROOM=1 關掉）。
+// （同 Strata 的 answer_room；SALMON_NO_ANSWER_ROOM=1 關掉）；思考進了迴圈就提早收尾，歷史裡的迴圈只留之前的部分（SALMON_NO_LOOP_TRIM=1 關掉後者）。
 // 並發時：預估 prompt 要等超過 SALMON_MAX_WAIT_S 秒（預設 90，0 = 關）才算完就先回 529 + retry-after；有人在生成時分段 prefill
 // 一段約 SALMON_PAR_CHUNK_MS（預設 200）、兩段之間生成至少 max(一段的時間, SALMON_PAR_DECODE_MS（預設 200）)；系統可用記憶體低於
 // SALMON_MEM_LEVEL_MIN %（預設：Metal 20、CUDA 10）時逐一釋放閒置的 slot。同時在 prefill、共用至少 SALMON_COAL_MIN（預設 2048，0 = 關）個 token 前綴的 prompt
@@ -40,6 +40,7 @@
 #include "engine.h"
 #include "json.h"
 #include "plat.h" // 系統記憶體、定時器與 signal 執行緒
+#include "think_loop.h"
 #include "tok.h"
 // ---- diag（遺言 / 記憶體紀錄；src/plat/diag.h）
 #include "diag.h"
@@ -330,8 +331,10 @@ typedef struct {
     // 思考上限（Strata 的 answer_room）：思考到 think_cap 個 token 就收尾，留空間給回答
     int think_cap, think_n;
     int think_tok;        // 思考的 token 數（含思考裡的 tool call；log 用，不受 think_cap 影響）
-    int wrap;             // 要插入的收尾：1 = 到上限（WRAP_IDS）、2 = 還在思考就停了（CLOSE_IDS）
+    int wrap;             // 要插入的收尾：1 = 到上限（WRAP_IDS）、2 = 還在思考就停了（CLOSE_IDS）、3 = 思考在迴圈裡（WRAP_IDS）
     bool wrapped, closed; // 各只做一次
+    bool loop_on;         // 偵測思考的迴圈（think_loop.h；沒有 think_cap 的請求也要）
+    sm_loop loop;
 } gen_ctx;
 
 static void sse(gen_ctx *g, const char *event, sbuf *data) {
@@ -505,6 +508,11 @@ static bool on_token(void *ctx, int32_t t) {
     if (g->think_cap && !g->wrapped) { // 思考 token 數（含思考裡的 tool call）；到上限且在可以插入的地方才收尾
         if (g->parser.state == 0 || g->parser.state == 3) g->think_n++;
         if (g->think_n >= g->think_cap && parser_thinking(&g->parser)) { g->wrap = 1; g->wrapped = true; }
+    }
+    // 迴圈：只算純思考的 token（不含思考裡的 tool call），收尾同上
+    if (g->loop_on && !g->wrapped && g->parser.state == 0 && sm_loop_push(&g->loop, t, SM_LOOP_LIVE) && parser_thinking(&g->parser)) {
+        g->wrap = 3;
+        g->wrapped = true;
     }
     char buf[300];
     memcpy(buf, g->u8, (size_t)g->u8n);
@@ -865,6 +873,7 @@ static void job_free(job *j) {
     sb_free(&gg->text);
     sb_free(&gg->calls);
     sb_free(&gg->hold);
+    sm_loop_free(&gg->loop);
     chat_parser_free(&gg->parser);
     free(j->ids);
     sb_free(&j->prompt);
@@ -947,6 +956,46 @@ out:
     return true;
 }
 
+// 歷史裡的思考如果是迴圈（被收尾切斷的），只留迴圈之前的部分：原樣放回 prompt 時，下一輪多半又進迴圈。
+// 切在哪只由那段文字決定，每一輪都一樣；不是迴圈的一個字都不動。回傳剪了幾段，*cut = 剪掉幾個 token。SALMON_NO_LOOP_TRIM=1 關掉
+static bool loop_trim_on(void) { return !getenv("SALMON_NO_LOOP_TRIM"); }
+static long long st_loop_stop, st_trim_req, st_trim_blk, st_trim_tok; // /status：迴圈提早收尾的次數；剪過歷史的請求數、段數、token 數
+static int trim_loops(chat_req *r, int *cut) {
+    int nb = 0;
+    *cut = 0;
+    if (!loop_trim_on()) return 0;
+    for (int i = 0; i < r->n; i++) {
+        sbuf *s = &r->m[i].reasoning;
+        if (s->n < SM_LOOP_W) continue; // 一個 token 至少一個位元組
+        const size_t cap = sm_tok_max(TK, s->n);
+        int32_t *ids = malloc(sizeof *ids * cap);
+        int *end = malloc(sizeof *end * cap);
+        const int n = ids && end ? sm_tok_encode(TK, s->p, s->n, ids, (int)cap) : 0;
+        size_t a = 0;
+        bool same = n >= SM_LOOP_W; // decode 回來要與原文逐位元組相同（有 NFC 或標記字元時不同）：位置才對得上
+        for (int k = 0; same && k < n; k++) {
+            char tb[300];
+            const size_t l = (size_t)sm_tok_decode1(TK, ids[k], tb);
+            same = a + l <= s->n && !memcmp(s->p + a, tb, l);
+            end[k] = (int)(a += l);
+        }
+        if (same && a == s->n) {
+            const size_t keep = sm_loop_keep(s->p, s->n, ids, end, n);
+            if (keep < s->n) {
+                int k = 0;
+                while (k < n && (size_t)end[k] <= keep) k++;
+                *cut += n - k;
+                nb++;
+                s->n = keep;
+                s->p[keep] = 0;
+            }
+        }
+        free(ids);
+        free(end);
+    }
+    return nb;
+}
+
 static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
     char err[256];
     js *b = js_parse(body, blen, err, sizeof err);
@@ -977,6 +1026,14 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
             sb_free(&v);
         }
         fprintf(stderr, "\n");
+    }
+    int tcut;
+    const int tblk = trim_loops(&r, &tcut);
+    if (tblk) {
+        __atomic_fetch_add(&st_trim_req, 1, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&st_trim_blk, tblk, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&st_trim_tok, tcut, __ATOMIC_RELAXED);
+        fprintf(stderr, "[think] 歷史裡 %d 段思考是迴圈：只留迴圈之前的部分，少 %d 個 token\n", tblk, tcut);
     }
     sbuf prompt = {0};
     chat_render(&r, &prompt);
@@ -1040,6 +1097,7 @@ static job *chat_begin(conn *c, const char *body, size_t blen, bool openai) {
         else if (max_tokens >= 1024 && !getenv("SALMON_NO_ANSWER_ROOM")) cap = max_tokens - reserve;
         j->g.think_cap = cap > 0 ? cap : 0;
     }
+    j->g.loop_on = r.thinking && !getenv("SALMON_NO_ANSWER_ROOM");
     // stop_sequences（Anthropic）/ stop（OpenAI）：在回答的文字裡比對
     const js *ss = js_get(b, openai ? "stop" : "stop_sequences");
     if (ss && ss->t == JS_STR && ss->len) { j->g.stops[0] = ss->s; j->g.nstops = 1; }
@@ -1117,7 +1175,7 @@ static void stream_start(job *j) {
     c->sse = j->openai ? 2 : 1;
 }
 
-// ---- 思考收尾（answer_room）：思考到上限、或還在 <think> 裡就停了（只做一次）時，把收尾的 token 當成輸出接在後面（照樣串流），
+// ---- 思考收尾（answer_room）：思考到上限、思考在迴圈裡、或還在 <think> 裡就停了（只做一次）時，把收尾的 token 當成輸出接在後面（照樣串流），
 // 之後從 prompt + 已生成接著生成（slot 的快照 / 前綴快取：只多算這幾個 token）
 static bool close_ok(job *j) { // 模型還在思考就停了：收尾一次、讓它回答（同 Strata 的 reasoning_close_retry）
     return NCLOSE && !j->g.closed && !j->g.hit && !conn_dead(j->c) && parser_thinking(&j->g.parser) && !getenv("SALMON_NO_ANSWER_ROOM") &&
@@ -1140,9 +1198,13 @@ static bool wrap_inject(job *j) {
     const int k = kind == 2 ? NCLOSE : NWRAP;
     if (kind == 2) j->g.closed = true;
     j->g.wrapped = true; // 收尾的 token 不再算思考上限
-    fprintf(stderr, kind == 2 ? "[think] 還在思考就停了（%d 個 token）：收尾一次、接著回答\n"
-                              : "[think] 思考到上限（%d 個 token，max_tokens %d）：收尾、留空間給回答\n",
-            j->g.think_n, j->gp.max_tokens);
+    if (kind == 3) {
+        __atomic_fetch_add(&st_loop_stop, 1, __ATOMIC_RELAXED);
+        fprintf(stderr, "[think] 思考在迴圈裡（%d 個 token）：提早收尾、接著回答\n", j->g.think_tok);
+    } else
+        fprintf(stderr, kind == 2 ? "[think] 還在思考就停了（%d 個 token）：收尾一次、接著回答\n"
+                                  : "[think] 思考到上限（%d 個 token，max_tokens %d）：收尾、留空間給回答\n",
+                j->g.think_n, j->gp.max_tokens);
     for (int i = 0; i < k; i++) {
         j->gen[j->got++] = t[i];
         on_token(&j->g, t[i]);
@@ -2811,6 +2873,10 @@ static void handle_status(conn *c, const char *qs) { // qs：查詢字串（days
         sb_puts(&o, sj);
     }
     sb_printf(&o, ",\"rejected\":%lld", st_rejected);
+    // 思考的迴圈：提早收尾的次數；歷史剪過的請求數、段數、token 數（同一段每一輪都會再算一次）
+    sb_printf(&o, ",\"think_loop\":{\"stopped\":%lld,\"history_trim\":%s,\"trimmed_requests\":%lld,\"trimmed_blocks\":%lld,\"trimmed_tokens\":%lld}",
+              __atomic_load_n(&st_loop_stop, __ATOMIC_RELAXED), loop_trim_on() ? "true" : "false", __atomic_load_n(&st_trim_req, __ATOMIC_RELAXED),
+              __atomic_load_n(&st_trim_blk, __ATOMIC_RELAXED), __atomic_load_n(&st_trim_tok, __ATOMIC_RELAXED));
     // dashboard（同 Strata 的 engine / totals / requests）：模型、context、完成的請求的 prefill / 生成時間合計、engine 花在 prefill 的牆鐘、
     // 最近的請求（新的在前；預設 RQ_SHOW 個，?requests=all 全部）
     sb_printf(&o, ",\"model\":\"%s\",\"ctx\":%d,\"prefill_tokens\":%lld,\"prompt_ms\":%.1f,\"decode_tokens\":%lld,\"decode_ms\":%.1f,\"e2e_ms\":%.1f,"
@@ -3355,6 +3421,8 @@ static void handle_count(conn *c, const char *body, size_t blen) {
     if (!b) { respond_err(c, 400, err); return; }
     chat_req r;
     if (!chat_from_anthropic(b, &r, err, sizeof err)) { respond_err(c, 400, err); js_free(b); return; }
+    int tcut;
+    trim_loops(&r, &tcut); // 同 chat_begin：數的要是實際送進模型的
     sbuf prompt = {0};
     chat_render(&r, &prompt);
     log_prompt(&prompt);
@@ -3580,6 +3648,7 @@ int main(int argc, char **argv) {
         if (nw > 0 && nw <= (int)(sizeof WRAP_IDS / sizeof *WRAP_IDS)) NWRAP = sm_tok_encode(TK, WRAP_TEXT, strlen(WRAP_TEXT), WRAP_IDS, nw);
         if (nc > 0 && nc <= (int)(sizeof CLOSE_IDS / sizeof *CLOSE_IDS)) NCLOSE = sm_tok_encode(TK, CLOSE_TEXT, strlen(CLOSE_TEXT), CLOSE_IDS, nc);
     }
+    fprintf(stderr, "歷史思考的迴圈：%s\n", loop_trim_on() ? "只留迴圈之前的部分（SALMON_NO_LOOP_TRIM=1 關掉）" : "原樣保留（SALMON_NO_LOOP_TRIM）");
     KPF = sm_engine_par_pf_max(E); // kpf：連續批次的 prefill 用多序列 kpf 的一段（sm_engine_par_pfstep）
     MTP = PAR > 1 && sm_engine_par_mtp(E, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL) == 0;
     sm_engine_set_cache_dir(E, cache_dir);

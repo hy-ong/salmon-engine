@@ -362,6 +362,8 @@ static void test_status(void) {
         CHECK(js_num(s, "live_output_tokens", -1) == 40);
         CHECK(js_num(s, "prefill_backlog_tokens", -1) == 5000 + 3000 - 1024);
         CHECK(js_get(s, "mem_level") && js_get(s, "swap_used_gb") && js_get(s, "rejected"));
+        const js *tl = js_get(s, "think_loop");
+        CHECK(tl && js_num(tl, "stopped", -1) == 0 && js_bool(tl, "history_trim", false) && js_num(tl, "trimmed_blocks", -1) == 0);
         const js *ac = js_get(s, "active");
         CHECK(ac && ac->t == JS_ARR && ac->n == 3);
         if (ac && ac->kid) CHECK(js_num(ac->kid, "generated", -1) == 40 && js_num(ac->kid, "prefill_left", -1) == 0);
