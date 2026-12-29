@@ -1266,7 +1266,7 @@ void sm_host_snap(sm_engine *e, int sid) { snap_put(e, &e->E.slots[sid]); }
 int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, const bool *busy) {
     e->par = true;
     const double now = sm_now(), age = env_f("SALMON_SLOT_AGE", 900);
-    return sm_par_pick(&e->host, commons(e, prompt, np, busy, -1), np, busy, now, age, true);
+    return sm_par_pick(&e->host, commons(e, prompt, np, NULL, -1), np, busy, now, age, true);
 }
 
 // g = NULL：每段結尾的 logits 拿回 host（lg_h 第 0 列）；否則 prompt 算完時在裝置上取樣第一個 token（*g、*rng；pf_smp）寫到 *tok
@@ -1659,12 +1659,46 @@ static int base_file(const eng_slot *S) {
     const int k = sm_snap_base(&S->meta);
     return k >= 0 && S->snaps[k].pos >= evict_min() ? k : -1;
 }
-bool sm_engine_par_save(sm_engine *e, int sid) {
-    if (!e || sid < 0 || sid >= e->E.nslots || !e->cache_dir[0] || getenv("SALMON_NO_EVICT_PERSIST")) return false;
+// slot S 前 len 個 token 的狀態，SSD 已經有檔（或還在寫）
+static bool on_ssd(sm_engine *e, const eng_slot *S, int len) {
+    const uint64_t h = tok_hash(toks(S), len);
+    char path[1400];
+    sm_dc_path(e->cache_dir, h, qwc_fp(e), len, ".qwc", path, sizeof path);
+    return dc_have(e, path, h, len, false);
+}
+// S 位置 pos 的狀態不必寫：回傳涵蓋它的 slot（sm_xs_cover），−1 = 沒有。ssd：那個 slot 位置 ≥ pos 的狀態要已經在 SSD（停服務：記憶體裡的留不住）
+static int covered(sm_engine *e, const eng_slot *S, int pos, bool ssd) {
+    int *c = commons(e, toks(S), pos, NULL, S->id);
+    for (int i = 0; i < e->E.nslots; i++) {
+        const eng_slot *o = &e->E.slots[i];
+        if (o->nimg || S->nimg) c[i] = img_lcp(o->img, o->nimg, S->img, S->nimg, c[i]);
+    }
+    for (int i = -1; (i = sm_xs_cover(&e->host, &S->meta, c, pos, i + 1)) >= 0;) {
+        if (!ssd) return i;
+        const eng_slot *o = &e->E.slots[i];
+        for (int k = 0; k < o->nsnap; k++) {
+            const int p = o->snaps[k].pos;
+            if (sn_cross(&o->snaps[k]) && p >= pos && p <= o->kvlen && on_ssd(e, o, p)) return i;
+        }
+    }
+    return -1;
+}
+static void covered_log(sm_engine *e, const char *src, const eng_slot *S, int pos, int by) {
+    dc_add(e, SM_DC_EVICT_COVERED, 1);
+    fprintf(stderr, "[ssd] 不寫（%s slot %d）：%d 個 token 的狀態，slot %d 有同一段前綴、更後面的狀態\n", src, S->id, pos, by);
+}
+int sm_engine_par_save(sm_engine *e, int sid, bool longest, double max) {
+    if (!e || sid < 0 || sid >= e->E.nslots || !e->cache_dir[0] || getenv("SALMON_NO_EVICT_PERSIST")) return 0;
     eng_slot *S = &e->E.slots[sid];
-    if (!S->live || S->bad) return false;
-    const int b = base_file(S), k = b >= 0 ? b : sm_snap_keep(&S->meta, S->kvlen);
-    return k >= 0 && S->snaps[k].pos >= evict_min() && dc_write(e, S, k, false);
+    if (!S->live || S->bad) return 0;
+    const int b = base_file(S), k = b >= 0 && !longest ? b : sm_snap_keep(&S->meta, S->kvlen);
+    if (k < 0 || S->snaps[k].pos < evict_min() || (longest && sm_snap_near(&S->meta, b))) return 0;
+    const int pos = S->snaps[k].pos;
+    if (on_ssd(e, S, pos)) return 1;
+    const int by = covered(e, S, pos, true);
+    if (by >= 0) { covered_log(e, "停服務", S, pos, by); return 0; }
+    if (qwc_bytes(e, pos) > max) return -1;
+    return dc_write(e, S, k, false);
 }
 int sm_engine_par_trim(sm_engine *e, const bool *busy, size_t budget, bool one) {
     if (!e) return 0;
@@ -1681,15 +1715,19 @@ int sm_engine_par_trim(sm_engine *e, const bool *busy, size_t budget, bool one) 
         if (v < 0) break;
         eng_slot *S = &e->E.slots[v];
         const int keep = snap_keep(S);
-        if (e->cache_dir[0]) { // 主線的接續點與最長的可接續狀態寫到 SSD（各是完整的檔，只有寫檔時的記憶體共用 KV 的頁）；相近時只寫接續點。
-            // 每次釋放都有一行 [ssd]（寫了、檔已經有了、寫失敗、沒寫的原因）
+        if (e->cache_dir[0]) { // 主線的接續點與最長的可接續狀態寫到 SSD（各是完整的檔，只有寫檔時的記憶體共用 KV 的頁）；相近時只寫接續點，
+            // 別的 slot 涵蓋的不寫（covered）。每次釋放都有一行 [ssd]（寫了、檔已經有了、寫失敗、沒寫的原因）
             const bool off = getenv("SALMON_NO_EVICT_PERSIST"), shrt = keep < evict_min() || keep < 256;
             const int b = off ? -1 : base_file(S);
             const bool near = sm_snap_near(&S->meta, b);
-            bool saved = false;
-            if (!off && !shrt && !near)
+            const int cl = !off && !shrt && !near ? covered(e, S, keep, false) : -1; // 涵蓋最長的、接續點的 slot
+            const int cb = b >= 0 ? covered(e, S, S->snaps[b].pos, false) : -1;
+            if (cl >= 0) covered_log(e, "釋放", S, keep, cl);
+            if (cb >= 0) covered_log(e, "釋放", S, S->snaps[b].pos, cb);
+            bool saved = cl >= 0 || (near && cb >= 0);
+            if (!off && !shrt && !near && cl < 0)
                 for (int k = 0; k < S->nsnap; k++) if (S->snaps[k].pos == keep && sn_cross(&S->snaps[k])) saved |= dc_write(e, S, k, true);
-            if (b >= 0 && dc_write(e, S, b, true) && near) saved = true; // 後寫：SSD 快取滿時從最舊的刪，主線的留得比較久
+            if (b >= 0 && cb < 0 && dc_write(e, S, b, true) && near) saved = true; // 後寫：SSD 快取滿時從最舊的刪，主線的留得比較久
             if (!saved) {
                 dc_add(e, SM_DC_EVICT_UNSAVED, 1);
                 if (keep >= 256) dc_lost_put(e, tok_hash(toks(S), keep), keep, off || shrt ? 'e' : 'f');

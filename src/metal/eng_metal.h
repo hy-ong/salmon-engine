@@ -191,7 +191,7 @@ bool sm_mc_prefill(sm_engine *e, sm_mslot *S, const int32_t *prompt, int end, co
 // 檢查點：狀態（own = 段中檢查點的 buffer，取得所有權；NULL = 目前狀態）存成位置 pos 的快照，persist 點寫 SSD。多段 prefill（sm_meng_fwd）自己呼叫
 void sm_mc_ck(sm_engine *e, sm_mslot *S, sm_buf *own, int pos, bool exact);
 void sm_mc_poison(sm_mslot *S);                         // NaN / inf：狀態與快照作廢
-bool sm_mc_evict(sm_engine *e, sm_mslot *S);                          // slot 釋放前：夠長就寫 SSD。true = SSD 有這份狀態
+bool sm_mc_evict(sm_engine *e, sm_mslot *S);                          // slot 釋放前：夠長就寫 SSD。true = SSD 或別的 slot 有這份狀態
 bool sm_mc_open(sm_engine *e, char *err, size_t errlen);              // 模型身分（SSD 指紋）
 
 // ---------------------------------------------------------------- engine_metal.c

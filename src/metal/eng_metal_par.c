@@ -52,7 +52,7 @@ int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, const bool *
     if (!par_slot(e, 0)) return -1;
     const double now = sm_now(), age = env_f("SALMON_SLOT_AGE", 900);
     int c[SM_PAR_MAX];
-    sm_mc_commons(e, prompt, np, busy, -1, c);
+    sm_mc_commons(e, prompt, np, NULL, -1, c);
     return sm_par_pick(&e->host, c, np, busy, now, age, false);
 }
 int sm_engine_par_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
@@ -348,7 +348,8 @@ size_t sm_engine_par_shrink(sm_engine *e, const bool *busy) {
     for (int i = 0; e && i < e->nslots; i++) if (!busy || !busy[i]) f += shrink1(e, e->slots[i]);
     return f;
 }
-bool sm_engine_par_save(sm_engine *e, int sid) { // 寫檔是同步的：與釋放前寫的一樣（兩份都寫）。stop_s = 0，serve 停服務時不會呼叫
+int sm_engine_par_save(sm_engine *e, int sid, bool longest, double max) { // 寫檔是同步的：與釋放前寫的一樣（兩份都寫）。stop_s = 0，serve 停服務時不會呼叫
+    (void)longest, (void)max;
     return e && sid >= 0 && sid < e->nslots && sm_mc_evict(e, e->slots[sid]);
 }
 int sm_engine_par_trim(sm_engine *e, const bool *busy, size_t budget, bool one) {

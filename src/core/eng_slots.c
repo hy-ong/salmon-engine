@@ -75,13 +75,13 @@ int sm_snap_keep_pos(const sm_slot_meta *S, int lim) {
 int sm_snap_base(const sm_slot_meta *S) {
     int k = S->base > 0 ? sm_snap_keep(S, S->base) : -1;
     if (k >= 0 && S->snaps[k].pos != S->base) k = -1;
-    if (S->np0 - S->base > 16384) { // 起點太遠：prompt 結尾前 2048 的檢查點（sm_pf_plan）
+    if (S->np0 - S->base > SM_BASE_FAR) { // 起點太遠：prompt 結尾前 2048 的檢查點（sm_pf_plan）
         const int q = sm_snap_keep(S, S->np0 - 2048);
         if (q >= 0 && S->snaps[q].pos > S->np0 - 4096) k = q;
     }
     return k >= 0 && S->snaps[k].pos < sm_snap_keep_pos(S, S->kvlen) ? k : -1;
 }
-bool sm_snap_near(const sm_slot_meta *S, int b) { return b >= 0 && sm_snap_keep_pos(S, S->kvlen) - S->snaps[b].pos <= 2048; }
+bool sm_snap_near(const sm_slot_meta *S, int b) { return b >= 0 && sm_snap_keep_pos(S, S->kvlen) - S->snaps[b].pos <= SM_SNAP_NEAR; }
 void sm_slot_base(sm_slot_meta *S, int common, int start, int np, bool ext) {
     const int k = !ext && S->base > 0 && S->base <= start ? sm_snap_keep(S, S->base) : -1;
     const bool have = k >= 0 && S->snaps[k].pos == S->base; // 接續點還在，而且在這個 prompt 的前綴裡
@@ -130,6 +130,13 @@ int sm_xs_find(const sm_host *h, const sm_slot_meta *S, const int *c, int np, in
     }
     return bl - have >= 256 ? bl : 0;
 }
+int sm_xs_cover(const sm_host *h, const sm_slot_meta *S, const int *c, int pos, int from) {
+    for (int i = from; i < h->nslots; i++) {
+        const sm_slot_meta *o = h->sv[i];
+        if (o != S && o->live && !o->bad && c[i] >= pos && sm_snap_keep_pos(o, o->kvlen) >= pos) return i;
+    }
+    return -1;
+}
 int sm_slot_pick(const sm_host *h, const int *c, int np) {
     int best = -1, bl = -1, o = 0;
     for (int i = 0; i < h->nslots; i++)
@@ -140,17 +147,33 @@ int sm_slot_pick(const sm_host *h, const int *c, int np) {
     return o;
 }
 static bool in_use(const bool *busy, int i) { return busy && busy[i]; }
+// 新 prompt 接用 slot i 會丟掉最長的那幾份，但保得住原本對話的接續點：回傳它的位置，0 = 保不住
+static int side_base(const sm_host *h, int i, const int *c, int np) {
+    const sm_slot_meta *S = h->sv[i];
+    const int b = sm_snap_base(S), k = c[i] < np - 1 ? c[i] : np - 1;
+    if (b < 0 || S->snaps[b].pin || !sm_snap_near(S, b)) return 0;
+    const int p = S->snaps[b].pos;
+    int bs, bk;
+    if (p > k || c[i] >= S->np0 / SM_CK * SM_CK || np - p > SM_BASE_FAR) return 0;
+    return sm_xs_find(h, S, c, np, sm_snap_keep_pos(S, k), &bs, &bk) ? 0 : p;
+}
 int sm_par_pick(sm_host *h, const int *c, int np, const bool *busy, double now, double age, bool recip) {
-    int best = -1, bc = -1, bloss = 0, fr = -1; // fr：第一個沒配置過的
+    int best = -1, bc = -1, bloss = 0, bp = 0, fr = -1; // fr：第一個沒配置過的
     for (int i = 0; i < h->nslots && fr < 0; i++) if (!in_use(busy, i) && !h->sv[i]->live) fr = i;
     for (int i = 0; i < h->nslots; i++) {
         sm_slot_meta *S = h->sv[i];
         if (in_use(busy, i)) { S->last = now; continue; }
         if (!S->live) continue;
         const int k = c[i], keep = sm_snap_keep_pos(S, S->kvlen), loss = keep > k ? keep - sm_snap_keep_pos(S, k < np - 1 ? k : np - 1) : 0;
-        if ((k >= 1024 || k >= np / 2) && loss <= (fr >= 0 ? 0 : 16384 > k ? 16384 : k) && (k > bc || (k == bc && loss < bloss))) { best = i; bc = k; bloss = loss; }
+        if (!(k >= 1024 || k >= np / 2) || !(k > bc || (k == bc && loss < bloss))) continue;
+        const int p = fr >= 0 && loss > 0 ? side_base(h, i, c, np) : 0;
+        if (fr >= 0 ? loss > 0 && !p : loss > (16384 > k ? 16384 : k)) continue;
+        best = i; bc = k; bloss = loss; bp = p;
     }
-    if (best >= 0) return best;
+    if (best >= 0) {
+        if (bp) h->sv[best]->base = bp; // 結尾前的檢查點當接續點時（起點太遠）：np0 換成新 prompt 的之後 sm_snap_base 不一定再選到它
+        return best;
+    }
     if (fr >= 0) return fr;
     double bs = 1e300;
     for (int i = 0; i < h->nslots; i++) {

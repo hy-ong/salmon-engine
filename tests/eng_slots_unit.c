@@ -222,6 +222,84 @@ static void test_xs(void) {
     sl[2].bad = true;
     CHECK(sm_xs_find(&H, &sl[0], c, 1800, 0, &bs, &bk) == 0);
 }
+// 釋放時不寫 SSD 的條件：別的 slot 共同前綴夠長、也有位置夠後面的跨請求快照
+static void test_xs_cover(void) {
+    slots(4);
+    for (int i = 0; i < 4; i++) sl[i].live = true, sl[i].pos = sl[i].kvlen = 160000;
+    add(&sl[0], 155008, true, false, 1); // 旁支的 slot
+    add(&sl[1], 156288, true, false, 1); // 主線：已經走過 155008
+    int c[4] = {0, 155392, 0, 0};
+    CHECK(sm_xs_cover(&H, &sl[0], c, 155008, 0) == 1 && sm_xs_cover(&H, &sl[0], c, 155008, 2) == -1);
+    CHECK(sm_xs_cover(&H, &sl[0], c, 155520, 0) == -1);  // 分岔之後的狀態：要寫
+    sl[1].snaps[0].pos = 154880;
+    CHECK(sm_xs_cover(&H, &sl[0], c, 155008, 0) == -1);  // 那個 slot 的狀態比較前面
+    sl[1].snaps[0].pos = 155008;
+    CHECK(sm_xs_cover(&H, &sl[0], c, 155008, 0) == 1);   // 一樣的狀態：留一份就好
+    sl[1].snaps[0].exact = false;
+    CHECK(sm_xs_cover(&H, &sl[0], c, 155008, 0) == -1);  // 不能跨請求用
+    sl[1].snaps[0].exact = true;
+    sl[1].bad = true;
+    CHECK(sm_xs_cover(&H, &sl[0], c, 155008, 0) == -1);
+    sl[1].bad = false, sl[1].live = false;
+    CHECK(sm_xs_cover(&H, &sl[0], c, 155008, 0) == -1);  // 已經放掉
+    c[0] = 160000;
+    CHECK(sm_xs_cover(&H, &sl[0], c, 155008, 0) == -1);  // 自己的不算
+}
+// 還有空的 slot 時，旁支接用主線的 slot → 閒置縮小 → 主線的下一輪仍從接續點接回；保不住的不接用
+static void side(int c0, int start, int np, int tag) { // 後端的 restore 之後做的
+    for (int i; (i = sm_snap_after(&sl[0], c0)) >= 0;) sm_snap_rm(&sl[0], i);
+    sl[0].kvlen = start;
+    sl[0].tag = tag;
+    sm_slot_base(&sl[0], c0, start, np, false);
+}
+static void mainline(int far) { // slot 0：主線，接續點 155008、最長 156288；far：從 74624 開始算，接續點是結尾前的檢查點 154240
+    const int pin[2] = {14336, 27520};
+    slots(3);
+    sl[0].live = true;
+    sl[0].tag = 1;
+    put(&H, &sl[0], far ? 74624 : 155008, pin);
+    sm_slot_base(&sl[0], 155059, far ? 74624 : 155008, 156326, far);
+    if (far) put(&H, &sl[0], 154240, pin);
+    put(&H, &sl[0], 156160, pin);
+    put(&H, &sl[0], 156288, pin);
+}
+static void test_side_slot(void) {
+    const int pin[2] = {14336, 27520};
+    for (int m = 0; m < 4; m++) { // m & 1：起點很遠；m & 2：選 slot 之前已經閒置縮小
+        const int bp = m & 1 ? 154240 : 155008;
+        mainline(m & 1);
+        if (m & 2) for (int i; (i = sm_snap_shrink(&sl[0], 2)) >= 0;) sm_snap_rm(&sl[0], i);
+        for (int t = 0; t < 3; t++) { // 連續幾個旁支，都在主線結尾前（156200）分岔
+            const int np = 156426 + 64 * t;
+            if (m & 1 && t) { // 結尾前的檢查點離第一個旁支的結尾已經超過 2048：下一個用空的 slot
+                CHECK(sm_par_pick(&H, (int[3]){156200}, np, NULL, 1000, 900, true) == 1);
+                break;
+            }
+            CHECK(sm_par_pick(&H, (int[3]){156200}, np, NULL, 1000, 900, true) == 0);
+            CHECK(sl[0].base == bp);
+            side(156200, sm_snap_keep_pos(&sl[0], 156200), np, 2 + t);
+            put(&H, &sl[0], np / 64 * 64, pin);
+            for (int i; (i = sm_snap_shrink(&sl[0], 2)) >= 0;) sm_snap_rm(&sl[0], i);
+            CHECK(sl[0].nsnap == 2 && sm_snap_keep_pos(&sl[0], 156200) == bp); // 主線的下一輪：多算不到 2048 個
+        }
+    }
+    mainline(0);
+    CHECK(sm_par_pick(&H, (int[3]){156326}, 156500, NULL, 1000, 900, true) == 0);   // 什麼都不丟：照舊
+    CHECK(sm_par_pick(&H, (int[3]){155000}, 156426, NULL, 1000, 900, true) == 1);   // 在接續點之前分岔
+    CHECK(sm_par_pick(&H, (int[3]){156200}, 175000, NULL, 1000, 900, true) == 1);   // 新的部分很長：接續點會換成它的檢查點
+    sl[1].live = true, sl[1].pos = sl[1].kvlen = 156480;
+    add(&sl[1], 156480, true, false, 9);
+    CHECK(sm_par_pick(&H, (int[3]){156200, 156490}, 156500, (bool[3]){false, true}, 1000, 900, true) == 2); // 會整份換成 slot 1 的前綴
+    mainline(0);
+    sl[0].np0 = 156000;
+    CHECK(sm_par_pick(&H, (int[3]){156200}, 156426, NULL, 1000, 900, true) == 1);   // 接在 prompt 後面：接續點會前進
+    mainline(0);
+    sl[0].snaps[0].pin = true;
+    CHECK(sm_par_pick(&H, (int[3]){156200}, 156426, NULL, 1000, 900, true) == 1);   // 只共用 system 部分的別的對話
+    mainline(0);
+    put(&H, &sl[0], 157120, pin);
+    CHECK(sm_par_pick(&H, (int[3]){156200}, 156426, NULL, 1000, 900, true) == 1);   // 接續點離最長的超過 2048
+}
 static void test_slot_pick(void) {
     slots(3);
     CHECK(sm_slot_pick(&H, (int[4]){0}, 100) == 0);
@@ -290,6 +368,8 @@ int main(void) {
     test_continue();
     test_far_start();
     test_xs();
+    test_xs_cover();
+    test_side_slot();
     test_slot_pick();
     test_par_pick();
     test_victim();

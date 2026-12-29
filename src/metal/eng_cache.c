@@ -136,13 +136,24 @@ static bool dc_write(sm_engine *e, sm_mslot *S, int i, bool ev) {
     dc_trim(e);
     return true;
 }
+// S 第 k 份快照的狀態，別的 slot 有同一段前綴、更後面的（sm_xs_cover）：不寫檔
+static bool covered(sm_engine *e, const sm_mslot *S, int k) {
+    const int pos = S->snaps[k].pos;
+    int c[SM_PAR_MAX];
+    sm_mc_commons(e, sm_mslot_toks(S), pos, NULL, S->id, c);
+    const int by = e->cache_dir[0] ? sm_xs_cover(&e->host, &S->meta, c, pos, 0) : -1;
+    if (by < 0) return false;
+    dc_add(e, SM_DC_EVICT_COVERED, 1);
+    fprintf(stderr, "[ssd] 不寫（釋放 slot %d）：%d 個 token 的狀態，slot %d 有同一段前綴、更後面的狀態\n", S->id, pos, by);
+    return true;
+}
 bool sm_mc_evict(sm_engine *e, sm_mslot *S) {
     const int k = S->live && !S->bad ? sm_snap_keep(&S->meta, S->kvlen) : -1;
     int b = S->live && !S->bad ? sm_snap_base(&S->meta) : -1; // 主線的接續點：另外寫一個檔；與最長的相近時只寫這個
     if (b >= 0 && S->snaps[b].pos < evict_min()) b = -1;
     const bool near = sm_snap_near(&S->meta, b);
-    bool ok = !near && k >= 0 && S->snaps[k].pos >= evict_min() && dc_write(e, S, k, true);
-    if (b >= 0 && dc_write(e, S, b, true) && near) ok = true;
+    bool ok = !near && k >= 0 && S->snaps[k].pos >= evict_min() && (covered(e, S, k) || dc_write(e, S, k, true));
+    if (b >= 0 && (covered(e, S, b) || dc_write(e, S, b, true)) && near) ok = true;
     if (!ok && e->cache_dir[0] && S->live && S->kvlen > 0) dc_add(e, SM_DC_EVICT_UNSAVED, 1);
     return ok;
 }

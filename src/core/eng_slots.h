@@ -73,6 +73,7 @@ int sm_snap_base(const sm_slot_meta *S);
 // 接續點 b（sm_snap_base，−1 = 沒有）離最長的那份不超過 2048：釋放 slot 時只寫接續點。每個 SSD 檔都含完整的 KV，兩份的內容幾乎一樣；
 // 接得上最長的就接得上接續點，最多多算 2048 個 token
 bool sm_snap_near(const sm_slot_meta *S, int b);
+enum { SM_SNAP_NEAR = 2048, SM_BASE_FAR = 16384 }; // 上面的兩個距離
 // 閒置 slot 縮小時下一份要丟的（−1 = 不用丟了）：先是不能跨請求的，再來只留 keepn（1 … SM_SNAP_MAX）份：最長的幾份，
 // 其中一份的位置給主線的接續點（沒有時給最長的 pin）
 int sm_snap_shrink(const sm_slot_meta *S, int keepn);
@@ -82,11 +83,19 @@ int sm_snap_shrink(const sm_slot_meta *S, int keepn);
 int sm_slots_live(const sm_host *h); // 在用的 slot 數
 // 別的 slot 裡能複製的最長快照：位置（0 = 沒有，或比 have 長不到 256），slot 與快照的編號寫到 *bs、*bk
 int sm_xs_find(const sm_host *h, const sm_slot_meta *S, const int *c, int np, int have, int *bs, int *bk);
+// S 位置 pos 的狀態不必寫 SSD：編號 ≥ from 的別的 slot 裡，第一個與 S 共同前綴 ≥ pos、也留有位置 ≥ pos 的跨請求快照的，−1 = 沒有。
+// c[i] = slot i 與 S 的共同前綴
+int sm_xs_cover(const sm_host *h, const sm_slot_meta *S, const int *c, int pos, int from);
 // 單一對話：共同前綴最長的；太短就用沒配置過的 / 最久沒用的
 int sm_slot_pick(const sm_host *h, const int *c, int np);
 // 並發：選沒在用的 slot（busy[i] = slot i 正在用；NULL = 都沒有），−1 = 沒有。共同前綴夠長的優先：還有沒配置過的 slot 時
-// 只選不會丟掉任何跨請求快照的（否則用沒配置過的，前綴由 sm_xs_find 複製），沒有時容許丟掉一些；再來是沒配置過的；最後是會丟掉的狀態 × 近期度最小的
+// 只選不會丟掉任何跨請求快照的，或原本的對話保得住接續點的（見下；否則用沒配置過的，前綴由 sm_xs_find 複製），沒有時容許丟掉一些；
+// 再來是沒配置過的；最後是會丟掉的狀態 × 近期度最小的
 // （age 秒為單位，同分取最久沒用的）。正在用的 slot 順便把 last 記成 now。
+// 保得住接續點：新 prompt 在最後一個 prompt 裡面、接續點（sm_snap_base）之後才分岔，接續點離最長的那份 ≤ SM_SNAP_NEAR，而且接用之後不會被換掉：
+// 新 prompt 的結尾離它 ≤ SM_BASE_FAR、別的 slot 沒有要整份複製進來的更長前綴。原本的對話下一輪最多多算 SM_SNAP_NEAR 個 token。
+// 接續點是 pin（system 部分結尾）的不算：共用那段前綴的多半是別的對話。
+// c 也要填正在用的 slot（看得到別的 slot 有沒有更長的前綴）
 // recip：近期度先取倒數再乘（CUDA）；否則直接除（Metal）。兩種只差最後一位的捨入，各自照原本的
 int sm_par_pick(sm_host *h, const int *c, int np, const bool *busy, double now, double age, bool recip);
 // 記憶體超過預算時先放哪個 slot：重算成本（最長的跨請求快照）× 近期度最小的，−1 = 沒有。正在用的（busy）與 keep（−1 = 沒有）不放

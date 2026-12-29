@@ -117,8 +117,9 @@ size_t sm_engine_par_mem(sm_engine *e); // 各 slot 佔的記憶體合計（位�
 size_t sm_engine_par_slot_mem(sm_engine *e, int sid); // slot sid 佔的（par_mem 裡它的那一份；沒載入 = 0）
 size_t sm_engine_par_need(sm_engine *e, int ntok, int nlive); // nlive 個 slot 同時在用時，一個 slot 放 ntok 個 token 最多佔多少（KV 照 chunk 取整 + 狀態、快照（snap_cap）、待重放緩衝區；位元組）
 int sm_engine_par_trim(sm_engine *e, const bool *busy, size_t budget, bool one); // 超過 budget 就釋放閒置 slot（重算成本 × 近期度最小的先放；one：只放一組）；回傳放了幾組
-// slot sid 重啟後最用得到的狀態（主線的接續點，沒有時是最長的可接續狀態）寫到 SSD，不釋放 slot（停服務用）。true = SSD 有這個檔，或已排進背景寫檔
-bool sm_engine_par_save(sm_engine *e, int sid);
+// slot sid 重啟後最用得到的狀態（主線的接續點，沒有時是最長的可接續狀態；longest：最長的那份，離接續點很近時沒有）寫到 SSD，不釋放 slot（停服務用）。
+// 1 = SSD 有這個檔，或已排進背景寫檔；0 = 不用寫（太短、SSD 已經有別的 slot 涵蓋它的檔）或寫失敗；−1 = 檔比 max 個位元組大，沒寫
+int sm_engine_par_save(sm_engine *e, int sid, bool longest, double max);
 // serve 的 slot 記憶體調校值：各後端一份（engine_cuda.c、eng_metal_par.c），照那台機器量的，不做通用折衷
 typedef struct {
     int level_min;     // 系統可用記憶體低於這個 % 就每秒放一組閒置的 slot（SALMON_MEM_LEVEL_MIN 可改）
@@ -163,7 +164,7 @@ enum {
     SM_DC_WRITTEN,       // 寫了幾個檔（slot 釋放前、persist 點）
     SM_DC_WRITE_BYTES,   // 寫的位元組
     SM_DC_WRITE_FAILED,  // 寫失敗（含非有限值、檔超過 SALMON_CACHE_GB）
-    SM_DC_EVICT_UNSAVED, // slot 釋放時狀態沒留在 SSD（太短、寫失敗；檔已經有了不算）
+    SM_DC_EVICT_UNSAVED, // slot 釋放時狀態沒留在 SSD（太短、寫失敗；檔已經有了、別的 slot 涵蓋的不算）
     SM_DC_READ_HITS,     // 從 SSD 讀回幾次
     SM_DC_READ_TOKENS,   // 讀回的 token
     SM_DC_READ_BYTES,    // 讀回的位元組
@@ -172,6 +173,7 @@ enum {
     SM_DC_NOT_READ,      // SSD 有更長的檔，但沒讀（CUDA：讀檔比重算慢；Metal：已有的前綴 ≥ prompt 的一半）
     SM_DC_DELETED,       // 超過 SALMON_CACHE_GB 刪掉的檔
     SM_DC_TAKEOVER_LOST, // slot 換 prompt 時丟掉、SSD 也沒有的狀態（≥ SALMON_EVICT_PERSIST_MIN 個 token）
+    SM_DC_EVICT_COVERED, // slot 釋放、停服務時不寫的狀態：別的 slot 有同一段前綴、更後面的狀態
     SM_DC_NSTAT
 };
 void sm_engine_dc_stats(sm_engine *e, long long out[SM_DC_NSTAT]);
