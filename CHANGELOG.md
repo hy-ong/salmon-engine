@@ -26,6 +26,11 @@ The project is now **salmon-engine**: qwental (Metal, this repository up to 1.8.
 - A side request that branches off just before the end of a conversation now takes over the slot of that conversation, even if there is an unused one, when the state the conversation continues from is kept and is at most 2,048 tokens before the longest one. The next turn recomputes at most those 2,048 tokens. Every other prompt that would drop a state still takes the unused slot, and so does one that would read a longer file from the SSD cache, because that replaces every state of the slot.
 - Dashboard and `/status` (`slots_last`): only the running and the 16 most recently used slots are listed.
 
+### Spark deployment 0.2.6 — 2026-12-29
+
+- Thinking that repeats itself is stopped early, and loops in the conversation history are cut back (see above).
+- Side requests reuse the slot of their conversation, and states another slot has already passed are not written to the SSD cache (see above).
+
 ### Spark deployment 0.2.5 — 2026-12-29
 
 - Freeing a slot no longer writes two nearly identical files to the SSD cache, so conversations stay in it longer (see above).
