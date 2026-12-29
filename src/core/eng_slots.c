@@ -81,6 +81,7 @@ int sm_snap_base(const sm_slot_meta *S) {
     }
     return k >= 0 && S->snaps[k].pos < sm_snap_keep_pos(S, S->kvlen) ? k : -1;
 }
+bool sm_snap_near(const sm_slot_meta *S, int b) { return b >= 0 && sm_snap_keep_pos(S, S->kvlen) - S->snaps[b].pos <= 2048; }
 void sm_slot_base(sm_slot_meta *S, int common, int start, int np, bool ext) {
     const int k = !ext && S->base > 0 && S->base <= start ? sm_snap_keep(S, S->base) : -1;
     const bool have = k >= 0 && S->snaps[k].pos == S->base; // 接續點還在，而且在這個 prompt 的前綴裡

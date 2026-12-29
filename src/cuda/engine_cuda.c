@@ -1681,14 +1681,15 @@ int sm_engine_par_trim(sm_engine *e, const bool *busy, size_t budget, bool one) 
         if (v < 0) break;
         eng_slot *S = &e->E.slots[v];
         const int keep = snap_keep(S);
-        if (e->cache_dir[0]) { // 主線的接續點與最長的可接續狀態寫到 SSD（兩個檔共用 KV 的頁）；
+        if (e->cache_dir[0]) { // 主線的接續點與最長的可接續狀態寫到 SSD（各是完整的檔，只有寫檔時的記憶體共用 KV 的頁）；相近時只寫接續點。
             // 每次釋放都有一行 [ssd]（寫了、檔已經有了、寫失敗、沒寫的原因）
             const bool off = getenv("SALMON_NO_EVICT_PERSIST"), shrt = keep < evict_min() || keep < 256;
-            bool saved = false;
-            if (!off && !shrt)
-                for (int k = 0; k < S->nsnap; k++) if (S->snaps[k].pos == keep && sn_cross(&S->snaps[k])) saved |= dc_write(e, S, k, true);
             const int b = off ? -1 : base_file(S);
-            if (b >= 0) dc_write(e, S, b, true); // 後寫：SSD 快取滿時從最舊的刪，主線的留得比較久
+            const bool near = sm_snap_near(&S->meta, b);
+            bool saved = false;
+            if (!off && !shrt && !near)
+                for (int k = 0; k < S->nsnap; k++) if (S->snaps[k].pos == keep && sn_cross(&S->snaps[k])) saved |= dc_write(e, S, k, true);
+            if (b >= 0 && dc_write(e, S, b, true) && near) saved = true; // 後寫：SSD 快取滿時從最舊的刪，主線的留得比較久
             if (!saved) {
                 dc_add(e, SM_DC_EVICT_UNSAVED, 1);
                 if (keep >= 256) dc_lost_put(e, tok_hash(toks(S), keep), keep, off || shrt ? 'e' : 'f');

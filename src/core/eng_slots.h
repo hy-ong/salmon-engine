@@ -70,6 +70,9 @@ void sm_slot_base(sm_slot_meta *S, int common, int start, int np, bool ext);
 // 接續點的快照，−1 = 沒有（沒存，或就是最長的那份）。接續點離 prompt 結尾超過 16384 時（請求從很前面開始算）是結尾前 2048 的檢查點：
 // 下一個請求在結尾前一點點分岔時不必從那麼前面重算
 int sm_snap_base(const sm_slot_meta *S);
+// 接續點 b（sm_snap_base，−1 = 沒有）離最長的那份不超過 2048：釋放 slot 時只寫接續點。每個 SSD 檔都含完整的 KV，兩份的內容幾乎一樣；
+// 接得上最長的就接得上接續點，最多多算 2048 個 token
+bool sm_snap_near(const sm_slot_meta *S, int b);
 // 閒置 slot 縮小時下一份要丟的（−1 = 不用丟了）：先是不能跨請求的，再來只留 keepn（1 … SM_SNAP_MAX）份：最長的幾份，
 // 其中一份的位置給主線的接續點（沒有時給最長的 pin）
 int sm_snap_shrink(const sm_slot_meta *S, int keepn);

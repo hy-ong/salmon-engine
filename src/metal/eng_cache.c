@@ -138,9 +138,11 @@ static bool dc_write(sm_engine *e, sm_mslot *S, int i, bool ev) {
 }
 bool sm_mc_evict(sm_engine *e, sm_mslot *S) {
     const int k = S->live && !S->bad ? sm_snap_keep(&S->meta, S->kvlen) : -1;
-    const bool ok = k >= 0 && S->snaps[k].pos >= evict_min() && dc_write(e, S, k, true);
-    const int b = S->live && !S->bad ? sm_snap_base(&S->meta) : -1; // 主線的接續點：另外寫一個檔
-    if (b >= 0 && S->snaps[b].pos >= evict_min()) dc_write(e, S, b, true);
+    int b = S->live && !S->bad ? sm_snap_base(&S->meta) : -1; // 主線的接續點：另外寫一個檔；與最長的相近時只寫這個
+    if (b >= 0 && S->snaps[b].pos < evict_min()) b = -1;
+    const bool near = sm_snap_near(&S->meta, b);
+    bool ok = !near && k >= 0 && S->snaps[k].pos >= evict_min() && dc_write(e, S, k, true);
+    if (b >= 0 && dc_write(e, S, b, true) && near) ok = true;
     if (!ok && e->cache_dir[0] && S->live && S->kvlen > 0) dc_add(e, SM_DC_EVICT_UNSAVED, 1);
     return ok;
 }

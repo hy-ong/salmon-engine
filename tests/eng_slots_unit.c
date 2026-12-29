@@ -139,6 +139,7 @@ static void test_mainline(void) {
     CHECK(S.base == 155008);
     for (int i; (i = sm_snap_shrink(&S, 2)) >= 0;) sm_snap_rm(&S, i);
     CHECK(S.nsnap == 2 && sm_snap_keep_pos(&S, S.kvlen) == 155520);
+    CHECK(sm_snap_near(&S, sm_snap_base(&S)));                           // 差 512：釋放時只寫接續點 155008
     for (int i; (i = sm_snap_after(&S, 155392)) >= 0;) sm_snap_rm(&S, i); // 主對話的下一輪
     CHECK(sm_snap_keep_pos(&S, 155392) == 155008);
     S.tag = 4;
@@ -168,6 +169,7 @@ static void test_continue(void) {
     for (int i; (i = sm_snap_shrink(&S, 2)) >= 0;) sm_snap_rm(&S, i);
     CHECK(S.nsnap == 2 && sm_snap_keep_pos(&S, S.kvlen) == 368640);
     CHECK(sm_snap_keep_pos(&S, 344635) == 344128);
+    CHECK(sm_snap_base(&S) >= 0 && !sm_snap_near(&S, sm_snap_base(&S)) && !sm_snap_near(&S, -1)); // 差很遠：兩份都寫
     S.tag = 3;
     sm_slot_base(&S, 368897, 368640, 369373, false);                     // 再下一個請求：接續點前進
     CHECK(S.base == 368640);
