@@ -21,6 +21,10 @@ The project is now **salmon-engine**: qwental (Metal, this repository up to 1.8.
 - Freeing a slot writes only the state its conversation continues from when the longest state is at most 2,048 tokens further. Before, both were written, two complete files with nearly the same content, and the SSD cache filled up with them. The next turn recomputes at most those 2,048 tokens.
 - Dashboard and `/status` (`slots_last`): only the running and the 16 most recently used slots are listed.
 
+### Spark deployment 0.2.5 — 2026-12-29
+
+- Freeing a slot no longer writes two nearly identical files to the SSD cache, so conversations stay in it longer (see above).
+
 ### Spark deployment 0.2.4 — 2026-12-28
 
 - Compacting a long conversation, or any next request that branches off just before the end of the last prompt, no longer recomputes most of it (see above).
