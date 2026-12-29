@@ -48,12 +48,14 @@ void sm_host_snap(sm_engine *e, int sid) { sm_mc_snap(e, e->slots[sid]); }
 
 // ---------------------------------------------------------------- 選 slot 與設定
 int sm_engine_par_slots(sm_engine *e) { return e ? e->nslots : 0; }
+typedef struct { sm_engine *e; const int32_t *prompt; int np; } pick_ctx;
+static bool pick_ssd(void *ctx, int have) { const pick_ctx *x = ctx; return sm_mc_ssd(x->e, x->prompt, x->np, have) > 0; } // sm_ssd_fn
 int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, const bool *busy) {
     if (!par_slot(e, 0)) return -1;
     const double now = sm_now(), age = env_f("SALMON_SLOT_AGE", 900);
     int c[SM_PAR_MAX];
     sm_mc_commons(e, prompt, np, NULL, -1, c);
-    return sm_par_pick(&e->host, c, np, busy, now, age, false);
+    return sm_par_pick(&e->host, c, np, busy, now, age, false, pick_ssd, &(pick_ctx){e, prompt, np});
 }
 int sm_engine_par_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
     return e && sid >= 0 && sid < e->nslots && np > 1 ? sm_mc_have(e, sid, prompt, np) : 0;

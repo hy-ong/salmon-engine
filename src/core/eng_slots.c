@@ -148,16 +148,17 @@ int sm_slot_pick(const sm_host *h, const int *c, int np) {
 }
 static bool in_use(const bool *busy, int i) { return busy && busy[i]; }
 // 新 prompt 接用 slot i 會丟掉最長的那幾份，但保得住原本對話的接續點：回傳它的位置，0 = 保不住
-static int side_base(const sm_host *h, int i, const int *c, int np) {
+static int side_base(const sm_host *h, int i, const int *c, int np, sm_ssd_fn ssd, void *ctx) {
     const sm_slot_meta *S = h->sv[i];
     const int b = sm_snap_base(S), k = c[i] < np - 1 ? c[i] : np - 1;
     if (b < 0 || S->snaps[b].pin || !sm_snap_near(S, b)) return 0;
     const int p = S->snaps[b].pos;
     int bs, bk;
     if (p > k || c[i] >= S->np0 / SM_CK * SM_CK || np - p > SM_BASE_FAR) return 0;
-    return sm_xs_find(h, S, c, np, sm_snap_keep_pos(S, k), &bs, &bk) ? 0 : p;
+    const int have = sm_snap_keep_pos(S, k);
+    return sm_xs_find(h, S, c, np, have, &bs, &bk) || (ssd && ssd(ctx, have)) ? 0 : p;
 }
-int sm_par_pick(sm_host *h, const int *c, int np, const bool *busy, double now, double age, bool recip) {
+int sm_par_pick(sm_host *h, const int *c, int np, const bool *busy, double now, double age, bool recip, sm_ssd_fn ssd, void *ctx) {
     int best = -1, bc = -1, bloss = 0, bp = 0, fr = -1; // fr：第一個沒配置過的
     for (int i = 0; i < h->nslots && fr < 0; i++) if (!in_use(busy, i) && !h->sv[i]->live) fr = i;
     for (int i = 0; i < h->nslots; i++) {
@@ -166,7 +167,7 @@ int sm_par_pick(sm_host *h, const int *c, int np, const bool *busy, double now, 
         if (!S->live) continue;
         const int k = c[i], keep = sm_snap_keep_pos(S, S->kvlen), loss = keep > k ? keep - sm_snap_keep_pos(S, k < np - 1 ? k : np - 1) : 0;
         if (!(k >= 1024 || k >= np / 2) || !(k > bc || (k == bc && loss < bloss))) continue;
-        const int p = fr >= 0 && loss > 0 ? side_base(h, i, c, np) : 0;
+        const int p = fr >= 0 && loss > 0 ? side_base(h, i, c, np, ssd, ctx) : 0;
         if (fr >= 0 ? loss > 0 && !p : loss > (16384 > k ? 16384 : k)) continue;
         best = i; bc = k; bloss = loss; bp = p;
     }

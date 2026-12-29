@@ -274,6 +274,7 @@ int sm_mc_restore(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int 
     sm_slot_base(&S->meta, common, 0, np, ext);
     return 0;
 }
+int sm_mc_ssd(sm_engine *e, const int32_t *prompt, int np, int have) { return e->cache_dir[0] && have < np / 2 ? dc_find(e, prompt, np, have, NULL, 0) : 0; }
 int sm_mc_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
     if (!e || sid < 0 || sid >= e->nslots || np <= 1 || no_reuse()) return 0;
     const sm_mslot *S = e->slots[sid];
@@ -284,11 +285,8 @@ int sm_mc_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
     }
     const int x = xs_find(e, S, prompt, np, have, &bs, &bk);
     if (x) have = x;
-    if (e->cache_dir[0] && have < np / 2) {
-        const int f = dc_find(e, prompt, np, have, NULL, 0);
-        if (f) have = f;
-    }
-    return have;
+    const int f = sm_mc_ssd(e, prompt, np, have);
+    return f ? f : have;
 }
 
 // ================================================================ prefill 分段

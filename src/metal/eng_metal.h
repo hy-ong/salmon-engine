@@ -184,6 +184,7 @@ void sm_mc_commons(const sm_engine *e, const int32_t *prompt, int np, const bool
 void sm_mc_snap(sm_engine *e, sm_mslot *S);                           // 目前狀態存快照
 void sm_mc_drop_after(sm_mslot *S, int common);                       // 丟掉比 common 長的快照
 int sm_mc_restore(sm_engine *e, sm_mslot *S, const int32_t *prompt, int np, int tag, bool *cont); // 還原到最好的狀態；回傳起點、−1 = 失敗
+int sm_mc_ssd(sm_engine *e, const int32_t *prompt, int np, int have); // 已有 have 個 token 時 restore 會從 SSD 讀多長的檔，0 = 不會
 int sm_mc_have(sm_engine *e, int sid, const int32_t *prompt, int np); // 同 restore 的選法，不動狀態
 int sm_mc_plan(sm_engine *e, int start, int np, int *out);            // 檢查點（升冪，最多 24 個）
 // 從 S->pos prefill 到 end（ck：檢查點，存快照、persist 點寫 SSD）；last_lg：最後一個 token 的 logits 在第 0 列。false = 失敗（NaN 時已作廢）

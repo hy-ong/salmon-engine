@@ -263,6 +263,7 @@ static void mainline(int far) { // slot 0：主線，接續點 155008、最長 1
     put(&H, &sl[0], 156160, pin);
     put(&H, &sl[0], 156288, pin);
 }
+static bool ssd_file(void *ctx, int have) { return *(int *)ctx > have; } // SSD 有 *ctx 個 token 的檔
 static void test_side_slot(void) {
     const int pin[2] = {14336, 27520};
     for (int m = 0; m < 4; m++) { // m & 1：起點很遠；m & 2：選 slot 之前已經閒置縮小
@@ -272,10 +273,10 @@ static void test_side_slot(void) {
         for (int t = 0; t < 3; t++) { // 連續幾個旁支，都在主線結尾前（156200）分岔
             const int np = 156426 + 64 * t;
             if (m & 1 && t) { // 結尾前的檢查點離第一個旁支的結尾已經超過 2048：下一個用空的 slot
-                CHECK(sm_par_pick(&H, (int[3]){156200}, np, NULL, 1000, 900, true) == 1);
+                CHECK(sm_par_pick(&H, (int[3]){156200}, np, NULL, 1000, 900, true, NULL, NULL) == 1);
                 break;
             }
-            CHECK(sm_par_pick(&H, (int[3]){156200}, np, NULL, 1000, 900, true) == 0);
+            CHECK(sm_par_pick(&H, (int[3]){156200}, np, NULL, 1000, 900, true, NULL, NULL) == 0);
             CHECK(sl[0].base == bp);
             side(156200, sm_snap_keep_pos(&sl[0], 156200), np, 2 + t);
             put(&H, &sl[0], np / 64 * 64, pin);
@@ -284,21 +285,26 @@ static void test_side_slot(void) {
         }
     }
     mainline(0);
-    CHECK(sm_par_pick(&H, (int[3]){156326}, 156500, NULL, 1000, 900, true) == 0);   // 什麼都不丟：照舊
-    CHECK(sm_par_pick(&H, (int[3]){155000}, 156426, NULL, 1000, 900, true) == 1);   // 在接續點之前分岔
-    CHECK(sm_par_pick(&H, (int[3]){156200}, 175000, NULL, 1000, 900, true) == 1);   // 新的部分很長：接續點會換成它的檢查點
+    CHECK(sm_par_pick(&H, (int[3]){156326}, 156500, NULL, 1000, 900, true, NULL, NULL) == 0);   // 什麼都不丟：照舊
+    CHECK(sm_par_pick(&H, (int[3]){155000}, 156426, NULL, 1000, 900, true, NULL, NULL) == 1);   // 在接續點之前分岔
+    CHECK(sm_par_pick(&H, (int[3]){156200}, 175000, NULL, 1000, 900, true, NULL, NULL) == 1);   // 新的部分很長：接續點會換成它的檢查點
     sl[1].live = true, sl[1].pos = sl[1].kvlen = 156480;
     add(&sl[1], 156480, true, false, 9);
-    CHECK(sm_par_pick(&H, (int[3]){156200, 156490}, 156500, (bool[3]){false, true}, 1000, 900, true) == 2); // 會整份換成 slot 1 的前綴
+    CHECK(sm_par_pick(&H, (int[3]){156200, 156490}, 156500, (bool[3]){false, true}, 1000, 900, true, NULL, NULL) == 2); // 會整份換成 slot 1 的前綴
+    mainline(0);
+    // SSD 有這個旁支更長的檔（以前走過、釋放時寫的）：讀回會丟掉 slot 的全部快照，接續點也沒了，用空的 slot
+    CHECK(sm_par_pick(&H, (int[3]){156200}, 157000, NULL, 1000, 900, true, ssd_file, &(int){156928}) == 1);
+    CHECK(sm_par_pick(&H, (int[3]){156200}, 157000, NULL, 1000, 900, true, ssd_file, &(int){155008}) == 0); // 沒有更長的：不會讀
+    CHECK(sm_par_pick(&H, (int[3]){156326}, 157000, NULL, 1000, 900, true, ssd_file, &(int){156928}) == 0); // 什麼都不丟：照舊
     mainline(0);
     sl[0].np0 = 156000;
-    CHECK(sm_par_pick(&H, (int[3]){156200}, 156426, NULL, 1000, 900, true) == 1);   // 接在 prompt 後面：接續點會前進
+    CHECK(sm_par_pick(&H, (int[3]){156200}, 156426, NULL, 1000, 900, true, NULL, NULL) == 1);   // 接在 prompt 後面：接續點會前進
     mainline(0);
     sl[0].snaps[0].pin = true;
-    CHECK(sm_par_pick(&H, (int[3]){156200}, 156426, NULL, 1000, 900, true) == 1);   // 只共用 system 部分的別的對話
+    CHECK(sm_par_pick(&H, (int[3]){156200}, 156426, NULL, 1000, 900, true, NULL, NULL) == 1);   // 只共用 system 部分的別的對話
     mainline(0);
     put(&H, &sl[0], 157120, pin);
-    CHECK(sm_par_pick(&H, (int[3]){156200}, 156426, NULL, 1000, 900, true) == 1);   // 接續點離最長的超過 2048
+    CHECK(sm_par_pick(&H, (int[3]){156200}, 156426, NULL, 1000, 900, true, NULL, NULL) == 1);   // 接續點離最長的超過 2048
 }
 static void test_slot_pick(void) {
     slots(3);
@@ -315,30 +321,30 @@ static void test_slot_pick(void) {
 static void test_par_pick(void) {
     for (int r = 0; r < 2; r++) {
         slots(3);
-        CHECK(sm_par_pick(&H, (int[4]){0}, 100, NULL, 1000, 900, r) == 0);
-        CHECK(sm_par_pick(&H, (int[4]){0}, 100, (bool[4]){true, true, true}, 1000, 900, r) == -1 && sl[2].last == 1000); // 都在用
+        CHECK(sm_par_pick(&H, (int[4]){0}, 100, NULL, 1000, 900, r, NULL, NULL) == 0);
+        CHECK(sm_par_pick(&H, (int[4]){0}, 100, (bool[4]){true, true, true}, 1000, 900, r, NULL, NULL) == -1 && sl[2].last == 1000); // 都在用
         for (int i = 0; i < 2; i++) sl[i].live = true, sl[i].kvlen = sl[i].pos = 40000;
-        CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, NULL, 1000, 900, r) == 1);
-        CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, (bool[4]){false, true}, 1000, 900, r) == 0);
+        CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, NULL, 1000, 900, r, NULL, NULL) == 1);
+        CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, (bool[4]){false, true}, 1000, 900, r, NULL, NULL) == 0);
         add(&sl[0], 640, true, false, 1); // 有沒配置過的：接 600 個會丟掉 slot 0 的 640，不蓋
-        CHECK(sm_par_pick(&H, (int[4]){600}, 1200, NULL, 1000, 900, r) == 2);
-        CHECK(sm_par_pick(&H, (int[4]){700}, 1200, NULL, 1000, 900, r) == 0); // 快照都在前綴裡：接著用
-        CHECK(sm_par_pick(&H, (int[4]){600}, 1200, (bool[4]){false, true, true}, 1000, 900, r) == 0); // 沒有空的：容許丟掉一些
+        CHECK(sm_par_pick(&H, (int[4]){600}, 1200, NULL, 1000, 900, r, NULL, NULL) == 2);
+        CHECK(sm_par_pick(&H, (int[4]){700}, 1200, NULL, 1000, 900, r, NULL, NULL) == 0); // 快照都在前綴裡：接著用
+        CHECK(sm_par_pick(&H, (int[4]){600}, 1200, (bool[4]){false, true, true}, 1000, 900, r, NULL, NULL) == 0); // 沒有空的：容許丟掉一些
         sl[0].nsnap = 0;
         add(&sl[1], 32000, true, false, 1); // 接 700 個會丟掉 32000 個：不選它
-        CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, NULL, 1000, 900, r) == 0);
+        CHECK(sm_par_pick(&H, (int[4]){600, 700}, 1200, NULL, 1000, 900, r, NULL, NULL) == 0);
         add(&sl[1], 640, true, false, 1);
-        CHECK(sm_par_pick(&H, (int[4]){0, 700}, 1200, NULL, 1000, 900, r) == 2); // 沒配置過的
+        CHECK(sm_par_pick(&H, (int[4]){0, 700}, 1200, NULL, 1000, 900, r, NULL, NULL) == 2); // 沒配置過的
         sl[2].live = true;
         sl[2].kvlen = 40000;
         add(&sl[2], 16000, true, false, 1);
         add(&sl[0], 19200, true, false, 1);
         sl[0].last = sl[1].last = sl[2].last = 1000;
-        CHECK(sm_par_pick(&H, (int[4]){0}, 1200, NULL, 1000, 900, r) == 2); // 丟掉的最少
+        CHECK(sm_par_pick(&H, (int[4]){0}, 1200, NULL, 1000, 900, r, NULL, NULL) == 2); // 丟掉的最少
         sl[1].last = -2000;
-        CHECK(sm_par_pick(&H, (int[4]){0}, 1200, NULL, 1000, 900, r) == 1); // 很久沒用的
+        CHECK(sm_par_pick(&H, (int[4]){0}, 1200, NULL, 1000, 900, r, NULL, NULL) == 1); // 很久沒用的
         for (int i = 0; i < 3; i++) sl[i].nsnap = 0, sl[i].used = 9 - (unsigned)i;
-        CHECK(sm_par_pick(&H, (int[4]){0}, 1200, NULL, 1000, 900, r) == 2); // 都沒有可丟的：最久沒用的
+        CHECK(sm_par_pick(&H, (int[4]){0}, 1200, NULL, 1000, 900, r, NULL, NULL) == 2); // 都沒有可丟的：最久沒用的
     }
 }
 static void test_victim(void) {

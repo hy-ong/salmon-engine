@@ -183,11 +183,86 @@ static void test_resume_after_trim(void) {
     printf("剪過之後下一輪最多重算上一個 prompt 的 %d 個 token\n", worst);
 }
 
+// 同上，加上選 slot（sm_par_pick → xs_copy → restore）：剪過之後的下一輪開新 slot 或接用原 slot 都可以，但不從很前面重算；
+// 中間夾旁支（從 prompt 結尾前分岔）時，主線的下一輪也一樣
+enum { NS = 6 };
+static sm_slot_meta ps[NS];
+static sm_host ph;
+static int go(const int *c, int np, int tag, int *from) { // 選 slot、還原、算完 prompt；c[i]：slot i 與 prompt 的共同前綴。回傳 slot
+    const int s = sm_par_pick(&ph, c, np, NULL, tag, 900, true, NULL, NULL);
+    sm_slot_meta *S = &ps[s];
+    const int common = S->live ? c[s] : 0;
+    S->live = true;
+    for (int i; (i = sm_snap_after(S, common)) >= 0;) sm_snap_rm(S, i);
+    S->tag = tag;
+    const int b = sm_snap_best(S, common, np, tag), have = b < 0 ? 0 : S->snaps[b].pos;
+    int bs, bk;
+    const int x = sm_xs_find(&ph, S, c, np, have, &bs, &bk), nlive = sm_slots_live(&ph);
+    if (x) {
+        S->nsnap = 0;
+        S->kvlen = x;
+        snap(&ph, S, x, true, nlive);
+    }
+    const int start = x ? x : have;
+    S->kvlen = start;
+    sm_slot_base(S, common, start, np, x > 0);
+    int ck[SM_PF_CKS], pa[8], pin[SM_PF_PINS], npin;
+    const int n = sm_pf_plan(start, start, np, SM_CK, NULL, 0, NULL, 0, ck, pa, pin, &npin);
+    for (int i = 0; i < n; i++) { S->kvlen = ck[i]; snap(&ph, S, ck[i], true, nlive); }
+    S->kvlen = S->pos = np;
+    snap(&ph, S, np, true, nlive);
+    *from = start;
+    return s;
+}
+static int least(int a, int b) { return a < b ? a : b; }
+static void test_pick_after_trim(void) {
+    int worst = 0, moved = 0, stay = 0, side = 0;
+    for (int cas = 0; cas < 4000; cas++) {
+        sm_slot_meta *sv[NS];
+        for (int i = 0; i < NS; i++) ps[i] = (sm_slot_meta){0}, sv[i] = &ps[i];
+        ph = (sm_host){.sv = sv, .nslots = cas % 4 ? NS : 1 + cas / 4 % 2}; // 有時 slot 不夠：都在用過
+        int lim[NS] = {0}; // slot i 與目前主線的共同前綴（不超過主線的長度）
+        int np = 20000 + (int)(rnd() % 200000), from, prev = 0, tag = 0, add = np;
+        for (int t = 0; t < 5; t++) {
+            int s = go(lim, np, ++tag, &from);
+            if (t) {
+                CHECK(prev - from <= (add > 16384 ? 4096 : add + 2048)); // prev：上一輪的 prompt，add：它新增的部分
+                if (prev - from > worst) worst = prev - from;
+            }
+            add = np - from;
+            lim[s] = np;
+            const int th = 1100 + (int)(rnd() % 22000), kept = 5 + (int)(rnd() % 1000), ans = 20 + (int)(rnd() % 2000), nlive = sm_slots_live(&ph);
+            gen(&ph, &ps[s], th, nlive);
+            turn(&ph, &ps[s], np + th, np + th + 16, nlive); // 收尾後同一個請求接續
+            gen(&ph, &ps[s], ans, nlive);
+            for (int k = (int)(rnd() % 3); k > 0; k--) { // 旁支：主線上一個 prompt 結尾前分岔
+                for (int q = 0; q < NS; q++) if (ps[q].live && (rnd() & 1)) for (int i; (i = sm_snap_shrink(&ps[q], 2)) >= 0;) sm_snap_rm(&ps[q], i);
+                const int cut = np - 1 - (int)(rnd() % 200);
+                int c[NS];
+                for (int q = 0; q < NS; q++) c[q] = least(lim[q], cut);
+                int f;
+                const int v = go(c, cut + 100 + (int)(rnd() % 300), ++tag, &f);
+                side += v == s;
+                lim[v] = cut;
+            }
+            for (int q = 0; q < NS; q++) if (ps[q].live) for (int i; (i = sm_snap_shrink(&ps[q], 2)) >= 0;) sm_snap_rm(&ps[q], i);
+            if (lim[s] == np) lim[s] = np + kept; // 下一輪：思考只剩 kept 個 token
+            const int c = sm_par_pick(&ph, lim, np + kept + ans + 100, NULL, tag, 900, true, NULL, NULL);
+            if (c == s) stay++; else moved++;
+            prev = np;
+            np += kept + ans + 10 + (int)(rnd() % (rnd() & 1 ? 1500 : 40000));
+        }
+    }
+    CHECK(moved && stay);
+    printf("選 slot：剪過之後的下一輪換 slot %d 次、留在原 slot %d 次（旁支接用主線的 slot %d 次），最多重算上一個 prompt 的 %d 個 token\n", moved, stay, side, worst);
+}
+
 int main(void) {
     test_same_as_definition();
     test_no_false_alarm();
     test_cut();
     test_resume_after_trim();
+    test_pick_after_trim();
     fprintf(stderr, fails ? "%d FAILED\n" : "all ok\n", fails);
     return fails != 0;
 }

@@ -93,11 +93,13 @@ int sm_slot_pick(const sm_host *h, const int *c, int np);
 // 再來是沒配置過的；最後是會丟掉的狀態 × 近期度最小的
 // （age 秒為單位，同分取最久沒用的）。正在用的 slot 順便把 last 記成 now。
 // 保得住接續點：新 prompt 在最後一個 prompt 裡面、接續點（sm_snap_base）之後才分岔，接續點離最長的那份 ≤ SM_SNAP_NEAR，而且接用之後不會被換掉：
-// 新 prompt 的結尾離它 ≤ SM_BASE_FAR、別的 slot 沒有要整份複製進來的更長前綴。原本的對話下一輪最多多算 SM_SNAP_NEAR 個 token。
+// 新 prompt 的結尾離它 ≤ SM_BASE_FAR、別的 slot 沒有要整份複製進來的更長前綴、也不會從 SSD 讀回更長的檔（ssd）。原本的對話下一輪最多多算 SM_SNAP_NEAR 個 token。
 // 接續點是 pin（system 部分結尾）的不算：共用那段前綴的多半是別的對話。
 // c 也要填正在用的 slot（看得到別的 slot 有沒有更長的前綴）
 // recip：近期度先取倒數再乘（CUDA）；否則直接除（Metal）。兩種只差最後一位的捨入，各自照原本的
-int sm_par_pick(sm_host *h, const int *c, int np, const bool *busy, double now, double age, bool recip);
+// ssd：已有 have 個 token 時，還原會不會改讀 SSD 上更長的檔（會的話整個 slot 換成那個檔，接續點也沒了：不接用；NULL = 沒有 SSD 快取）
+typedef bool (*sm_ssd_fn)(void *ctx, int have);
+int sm_par_pick(sm_host *h, const int *c, int np, const bool *busy, double now, double age, bool recip, sm_ssd_fn ssd, void *ctx);
 // 記憶體超過預算時先放哪個 slot：重算成本（最長的跨請求快照）× 近期度最小的，−1 = 沒有。正在用的（busy）與 keep（−1 = 沒有）不放
 int sm_slot_victim(const sm_host *h, const bool *busy, int keep, double now, double age);
 

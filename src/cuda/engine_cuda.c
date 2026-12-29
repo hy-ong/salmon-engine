@@ -1042,6 +1042,15 @@ static int restore(sm_engine *e, eng_slot *S, const int32_t *prompt, int np, int
     return 0;
 }
 
+// 已有 have 個 token 時 dc_load 會讀哪個檔：長度，0 = 不會讀（只看檔名與 token 的雜湊，不讀檔）；存到 np − 1 都不值得讀就不找
+static int dc_would(sm_engine *e, const int32_t *prompt, int np, int have) {
+    if (!e->cache_dir[0] || !dc_worth(e, np - 1, have, np)) return 0;
+    const int f = dc_find(e, prompt, np, have, NULL, 0, NULL, NULL);
+    return f && dc_worth(e, f, have, np) ? f : 0;
+}
+typedef struct { sm_engine *e; const int32_t *prompt; int np; } pick_ctx;
+static bool pick_ssd(void *ctx, int have) { const pick_ctx *x = ctx; return dc_would(x->e, x->prompt, x->np, have) > 0; } // sm_ssd_fn
+
 // restore 現在能直接還原到哪（同 restore 的選法：自己的快照 → 別的 slot（xs_copy）→ SSD），不動任何狀態。
 // serve 合併前綴（coal_plan）用：自己已經有的前綴比交接點長時，等別人算到那裡只是白等。圖片的對話（新舊）不估：回 0
 int sm_engine_par_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
@@ -1057,11 +1066,8 @@ int sm_engine_par_have(sm_engine *e, int sid, const int32_t *prompt, int np) {
     for (int i = 0; i < e->E.nslots; i++) if (e->E.slots[i].nimg) c[i] = 0;
     const int x = sm_xs_find(&e->host, &S->meta, c, np, have, &bs, &bk);
     if (x) have = x;
-    if (e->cache_dir[0] && dc_worth(e, np - 1, have, np)) { // 同 dc_load 的選法（只看檔名與 token 的雜湊，不讀檔）；存到 np − 1 都不值得讀就不找
-        const int f = dc_find(e, prompt, np, have, NULL, 0, NULL, NULL);
-        if (f && dc_worth(e, f, have, np)) have = f;
-    }
-    return have;
+    const int f = dc_would(e, prompt, np, have);
+    return f ? f : have;
 }
 
 // ---------------------------------------------------------------- 生成（generate_ex / par_solo）
@@ -1266,7 +1272,7 @@ void sm_host_snap(sm_engine *e, int sid) { snap_put(e, &e->E.slots[sid]); }
 int sm_engine_par_pick(sm_engine *e, const int32_t *prompt, int np, const bool *busy) {
     e->par = true;
     const double now = sm_now(), age = env_f("SALMON_SLOT_AGE", 900);
-    return sm_par_pick(&e->host, commons(e, prompt, np, NULL, -1), np, busy, now, age, true);
+    return sm_par_pick(&e->host, commons(e, prompt, np, NULL, -1), np, busy, now, age, true, pick_ssd, &(pick_ctx){e, prompt, np});
 }
 
 // g = NULL：每段結尾的 logits 拿回 host（lg_h 第 0 列）；否則 prompt 算完時在裝置上取樣第一個 token（*g、*rng；pf_smp）寫到 *tok
