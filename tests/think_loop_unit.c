@@ -79,11 +79,11 @@ static void test_same_as_definition(void) {
 
 static void test_no_false_alarm(void) {
     len = 0; words(20000); tokenize(); // 一直有新內容的長思考
-    CHECK(!fire(70) && keep() == (size_t)len);
+    CHECK(!fire(SM_LOOP_HIST) && keep() == (size_t)len);
     len = 0; // 長清單：每項格式相同
     for (int i = 0; i < 800; i++) put("%d. Check the file src/mod%u/part%u.c and update the handler for case %u\n", i + 1, rnd() % 90, rnd() % 900, rnd() % 9000);
     tokenize();
-    CHECK(!fire(70) && keep() == (size_t)len);
+    CHECK(!fire(SM_LOOP_HIST) && keep() == (size_t)len);
     len = 0; // 同一段程式碼原樣貼三次
     words(300);
     const int a = len;
@@ -91,17 +91,17 @@ static void test_no_false_alarm(void) {
     const int b = len;
     for (int i = 0; i < 2; i++) { words(100); put("%.*s", b - a, txt + a); }
     words(300); tokenize();
-    CHECK(!fire(70) && keep() == (size_t)len);
+    CHECK(!fire(SM_LOOP_HIST) && keep() == (size_t)len);
     len = 0; // 十六進位表
     for (int i = 0; i < 400; i++) { put("%08x:", i * 16); for (int k = 0; k < 16; k++) put(" %02x", rnd() & 255); put("\n"); }
     tokenize();
-    CHECK(!fire(70) && keep() == (size_t)len);
+    CHECK(!fire(SM_LOOP_HIST) && keep() == (size_t)len);
     len = 0; // 猶豫但有進展：固定的句子之間都有新內容
     for (int i = 0; i < 500; i++) { put("Wait, let me reconsider. Actually, maybe not.\n"); words(15); }
     tokenize();
-    CHECK(!fire(70) && keep() == (size_t)len);
+    CHECK(!fire(SM_LOOP_HIST) && keep() == (size_t)len);
     len = 0; loop(100); tokenize(); // 太短
-    CHECK(nt < 1024 && !fire(70) && keep() == (size_t)len);
+    CHECK(nt < 1024 && !fire(SM_LOOP_HIST) && keep() == (size_t)len);
 }
 
 static void test_cut(void) {
@@ -132,6 +132,25 @@ static void test_cut(void) {
     tokenize();
     const size_t z = keep();
     CHECK(z > 0 && z <= 64 && z % 3 == 0);
+}
+
+// 重複很多、但每隔幾行就有新內容的思考：new = 每次插入幾個新的詞
+static void mixed(int new) {
+    len = 0; words(600);
+    for (int i = 0; i < 40; i++) { loop(24); words(new); }
+    tokenize();
+}
+static void test_hist_threshold(void) {
+    mixed(29); // 最高比例在 70～77%：自然結束的思考，歷史端不剪
+    CHECK(fire(70) && !fire(77) && keep() == (size_t)len);
+    mixed(17); // 到 80%：停在觸發點、加上收尾句，歷史端認得出
+    const int f = fire(SM_LOOP_LIVE);
+    CHECK(f);
+    if (!f) return;
+    len = end[f - 1];
+    put("\n\nI have thought about this long enough; time to give my answer.");
+    tokenize();
+    CHECK(keep() < (size_t)len);
 }
 
 // 剪過之後下一輪從哪裡接：照引擎的順序（restore → 檢查點 → 生成 → 收尾後從 prompt + 已生成重新 prefill）跑一遍快照的 metadata
@@ -263,6 +282,7 @@ int main(void) {
     test_cut();
     test_resume_after_trim();
     test_pick_after_trim();
+    test_hist_threshold();
     fprintf(stderr, fails ? "%d FAILED\n" : "all ok\n", fails);
     return fails != 0;
 }
